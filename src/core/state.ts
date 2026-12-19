@@ -145,6 +145,10 @@ export function createInitialState(seed = 20261219): GameState {
       neuralShockDays: 0,
       airlockTimer: 0,
       lastAirlockWindow: 0,
+      animPhase: 0,
+      recoilTimer: 0,
+      shoveAnimTimer: 0,
+      hurtTimer: 0,
     },
     shelter: {
       outerGateHp: 300,
@@ -226,6 +230,11 @@ export function createInitialState(seed = 20261219): GameState {
     spawnTimer: 1.5,
     nextEntityId: 100,
     muted: false,
+    bgmMuted: false,
+    safeBannerTimer: 0,
+    safeBannerText: '',
+    gateImpactTimer: 0,
+    cameraShake: 0,
   };
   return state;
 }
@@ -271,6 +280,7 @@ export function deserializeState(raw: string): GameState | null {
     }
     return {
       ...parsed,
+      bgmMuted: Boolean(parsed.bgmMuted),
       tracers: [],
       floatingTexts: [],
       audioQueue: [],

@@ -90,7 +90,14 @@ const hud = new HudManager({
   onToggleFastForward: () => {
     toggleFastForward(state);
   },
+  onToggleBgm: () => {
+    sound.unlock();
+    state.bgmMuted = !Boolean(state.bgmMuted);
+    sound.updateMix(state);
+    saveNow();
+  },
   onToggleMute: () => {
+    sound.unlock();
     state.muted = !state.muted;
     sound.setMuted(state.muted);
     saveNow();
@@ -260,6 +267,7 @@ const inputController = new InputController(
   handleQuickKey,
 );
 
+window.addEventListener('pointerdown', () => sound.unlock(), { once: true });
 window.addEventListener('resize', () => renderer.resize());
 window.addEventListener('beforeunload', saveNow);
 

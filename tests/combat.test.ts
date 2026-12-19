@@ -112,6 +112,44 @@ describe('combat, isolation gate pierce & 4-tier zombie AI', () => {
     expect(s.resources.ammo).toBe(8);
   });
 
+  it('triggers zombie roar, player hurt cry, bite audio and attack/hurt/recoil animation timers', () => {
+    const s = createInitialState(14);
+    s.player.x = -200;
+    s.player.hp = 100;
+    s.zombies.push({
+      id: 21, tier: 'green', x: -195, y: 0, vx: 0,
+      hp: 80, maxHp: 80, speed: 60, damage: 14, attackCd: 0, corroding: false, stunnedUntil: 0,
+    });
+    const ev = stepCombat(s, 0.05, { ...noInput, aimX: -100, aimY: -40 });
+    expect(ev.hitPlayer).toBe(true);
+    expect(s.audioQueue).toContain('zombie_attack');
+    expect(s.audioQueue).toContain('player_hurt');
+    expect(s.audioQueue).toContain('zombie_bite');
+    expect(s.zombies[0].attackAnimTimer).toBeGreaterThan(0);
+    expect(s.player.hurtTimer).toBeGreaterThan(0);
+
+    // Firing & shoving drive player recoil/shove animation timers
+    s.player.mag.pistol = 12;
+    expect(firePlayerWeapon(s)).toBe(true);
+    expect(s.player.recoilTimer).toBeGreaterThan(0);
+    expect(triggerMeleeShove(s)).toBe(true);
+    expect(s.player.shoveAnimTimer).toBeGreaterThan(0);
+
+    // Gate attack triggers door_bang + zombie_attack + attackAnimTimer
+    const g = createInitialState(15);
+    enterClosedPhase(g);
+    g.audioQueue.length = 0;
+    g.zombies.push({
+      id: 22, tier: 'white', x: -18, y: 0, vx: 0,
+      hp: 50, maxHp: 50, speed: 50, damage: 8, attackCd: 0, corroding: false, stunnedUntil: 0,
+    });
+    const gev = stepCombat(g, 0.05, noInput);
+    expect(gev.gateBanged).toBe(true);
+    expect(g.audioQueue).toContain('door_bang');
+    expect(g.audioQueue).toContain('zombie_attack');
+    expect(g.zombies[0].attackAnimTimer).toBeGreaterThan(0);
+  });
+
   it('handles Space melee shove knockback, Q smoke stealth suppression, and 0F turret auto-fire', () => {
     const s = createInitialState(11);
     s.player.x = -200;

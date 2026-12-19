@@ -119,6 +119,34 @@ export const ASSET_MANIFEST: AssetManifestEntry[] = [
     description: '基地警报/停电紧急蜂鸣',
     size: '1.4 s one-shot',
   },
+  {
+    id: 'sfx_zombie_attack',
+    kind: 'audio',
+    path: '/assets/audio/sfx_zombie_attack.ogg',
+    description: '丧尸扑击嘶吼声',
+    size: '1.9 s one-shot',
+  },
+  {
+    id: 'sfx_player_hurt',
+    kind: 'audio',
+    path: '/assets/audio/sfx_player_hurt.ogg',
+    description: '主角受击惨叫痛呼声',
+    size: '2.5 s one-shot',
+  },
+  {
+    id: 'sfx_zombie_bite',
+    kind: 'audio',
+    path: '/assets/audio/sfx_zombie_bite.ogg',
+    description: '丧尸撕咬啃食声',
+    size: '2.6 s one-shot',
+  },
+  {
+    id: 'sfx_gate_lock_safe',
+    kind: 'audio',
+    path: '/assets/audio/sfx_gate_lock_safe.ogg',
+    description: '防爆闸门落锁加压安全提示音',
+    size: '2.6 s one-shot',
+  },
 ];
 
 export class AssetRegistry {

@@ -41,3 +41,12 @@ URL 调试参数：`?new`（重置存档）、`?seed=N`（固定随机种子）�
 | sfx_gun_shotgun | 泵动霰弹枪轰击声 | 2.36 s one-shot (30.8 KB) | `public/assets/audio/sfx_gun_shotgun.ogg` | local |
 | sfx_gun_pulse | 穿甲脉冲步枪高能点射声 | 1.66 s one-shot (26.9 KB) | `public/assets/audio/sfx_gun_pulse.ogg` | local |
 | sfx_alarm | 基地警报/停电紧急蜂鸣 | 2.63 s one-shot (36.8 KB) | `public/assets/audio/sfx_alarm.ogg` | local |
+| sfx_zombie_attack | 丧尸扑击嘶吼声 | 1.94 s one-shot (26.2 KB) | `public/assets/audio/sfx_zombie_attack.ogg` | local |
+| sfx_player_hurt | 幸存者受击痛呼声 | 2.48 s one-shot (33.2 KB) | `public/assets/audio/sfx_player_hurt.ogg` | local |
+| sfx_zombie_bite | 丧尸近身撕咬啃食声 | 2.64 s one-shot (39.3 KB) | `public/assets/audio/sfx_zombie_bite.ogg` | local |
+| sfx_gate_lock_safe | 安全屋气闸锁闭提示音 | 2.65 s one-shot (38.9 KB) | `public/assets/audio/sfx_gate_lock_safe.ogg` | local |
+
+## 自适应背景音乐（Web Audio 实时双情绪作曲）
+
+- **安全封闭期「深山暖灯」**：约 72 BPM 低通暖音垫（Dm9 → Bbmaj7 → Fmaj7 → C6/9）与柔和钢琴分解和弦，营造闭门后温暖安稳的安全感。
+- **外出/破防/断电「末世倒计时」**：约 112 BPM D-Phrygian 低音长鸣、脉冲拨奏与心跳底鼓（随窗口倒计时紧迫度动态提速），与室内安全区平滑淡入淡出切换（`1.2s` crossfade），右上角提供独立「音乐: 开/关」按钮。

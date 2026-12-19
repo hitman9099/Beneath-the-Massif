@@ -187,8 +187,12 @@ export function enterClosedPhase(state: GameState): void {
   if (!state.shelter.outerGateBreached) {
     state.shelter.outerGateOpen = false;
     ejectInteriorZombiesOnGateClose(state);
+    state.safeBannerTimer = 3.2;
+    state.safeBannerText = '🛡 安全域已锁闭 · 外界威胁已隔绝（恒温供氧与防线在线）';
+    state.cameraShake = Math.max(state.cameraShake ?? 0, 5.0);
     if (wasOpen) {
       state.audioQueue.push('gate_slam');
+      state.audioQueue.push('gate_lock_safe');
     }
   }
   bankBagLoot(state);
@@ -268,7 +272,13 @@ export function triggerDeathRewind(state: GameState, reason: string): void {
   state.player.reloadTimer = 0;
   state.player.fireCd = 0;
   state.player.shoveCd = 0;
+  state.player.recoilTimer = 0;
+  state.player.shoveAnimTimer = 0;
+  state.player.hurtTimer = 0;
   state.player.airlockTimer = 0;
+  state.safeBannerTimer = 0;
+  state.gateImpactTimer = 0;
+  state.cameraShake = 0;
   state.player.elevatorTarget = null;
   state.player.elevatorProgress = 0;
   state.player.neuralShockDays = 1;
@@ -314,6 +324,9 @@ export function stepSimulation(
       : 1;
   const simDt = realDt * scale;
   state.elapsedTime += simDt;
+  state.safeBannerTimer = Math.max(0, (state.safeBannerTimer ?? 0) - realDt);
+  state.gateImpactTimer = Math.max(0, (state.gateImpactTimer ?? 0) - realDt);
+  state.cameraShake = Math.max(0, (state.cameraShake ?? 0) - realDt * 18);
 
   const metrics = computeShelterMetrics(state);
 

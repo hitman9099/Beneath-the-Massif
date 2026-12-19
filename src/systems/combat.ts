@@ -49,6 +49,8 @@ export function firePlayerWeapon(state: GameState): boolean {
   const def = WEAPONS[w];
   state.player.mag[w] -= 1;
   state.player.fireCd = def.fireInterval;
+  state.player.recoilTimer = 0.16;
+  state.cameraShake = Math.max(state.cameraShake ?? 0, w === 'shotgun' ? 5.5 : 2.5);
 
   const stressScatter =
     state.player.stress > 60 ? ((state.player.stress - 60) / 40) * 0.12 : 0;
@@ -102,6 +104,8 @@ export function triggerMeleeShove(state: GameState): boolean {
 
   state.player.stamina -= 12;
   state.player.shoveCd = 0.85;
+  state.player.shoveAnimTimer = 0.28;
+  state.cameraShake = Math.max(state.cameraShake ?? 0, 3.5);
   const heavy = state.tech.skills.heavy_shove;
   const pushDist = heavy ? 95 : 62;
   const dmg = heavy ? 24 : 16;
@@ -127,6 +131,7 @@ export function triggerMeleeShove(state: GameState): boolean {
       }
       z.x = targetX;
       z.hp -= dmg;
+      z.hurtTimer = 0.18;
       z.stunnedUntil = state.elapsedTime + (heavy ? 1.1 : 0.45);
       state.floatingTexts.push({
         x: z.x,
@@ -205,6 +210,9 @@ function createZombie(state: GameState, tier: ZombieTier, x: number): Zombie {
     attackCd: 0,
     corroding: tier === 'acid',
     stunnedUntil: 0,
+    attackAnimTimer: 0,
+    hurtTimer: 0,
+    animPhase: nextRandom(state) * Math.PI * 2,
   };
 }
 
@@ -271,6 +279,9 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
   // Timers
   state.player.fireCd = Math.max(0, state.player.fireCd - dt);
   state.player.shoveCd = Math.max(0, state.player.shoveCd - dt);
+  state.player.recoilTimer = Math.max(0, (state.player.recoilTimer ?? 0) - dt);
+  state.player.shoveAnimTimer = Math.max(0, (state.player.shoveAnimTimer ?? 0) - dt);
+  state.player.hurtTimer = Math.max(0, (state.player.hurtTimer ?? 0) - dt);
 
   if (state.player.reloadTimer > 0) {
     state.player.reloadTimer -= dt;
@@ -424,6 +435,7 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
           isWeakPoint ? WEAPONS[p.weapon].headshotMult * (state.tech.skills.weak_point ? 1.45 : 1) : 1;
         const dmg = Math.max(1, Math.round(p.damage * armorMult * weakBonus));
         z.hp -= dmg;
+        z.hurtTimer = 0.16;
         z.x += Math.sign(p.vx || 1) * p.knockback * 0.25;
         state.floatingTexts.push({
           x: z.x,
@@ -462,6 +474,9 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
   // Zombie movement, traps, gates & player attacks
   for (const z of state.zombies) {
     z.attackCd = Math.max(0, z.attackCd - dt);
+    z.attackAnimTimer = Math.max(0, (z.attackAnimTimer ?? 0) - dt);
+    z.hurtTimer = Math.max(0, (z.hurtTimer ?? 0) - dt);
+    z.animPhase = (z.animPhase ?? 0) + (Math.abs(z.vx) > 5 ? (z.speed / 58) * 7.5 : 2.0) * dt;
     if (z.stunnedUntil > state.elapsedTime) continue;
 
     const inSmoke = state.smokeClouds.some((c) => Math.abs(c.x - z.x) <= c.radius);
@@ -481,6 +496,9 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
           blockedByBarricade = true;
           if (z.attackCd <= 0) {
             z.attackCd = 1.05;
+            z.attackAnimTimer = 0.36;
+            state.audioQueue.push('door_bang');
+            state.audioQueue.push('zombie_attack');
             trap.hp = Math.max(0, trap.hp - z.damage * ZOMBIE_TYPES[z.tier].corrodeMult);
             if (trap.hp <= 0) {
               trap.kind = null;
@@ -535,10 +553,14 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
     // Attack Outer Gate
     if (!outerPassable && z.x >= WORLD.OUTER_GATE_X - 26 && z.x <= 0 && z.attackCd <= 0) {
       z.attackCd = 1.1;
+      z.attackAnimTimer = 0.36;
+      state.gateImpactTimer = 0.22;
+      state.cameraShake = Math.max(state.cameraShake ?? 0, 2.0);
       const dmg = z.damage * ZOMBIE_TYPES[z.tier].corrodeMult;
       state.shelter.outerGateHp = Math.max(0, state.shelter.outerGateHp - dmg);
       events.gateBanged = true;
       state.audioQueue.push('door_bang');
+      state.audioQueue.push('zombie_attack');
       if (state.shelter.outerGateHp <= 0) {
         state.shelter.outerGateBreached = true;
         events.gateBreached = true;
@@ -556,10 +578,14 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
       z.attackCd <= 0
     ) {
       z.attackCd = 1.15;
+      z.attackAnimTimer = 0.36;
+      state.gateImpactTimer = 0.22;
+      state.cameraShake = Math.max(state.cameraShake ?? 0, 2.2);
       const dmg = z.damage * ZOMBIE_TYPES[z.tier].corrodeMult * 0.7;
       state.shelter.isolationGateHp = Math.max(0, state.shelter.isolationGateHp - dmg);
       events.gateBanged = true;
       state.audioQueue.push('door_bang');
+      state.audioQueue.push('zombie_attack');
       if (state.shelter.isolationGateHp <= 0) {
         state.shelter.isolationGateOpen = true;
         pushLog(state, 'alert', '内部密封隔离闸被击穿！');
@@ -583,9 +609,15 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
       z.attackCd <= 0
     ) {
       z.attackCd = inSmoke ? 1.8 : 0.95;
+      z.attackAnimTimer = 0.38;
+      state.player.hurtTimer = 0.32;
+      state.cameraShake = Math.max(state.cameraShake ?? 0, 6.0);
       state.player.hp = Math.max(0, state.player.hp - z.damage);
       state.player.stress = Math.min(100, state.player.stress + 6);
       events.hitPlayer = true;
+      state.audioQueue.push('zombie_attack');
+      state.audioQueue.push('player_hurt');
+      state.audioQueue.push('zombie_bite');
       state.floatingTexts.push({
         x: state.player.x,
         y: -85,

@@ -305,6 +305,10 @@ export function toggleOuterGate(state: GameState): ActionResult {
   if (!state.shelter.outerGateOpen) {
     ejectInteriorZombiesOnGateClose(state);
     state.audioQueue.push('gate_slam');
+    state.audioQueue.push('gate_lock_safe');
+    state.safeBannerTimer = 3.2;
+    state.safeBannerText = '🛡 安全域已锁闭 · 外界威胁已隔绝（恒温供氧与防线在线）';
+    state.cameraShake = Math.max(state.cameraShake ?? 0, 5.0);
     bankBagLoot(state);
     pushLog(state, 'info', '防爆外闸已手动闭合，外部嘶吼瞬间被厚重金属门隔绝。');
   } else {
@@ -449,6 +453,8 @@ export function stepPlayerMovementAndLooting(
 
   state.player.x = nextX;
   state.player.y = WORLD.FLOOR_Y[state.player.floor];
+  const speedRatio = Math.abs(state.player.vx) > 10 ? (Math.abs(state.player.vx) / 230) * 11 : 2.2;
+  state.player.animPhase = (state.player.animPhase ?? 0) + speedRatio * dt;
 
   // Disinfection airlock & auto loot banking on entry
   if (state.player.floor === '0F' && state.player.x > 16) {

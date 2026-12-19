@@ -23,6 +23,7 @@ export interface HudCallbacks {
   onSkipPrep: () => void;
   onCommitWindow: () => void;
   onToggleFastForward: () => void;
+  onToggleBgm: () => void;
   onToggleMute: () => void;
   onOpenModal: (modal: GameState['activeModal'], slotId?: string | null) => void;
   onUnlockSkill: (id: SkillId) => ActionResult;
@@ -75,12 +76,15 @@ export class HudManager {
   private elDay = document.getElementById('hud-day')!;
   private elPhase = document.getElementById('hud-phase')!;
   private elTimer = document.getElementById('hud-timer')!;
+  private elSafePill = document.getElementById('hud-safe-pill')!;
+  private elSafeBanner = document.getElementById('safe-banner')!;
   private elHordeBadge = document.getElementById('hud-horde-badge')!;
   private btnSkipPrep = document.getElementById('btn-skip-prep') as HTMLButtonElement;
   private btnCommitWindow = document.getElementById('btn-commit-window') as HTMLButtonElement;
   private btnFf = document.getElementById('btn-ff') as HTMLButtonElement;
   private btnOpenBrain = document.getElementById('btn-open-brain') as HTMLButtonElement;
   private btnOpenWorkshop = document.getElementById('btn-open-workshop') as HTMLButtonElement;
+  private btnBgm = document.getElementById('btn-bgm') as HTMLButtonElement;
   private btnMute = document.getElementById('btn-mute') as HTMLButtonElement;
   private elZoom = document.getElementById('hud-zoom')!;
 
@@ -128,6 +132,7 @@ export class HudManager {
     this.btnSkipPrep.addEventListener('click', () => this.cb.onSkipPrep());
     this.btnCommitWindow.addEventListener('click', () => this.cb.onCommitWindow());
     this.btnFf.addEventListener('click', () => this.cb.onToggleFastForward());
+    this.btnBgm.addEventListener('click', () => this.cb.onToggleBgm());
     this.btnMute.addEventListener('click', () => this.cb.onToggleMute());
     this.btnOpenBrain.addEventListener('click', () => {
       this.modalMessage = '';
@@ -215,6 +220,33 @@ export class HudManager {
     this.elPhase.textContent = phaseMap[state.phase];
     this.elPhase.className = `badge phase-${state.phase}`;
     this.elTimer.textContent = formatSec(state.phaseTimer);
+
+    const insideSealedPowered =
+      state.player.x >= 0 &&
+      !state.shelter.outerGateOpen &&
+      !state.shelter.outerGateBreached &&
+      !state.shelter.blackout;
+    if (insideSealedPowered) {
+      this.elSafePill.textContent = '🛡 安全域';
+      this.elSafePill.className = 'badge safe-pill safe-ok';
+    } else if (state.shelter.blackout || state.shelter.outerGateBreached) {
+      this.elSafePill.textContent = state.shelter.blackout ? '⚡ 基地断电' : '🚨 防线破损';
+      this.elSafePill.className = 'badge safe-pill safe-danger';
+    } else {
+      this.elSafePill.textContent = state.player.x < 0 ? '☠ 危险废土' : '⚠ 闸门未闭';
+      this.elSafePill.className = 'badge safe-pill safe-warn';
+    }
+
+    const bannerActive =
+      (state.safeBannerTimer ?? 0) > 0 &&
+      !state.shelter.outerGateOpen &&
+      !state.shelter.outerGateBreached;
+    this.elSafeBanner.classList.toggle('hidden', !bannerActive);
+    if (bannerActive) {
+      this.elSafeBanner.textContent =
+        state.safeBannerText || '🛡 安全域已锁闭 · 外部威胁已隔绝';
+    }
+
     this.elHordeBadge.classList.toggle('hidden', !state.hordeWarning);
     this.btnSkipPrep.classList.toggle('hidden', state.phase !== 'prep');
     this.btnCommitWindow.classList.toggle(
@@ -226,6 +258,7 @@ export class HudManager {
     this.btnFf.textContent = state.fastForward ? '推演中 8x' : '8x 推演';
     this.btnOpenBrain.disabled = state.player.x < 0;
     this.btnOpenWorkshop.disabled = state.player.x < 0;
+    this.btnBgm.textContent = state.bgmMuted ? '音乐: 关' : '音乐: 开';
     this.btnMute.textContent = state.muted ? '音效: 关' : '音效: 开';
     this.elZoom.textContent = `${this.cb.getZoom().toFixed(2)}x`;
 

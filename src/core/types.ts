@@ -61,6 +61,9 @@ export interface Zombie {
   attackCd: number;
   corroding: boolean;
   stunnedUntil: number;
+  attackAnimTimer?: number;
+  hurtTimer?: number;
+  animPhase?: number;
 }
 
 export interface Projectile {
@@ -150,6 +153,10 @@ export interface PlayerState {
   neuralShockDays: number;
   airlockTimer: number;
   lastAirlockWindow: number;
+  animPhase?: number;
+  recoilTimer?: number;
+  shoveAnimTimer?: number;
+  hurtTimer?: number;
 }
 
 export interface ShelterState {
@@ -266,4 +273,9 @@ export interface GameState {
   spawnTimer: number;
   nextEntityId: number;
   muted: boolean;
+  bgmMuted?: boolean;
+  safeBannerTimer?: number;
+  safeBannerText?: string;
+  gateImpactTimer?: number;
+  cameraShake?: number;
 }

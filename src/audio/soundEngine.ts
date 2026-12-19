@@ -1,5 +1,6 @@
 import type { AssetRegistry } from '../assets/manifest';
 import type { FloorId, GameState } from '../core/types';
+import { BgmComposer, computeBgmMix } from './bgmComposer';
 
 export interface AudioMixParams {
   cutoffHz: number;
@@ -50,6 +51,9 @@ export class SoundEngine {
   private unlocked = false;
   private muted = false;
   private lastMixKey = '';
+  private playerInsideSealed = false;
+  private lastSfxTime = new Map<string, number>();
+  private bgm: BgmComposer | null = null;
   private assets: AssetRegistry;
 
   constructor(assets: AssetRegistry) {
@@ -85,6 +89,9 @@ export class SoundEngine {
     this.hydroGain = this.ctx.createGain();
     this.hydroGain.gain.value = 0.25;
     this.hydroGain.connect(this.masterGain);
+
+    this.bgm = new BgmComposer(this.ctx, this.masterGain);
+    this.bgm.start();
 
     this.unlocked = true;
     void this.assets.preloadAll(this.ctx).then(() => this.startAmbientLoops());
@@ -189,6 +196,8 @@ export class SoundEngine {
     }
 
     const hasHydro = state.shelter.slots.some((s) => s.enabled && s.room === 'hydroponics');
+    this.playerInsideSealed =
+      state.player.x >= 0 && !state.shelter.outerGateOpen && !state.shelter.outerGateBreached;
     const key = `${state.shelter.outerGateOpen}|${state.shelter.outerGateBreached}|${state.player.floor}|${state.player.x < 0}|${state.shelter.blackout}|${hasHydro}`;
     if (key !== this.lastMixKey) {
       this.lastMixKey = key;
@@ -218,6 +227,21 @@ export class SoundEngine {
       this.hydroGain.gain.linearRampToValueAtTime(mix.hydroGain, t + 0.45);
     }
 
+    this.bgm?.update(
+      computeBgmMix({
+        muted: state.muted,
+        bgmMuted: Boolean(state.bgmMuted),
+        phase: state.phase,
+        phaseTimer: state.phaseTimer,
+        phaseDuration: state.phaseDuration,
+        hordeWarning: state.hordeWarning,
+        playerX: state.player.x,
+        outerGateOpen: state.shelter.outerGateOpen,
+        outerGateBreached: state.shelter.outerGateBreached,
+        blackout: state.shelter.blackout,
+      }),
+    );
+
     while (state.audioQueue.length > 0) {
       const id = state.audioQueue.shift();
       if (id) this.playSfx(id);
@@ -228,26 +252,64 @@ export class SoundEngine {
     if (!this.ctx || !this.masterGain || !this.externalFilter || this.muted) return;
     if (this.ctx.state === 'suspended') void this.ctx.resume();
 
-    const bufferKey = id.startsWith('gun_') ? `sfx_${id}` : `sfx_${id}`;
+    const now = this.ctx.currentTime;
+    const cooldowns: Record<string, number> = {
+      zombie_attack: 0.38,
+      door_bang: 0.22,
+      zombie_bite: 0.26,
+      player_hurt: 0.28,
+    };
+    const minGap = cooldowns[id] ?? 0.04;
+    const prev = this.lastSfxTime.get(id) ?? -999;
+    if (now - prev < minGap) return;
+    this.lastSfxTime.set(id, now);
+
+    const bufferKey = `sfx_${id}`;
     const loaded = this.assets.getAudio(bufferKey);
-    const routeToExternal = id === 'door_bang' || id === 'turret_shot';
+    const routeToExternal =
+      id === 'door_bang' ||
+      id === 'turret_shot' ||
+      (id === 'zombie_attack' && this.playerInsideSealed);
     const dest: AudioNode = routeToExternal ? this.externalFilter : this.masterGain;
 
     if (loaded) {
       const src = this.ctx.createBufferSource();
       src.buffer = loaded;
-      src.connect(dest);
+      const g = this.ctx.createGain();
+      g.gain.value =
+        id === 'zombie_bite' || id === 'player_hurt'
+          ? 0.92
+          : id === 'zombie_attack'
+            ? 0.72
+            : id === 'door_bang'
+              ? 0.65
+              : 0.85;
+      if (['zombie_attack', 'zombie_bite', 'door_bang', 'gun_pistol', 'gun_shotgun', 'gun_pulse'].includes(id)) {
+        src.playbackRate.value = 0.92 + Math.random() * 0.16;
+      }
+      src.connect(g);
+      g.connect(dest);
       src.start();
       return;
     }
 
-    const now = this.ctx.currentTime;
     if (id === 'gate_slam') {
       this.synthTone(95, 28, 0.55, 0.35, 'sawtooth', dest, now);
       this.synthNoiseBurst(0.22, 420, 0.28, dest, now);
+    } else if (id === 'gate_lock_safe') {
+      this.synthTone(330, 330, 0.14, 0.12, 'sine', dest, now);
+      this.synthTone(495, 495, 0.24, 0.12, 'sine', dest, now + 0.12);
     } else if (id === 'door_bang') {
       this.synthTone(110, 42, 0.2, 0.22, 'triangle', dest, now);
       this.synthNoiseBurst(0.1, 600, 0.14, dest, now);
+    } else if (id === 'zombie_attack') {
+      this.synthTone(190, 95, 0.32, 0.22, 'sawtooth', dest, now);
+      this.synthNoiseBurst(0.24, 850, 0.14, dest, now);
+    } else if (id === 'player_hurt') {
+      this.synthTone(360, 175, 0.28, 0.24, 'triangle', dest, now);
+    } else if (id === 'zombie_bite') {
+      this.synthNoiseBurst(0.18, 1200, 0.24, dest, now);
+      this.synthTone(130, 65, 0.16, 0.18, 'sawtooth', dest, now + 0.06);
     } else if (id === 'gun_pistol' || id === 'turret_shot') {
       this.synthNoiseBurst(0.09, 1400, 0.22, dest, now);
       this.synthTone(240, 75, 0.08, 0.14, 'square', dest, now);
