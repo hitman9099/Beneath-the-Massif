@@ -1,0 +1,564 @@
+import {
+  WEAPONS,
+  WORLD,
+  ZOMBIE_TYPES,
+} from '../core/constants';
+import { nextRandom, randInt, randRange } from '../core/rng';
+import { pushLog, triggerDeathRewind } from '../core/simulation';
+import type {
+  CombatEvents,
+  GameState,
+  InputState,
+  ResourceKey,
+  Zombie,
+  ZombieTier,
+} from '../core/types';
+
+function awardLoot(state: GameState, drops: Partial<Record<ResourceKey, number>>): void {
+  const dest = state.player.x < 0 ? state.bag : state.resources;
+  for (const [k, v] of Object.entries(drops) as [ResourceKey, number][]) {
+    if (v > 0) dest[k] += v;
+  }
+}
+
+export function reloadPlayerWeapon(state: GameState): boolean {
+  const w = state.player.weapon;
+  const def = WEAPONS[w];
+  if (state.player.reloadTimer > 0) return false;
+  if (state.player.mag[w] >= def.magSize) return false;
+  if (state.resources.ammo <= 0) return false;
+
+  const mult = state.tech.skills.fast_reload ? 0.65 : 1;
+  state.player.reloadTimer = def.reloadTime * mult;
+  state.audioQueue.push('reload');
+  return true;
+}
+
+export function firePlayerWeapon(state: GameState): boolean {
+  if (state.activeModal !== null || state.player.hp <= 0 || state.player.elevatorTarget !== null) {
+    return false;
+  }
+  const w = state.player.weapon;
+  if (!state.tech.craftedWeapons[w]) return false;
+  if (state.player.reloadTimer > 0 || state.player.fireCd > 0) return false;
+  if (state.player.mag[w] <= 0) {
+    reloadPlayerWeapon(state);
+    return false;
+  }
+
+  const def = WEAPONS[w];
+  state.player.mag[w] -= 1;
+  state.player.fireCd = def.fireInterval;
+
+  const stressScatter =
+    state.player.stress > 60 ? ((state.player.stress - 60) / 40) * 0.12 : 0;
+
+  const originX = state.player.x + Math.cos(state.player.aimAngle) * 20;
+  const originY = state.player.y - 42 + Math.sin(state.player.aimAngle) * 14;
+
+  for (let i = 0; i < def.pellets; i++) {
+    const jitter = (nextRandom(state) - 0.5) * (def.spreadRad + stressScatter);
+    const angle = state.player.aimAngle + jitter;
+    state.projectiles.push({
+      id: state.nextEntityId++,
+      owner: 'player',
+      weapon: w,
+      x: originX,
+      y: originY,
+      vx: Math.cos(angle) * def.projectileSpeed,
+      vy: Math.sin(angle) * def.projectileSpeed,
+      damage: def.damage,
+      pierceArmor: def.pierceArmor,
+      pierceIsolation: def.pierceIsolation,
+      knockback: def.knockback,
+      life: 1.1,
+    });
+  }
+
+  state.tracers.push({
+    x1: originX,
+    y1: originY,
+    x2: originX + Math.cos(state.player.aimAngle) * 44,
+    y2: originY + Math.sin(state.player.aimAngle) * 44,
+    color: def.color,
+    ttl: 0.08,
+  });
+
+  state.audioQueue.push(`gun_${w}`);
+  if (state.player.mag[w] === 0 && state.resources.ammo > 0) {
+    reloadPlayerWeapon(state);
+  }
+  return true;
+}
+
+export function triggerMeleeShove(state: GameState): boolean {
+  if (state.activeModal !== null || state.player.hp <= 0) return false;
+  if (state.player.shoveCd > 0 || state.player.stamina < 12) return false;
+  if (state.player.floor !== '0F') return false;
+
+  state.player.stamina -= 12;
+  state.player.shoveCd = 0.85;
+  const heavy = state.tech.skills.heavy_shove;
+  const pushDist = heavy ? 95 : 62;
+  const dmg = heavy ? 24 : 16;
+
+  for (const z of state.zombies) {
+    if (Math.abs(z.x - state.player.x) <= 78) {
+      const dir = z.x >= state.player.x ? 1 : -1;
+      let targetX = z.x + dir * pushDist;
+      if (!state.shelter.outerGateOpen && !state.shelter.outerGateBreached) {
+        if (z.x < 0) targetX = Math.min(-24, targetX);
+        else targetX = Math.max(24, targetX);
+      }
+      if (!state.shelter.isolationGateOpen && z.x <= WORLD.ISOLATION_GATE_X) {
+        targetX = Math.min(WORLD.ISOLATION_GATE_X - 24, targetX);
+      }
+      z.x = targetX;
+      z.hp -= dmg;
+      z.stunnedUntil = state.elapsedTime + (heavy ? 1.1 : 0.45);
+      state.floatingTexts.push({
+        x: z.x,
+        y: -70,
+        text: `击退 -${dmg}`,
+        color: '#f8fafc',
+        ttl: 0.7,
+      });
+    }
+  }
+  state.audioQueue.push('shove');
+  return true;
+}
+
+export function throwSmokeGrenade(state: GameState): boolean {
+  if (!state.tech.skills.smoke || state.player.smokeCount <= 0) return false;
+  if (state.player.floor !== '0F') return false;
+  state.player.smokeCount -= 1;
+  state.smokeClouds.push({
+    id: state.nextEntityId++,
+    x: state.player.x + state.player.facing * 45,
+    remaining: 5.0,
+    radius: 140,
+  });
+  state.player.stress = Math.max(0, state.player.stress - 8);
+  state.audioQueue.push('smoke');
+  pushLog(state, 'info', '投掷应急烟雾弹：周围丧尸视野受阻。');
+  return true;
+}
+
+function pickTierForZoneOrWave(state: GameState, x: number, isClosedWave: boolean): ZombieTier {
+  const r = nextRandom(state);
+  if (isClosedWave) {
+    if (state.day >= 5) {
+      if (r < 0.22) return 'armored';
+      if (r < 0.44) return 'acid';
+      if (r < 0.7) return 'runner';
+      return 'green';
+    }
+    if (state.day >= 3) {
+      if (r < 0.14 && state.day >= 4) return 'acid';
+      if (r < 0.42) return 'runner';
+      if (r < 0.78) return 'green';
+      return 'white';
+    }
+    return r < 0.3 ? 'green' : 'white';
+  }
+
+  if (x < -1600) {
+    if (r < 0.25) return 'armored';
+    if (r < 0.5) return 'acid';
+    if (r < 0.78) return 'runner';
+    return 'green';
+  }
+  if (x < -800) {
+    if (r < 0.35) return 'runner';
+    if (r < 0.72) return 'green';
+    return 'white';
+  }
+  return r < 0.25 ? 'green' : 'white';
+}
+
+function createZombie(state: GameState, tier: ZombieTier, x: number): Zombie {
+  const def = ZOMBIE_TYPES[tier];
+  const dayScale = 1 + Math.max(0, state.day - 1) * 0.12;
+  return {
+    id: state.nextEntityId++,
+    tier,
+    x,
+    y: 0,
+    vx: 0,
+    hp: Math.round(def.hp * dayScale),
+    maxHp: Math.round(def.hp * dayScale),
+    speed: def.speed,
+    damage: def.damage,
+    attackCd: 0,
+    corroding: tier === 'acid',
+    stunnedUntil: 0,
+  };
+}
+
+function spawnWaveTick(state: GameState, dt: number): void {
+  if (state.phase === 'prep') return;
+
+  state.spawnTimer -= dt;
+  if (state.spawnTimer > 0) return;
+
+  if (state.phase === 'locked_out') {
+    state.spawnTimer = 0.65;
+    if (state.zombies.length < 24) {
+      const side = nextRandom(state) < 0.5 ? -1 : 1;
+      const sx = Math.max(WORLD.EXTERIOR_MIN_X + 40, Math.min(-40, state.player.x + side * randRange(state, 180, 320)));
+      const tier = nextRandom(state) < 0.6 ? 'runner' : 'green';
+      state.zombies.push(createZombie(state, tier, sx));
+    }
+    return;
+  }
+
+  if (state.phase === 'window') {
+    state.spawnTimer = randRange(state, 3.4, 5.2);
+    const maxCap = 8 + state.day * 2;
+    if (state.zombies.length < maxCap) {
+      const sx = randRange(state, WORLD.EXTERIOR_MIN_X + 120, -240);
+      const tier = pickTierForZoneOrWave(state, sx, false);
+      state.zombies.push(createZombie(state, tier, sx));
+    }
+    return;
+  }
+
+  // Closed night siege
+  const intervalBase = state.hordeWarning ? 1.55 : 2.9;
+  state.spawnTimer = Math.max(0.85, intervalBase - (state.day - 1) * 0.14);
+  const maxCap = (state.hordeWarning ? 16 : 10) + state.day * 3;
+  if (state.zombies.length < maxCap) {
+    const sx = randRange(state, -980, -480);
+    const tier = pickTierForZoneOrWave(state, sx, true);
+    state.zombies.push(createZombie(state, tier, sx));
+  }
+}
+
+export function stepCombat(state: GameState, dt: number, input: InputState): CombatEvents {
+  const events: CombatEvents = {
+    firedWeapon: null,
+    gateBanged: false,
+    gateBreached: false,
+    turretFired: false,
+    zombieKilled: false,
+    hitPlayer: false,
+  };
+
+  if (state.activeModal !== null || state.player.hp <= 0) return events;
+  if (state.victory.achieved && !state.victory.continuingEndless) return events;
+
+  // Update aim angle
+  if (input.aimX !== 0 || input.aimY !== 0) {
+    state.player.aimAngle = Math.atan2(input.aimY - (state.player.y - 42), input.aimX - state.player.x);
+    if (Math.abs(input.aimX - state.player.x) > 4) {
+      state.player.facing = input.aimX >= state.player.x ? 1 : -1;
+    }
+  }
+
+  // Timers
+  state.player.fireCd = Math.max(0, state.player.fireCd - dt);
+  state.player.shoveCd = Math.max(0, state.player.shoveCd - dt);
+
+  if (state.player.reloadTimer > 0) {
+    state.player.reloadTimer -= dt;
+    if (state.player.reloadTimer <= 0) {
+      state.player.reloadTimer = 0;
+      const w = state.player.weapon;
+      const def = WEAPONS[w];
+      const need = def.magSize - state.player.mag[w];
+      const take = Math.min(need, Math.floor(state.resources.ammo));
+      state.resources.ammo = Math.max(0, state.resources.ammo - take);
+      state.player.mag[w] += take;
+    }
+  }
+
+  // Input triggers
+  if (input.reload) reloadPlayerWeapon(state);
+  if (input.shove) triggerMeleeShove(state);
+  if (input.smoke) throwSmokeGrenade(state);
+  if (input.fire && firePlayerWeapon(state)) {
+    events.firedWeapon = state.player.weapon;
+  }
+
+  // VFX decay
+  for (let i = state.tracers.length - 1; i >= 0; i--) {
+    state.tracers[i].ttl -= dt;
+    if (state.tracers[i].ttl <= 0) state.tracers.splice(i, 1);
+  }
+  for (let i = state.floatingTexts.length - 1; i >= 0; i--) {
+    state.floatingTexts[i].y -= 18 * dt;
+    state.floatingTexts[i].ttl -= dt;
+    if (state.floatingTexts[i].ttl <= 0) state.floatingTexts.splice(i, 1);
+  }
+  for (let i = state.smokeClouds.length - 1; i >= 0; i--) {
+    state.smokeClouds[i].remaining -= dt;
+    if (state.smokeClouds[i].remaining <= 0) state.smokeClouds.splice(i, 1);
+  }
+
+  // Spawning
+  spawnWaveTick(state, dt);
+
+  // 0F Auto-Turret at x = 90
+  state.shelter.turretCooldown = Math.max(0, state.shelter.turretCooldown - dt);
+  if (
+    state.shelter.turretBuilt &&
+    !state.shelter.blackout &&
+    state.resources.ammo >= 1 &&
+    state.shelter.turretCooldown <= 0
+  ) {
+    let best: Zombie | null = null;
+    let bestDist = Infinity;
+    for (const z of state.zombies) {
+      if (z.x >= -480 && z.x <= 80) {
+        const d = Math.abs(z.x - WORLD.TURRET_X);
+        if (d < bestDist) {
+          bestDist = d;
+          best = z;
+        }
+      }
+    }
+    if (best) {
+      state.resources.ammo -= 1;
+      state.shelter.turretCooldown = 0.42;
+      events.turretFired = true;
+      const muzzleX = WORLD.TURRET_X;
+      const muzzleY = -98;
+      const angle = Math.atan2(-36 - muzzleY, best.x - muzzleX);
+      state.projectiles.push({
+        id: state.nextEntityId++,
+        owner: 'turret',
+        weapon: 'pistol',
+        x: muzzleX,
+        y: muzzleY,
+        vx: Math.cos(angle) * 1150,
+        vy: Math.sin(angle) * 1150,
+        damage: 24,
+        pierceArmor: false,
+        pierceIsolation: false,
+        knockback: 18,
+        life: 0.7,
+      });
+      state.tracers.push({
+        x1: muzzleX,
+        y1: muzzleY,
+        x2: muzzleX + Math.cos(angle) * 52,
+        y2: muzzleY + Math.sin(angle) * 52,
+        color: '#f97316',
+        ttl: 0.06,
+      });
+      state.audioQueue.push('turret_shot');
+    }
+  }
+
+  // Projectiles
+  for (let i = state.projectiles.length - 1; i >= 0; i--) {
+    const p = state.projectiles[i];
+    const prevX = p.x;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.life -= dt;
+
+    if (p.life <= 0 || p.x < WORLD.EXTERIOR_MIN_X || p.x > WORLD.SHELTER_MAX_X) {
+      state.projectiles.splice(i, 1);
+      continue;
+    }
+
+    // Closed Outer Gate blocks player bullets (turret shoots from overhead embrasure)
+    if (
+      p.owner === 'player' &&
+      !state.shelter.outerGateOpen &&
+      !state.shelter.outerGateBreached &&
+      ((prevX <= WORLD.OUTER_GATE_X && p.x >= WORLD.OUTER_GATE_X) ||
+        (prevX >= WORLD.OUTER_GATE_X && p.x <= WORLD.OUTER_GATE_X))
+    ) {
+      state.projectiles.splice(i, 1);
+      continue;
+    }
+
+    // Closed Isolation Gate blocks everything EXCEPT Tier-4 Pulse Rifle
+    if (
+      !state.shelter.isolationGateOpen &&
+      !p.pierceIsolation &&
+      ((prevX <= WORLD.ISOLATION_GATE_X && p.x >= WORLD.ISOLATION_GATE_X) ||
+        (prevX >= WORLD.ISOLATION_GATE_X && p.x <= WORLD.ISOLATION_GATE_X))
+    ) {
+      state.projectiles.splice(i, 1);
+      continue;
+    }
+
+    let hit = false;
+    for (const z of state.zombies) {
+      if (Math.abs(p.x - z.x) <= 24 && p.y <= 12 && p.y >= -88) {
+        const zDef = ZOMBIE_TYPES[z.tier];
+        const armorMult = p.pierceArmor ? 1 : 1 - zDef.armor;
+        const isWeakPoint = p.y <= -52;
+        const weakBonus =
+          isWeakPoint ? WEAPONS[p.weapon].headshotMult * (state.tech.skills.weak_point ? 1.45 : 1) : 1;
+        const dmg = Math.max(1, Math.round(p.damage * armorMult * weakBonus));
+        z.hp -= dmg;
+        z.x += Math.sign(p.vx || 1) * p.knockback * 0.25;
+        state.floatingTexts.push({
+          x: z.x,
+          y: -76,
+          text: isWeakPoint ? `弱点 -${dmg}` : `-${dmg}`,
+          color: isWeakPoint ? '#fde047' : '#f87171',
+          ttl: 0.6,
+        });
+        if (z.hp <= 0 && p.weapon === 'crossbow' && nextRandom(state) < 0.4) {
+          state.resources.ammo += 1;
+        }
+        hit = true;
+        break;
+      }
+    }
+    if (hit) state.projectiles.splice(i, 1);
+  }
+
+  // Prune dead zombies & grant drops
+  for (let i = state.zombies.length - 1; i >= 0; i--) {
+    const z = state.zombies[i];
+    if (z.hp <= 0) {
+      events.zombieKilled = true;
+      const drops: Partial<Record<ResourceKey, number>> = {
+        scrap: randInt(state, 2, 4),
+        core: z.tier === 'white' ? (nextRandom(state) < 0.35 ? 1 : 0) : z.tier === 'green' || z.tier === 'runner' ? 1 : 2,
+        rarePart: z.tier === 'armored' || z.tier === 'acid' ? 1 : 0,
+        gold: z.tier === 'white' ? 2 : 5,
+        ammo: nextRandom(state) < 0.28 ? 2 : 0,
+      };
+      awardLoot(state, drops);
+      state.zombies.splice(i, 1);
+    }
+  }
+
+  // Zombie movement, traps, gates & player attacks
+  for (const z of state.zombies) {
+    z.attackCd = Math.max(0, z.attackCd - dt);
+    if (z.stunnedUntil > state.elapsedTime) continue;
+
+    const inSmoke = state.smokeClouds.some((c) => Math.abs(c.x - z.x) <= c.radius);
+    const speedMult = inSmoke ? 0.25 : 1;
+
+    // Exterior traps
+    let blockedByBarricade = false;
+    let trapSlow = 1;
+    for (const trap of state.shelter.traps) {
+      if (!trap.kind || trap.hp <= 0) continue;
+      if (Math.abs(z.x - trap.x) <= 28) {
+        if (trap.kind === 'wire_trap') {
+          trapSlow = 0.45;
+          z.hp -= 12 * dt;
+          trap.hp = Math.max(0, trap.hp - 4 * dt);
+        } else {
+          blockedByBarricade = true;
+          if (z.attackCd <= 0) {
+            z.attackCd = 1.05;
+            trap.hp = Math.max(0, trap.hp - z.damage * ZOMBIE_TYPES[z.tier].corrodeMult);
+            if (trap.hp <= 0) {
+              trap.kind = null;
+              pushLog(state, 'warn', '一处门外拒马已被尸潮拆毁！');
+            }
+          }
+        }
+      }
+    }
+    if (blockedByBarricade) continue;
+
+    const outerPassable = state.shelter.outerGateOpen || state.shelter.outerGateBreached;
+    let targetX =
+      state.player.x < 0 || outerPassable ? state.player.x : WORLD.OUTER_GATE_X - 18;
+    if (!state.shelter.isolationGateOpen && z.x <= WORLD.ISOLATION_GATE_X) {
+      targetX = Math.min(targetX, WORLD.ISOLATION_GATE_X - 20);
+    }
+
+    const dir = targetX > z.x ? 1 : -1;
+    const dist = Math.abs(targetX - z.x);
+    if (dist > 14) {
+      z.vx = dir * z.speed * speedMult * trapSlow;
+      z.x += z.vx * dt;
+    } else {
+      z.vx = 0;
+    }
+
+    // Clamp at closed gates
+    if (!outerPassable && z.x > WORLD.OUTER_GATE_X - 20 && z.x < WORLD.OUTER_GATE_X + 20) {
+      z.x = WORLD.OUTER_GATE_X - 20;
+    }
+    if (!state.shelter.isolationGateOpen && z.x > WORLD.ISOLATION_GATE_X - 20) {
+      z.x = WORLD.ISOLATION_GATE_X - 20;
+    }
+
+    // Attack Outer Gate
+    if (!outerPassable && z.x >= WORLD.OUTER_GATE_X - 26 && z.x <= 0 && z.attackCd <= 0) {
+      z.attackCd = 1.1;
+      const dmg = z.damage * ZOMBIE_TYPES[z.tier].corrodeMult;
+      state.shelter.outerGateHp = Math.max(0, state.shelter.outerGateHp - dmg);
+      events.gateBanged = true;
+      state.audioQueue.push('door_bang');
+      if (state.shelter.outerGateHp <= 0) {
+        state.shelter.outerGateBreached = true;
+        events.gateBreached = true;
+        state.audioQueue.push('alarm');
+        pushLog(state, 'alert', '警告！防爆外闸已被丧尸攻破，丧尸涌入 0F 外侧缓冲区！');
+      }
+      continue;
+    }
+
+    // Attack Isolation Gate
+    if (
+      !state.shelter.isolationGateOpen &&
+      z.x >= WORLD.ISOLATION_GATE_X - 28 &&
+      z.x <= WORLD.ISOLATION_GATE_X &&
+      z.attackCd <= 0
+    ) {
+      z.attackCd = 1.15;
+      const dmg = z.damage * ZOMBIE_TYPES[z.tier].corrodeMult * 0.7;
+      state.shelter.isolationGateHp = Math.max(0, state.shelter.isolationGateHp - dmg);
+      events.gateBanged = true;
+      state.audioQueue.push('door_bang');
+      if (state.shelter.isolationGateHp <= 0) {
+        state.shelter.isolationGateOpen = true;
+        pushLog(state, 'alert', '内部密封隔离闸被击穿！');
+      }
+      continue;
+    }
+
+    // Attack Player if same side on 0F
+    const sameSideOuter =
+      outerPassable || (z.x < 0 && state.player.x < 0) || (z.x >= 0 && state.player.x >= 0);
+    const sameSideIso =
+      state.shelter.isolationGateOpen ||
+      (z.x <= WORLD.ISOLATION_GATE_X && state.player.x <= WORLD.ISOLATION_GATE_X) ||
+      (z.x >= WORLD.ISOLATION_GATE_X && state.player.x >= WORLD.ISOLATION_GATE_X);
+
+    if (
+      state.player.floor === '0F' &&
+      sameSideOuter &&
+      sameSideIso &&
+      Math.abs(z.x - state.player.x) <= 32 &&
+      z.attackCd <= 0
+    ) {
+      z.attackCd = inSmoke ? 1.8 : 0.95;
+      state.player.hp = Math.max(0, state.player.hp - z.damage);
+      state.player.stress = Math.min(100, state.player.stress + 6);
+      events.hitPlayer = true;
+      state.floatingTexts.push({
+        x: state.player.x,
+        y: -85,
+        text: `-${z.damage}`,
+        color: '#ef4444',
+        ttl: 0.7,
+      });
+      if (state.player.hp <= 0) {
+        triggerDeathRewind(
+          state,
+          state.phase === 'locked_out' ? '窗口超时被围杀' : '战斗重伤阵亡',
+        );
+        return events;
+      }
+    }
+  }
+
+  return events;
+}
