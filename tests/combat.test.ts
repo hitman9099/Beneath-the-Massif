@@ -174,4 +174,51 @@ describe('combat, isolation gate pierce & 4-tier zombie AI', () => {
     const ev = stepCombat(s, 0.05, noInput);
     expect(ev.turretFired || s.resources.ammo < 10).toBe(true);
   });
+
+  it('approaches closed outer and isolation gates from afar without stopping short of attack range', () => {
+    const s = createInitialState(16);
+    enterClosedPhase(s);
+    s.audioQueue.length = 0;
+    s.zombies.push(
+      {
+        id: 101, tier: 'white', x: -200, y: 0, vx: 0,
+        hp: 60, maxHp: 60, speed: 50, damage: 10, attackCd: 0, corroding: false, stunnedUntil: 0,
+      },
+      {
+        id: 102, tier: 'green', x: -240, y: 0, vx: 0,
+        hp: 90, maxHp: 90, speed: 55, damage: 14, attackCd: 0, corroding: false, stunnedUntil: 0,
+      },
+    );
+
+    for (let i = 0; i < 120; i++) {
+      stepCombat(s, 0.05, noInput);
+    }
+
+    expect(s.shelter.outerGateHp).toBeLessThan(s.shelter.outerGateMaxHp);
+    expect(s.audioQueue).toContain('door_bang');
+    expect(s.audioQueue).toContain('zombie_attack');
+    const attackers = s.zombies.filter((z) => (z.id === 101 || z.id === 102) && z.x >= -48 && z.x <= 0);
+    expect(attackers.length).toBeGreaterThanOrEqual(1);
+    expect(attackers.some((z) => z.attackKind === 'slam')).toBe(true);
+
+    // Closed Isolation Gate approach from breach area
+    const iso = createInitialState(17);
+    enterClosedPhase(iso);
+    iso.shelter.outerGateBreached = true;
+    iso.shelter.outerGateHp = 0;
+    iso.tech.modules.turret_isolation = true;
+    iso.shelter.isolationGateOpen = false;
+    iso.player.x = 600;
+    iso.zombies.push({
+      id: 201, tier: 'armored', x: 220, y: 0, vx: 0,
+      hp: 150, maxHp: 150, speed: 55, damage: 16, attackCd: 0, corroding: false, stunnedUntil: 0,
+    });
+
+    for (let i = 0; i < 80; i++) {
+      stepCombat(iso, 0.05, noInput);
+    }
+
+    expect(iso.shelter.isolationGateHp).toBeLessThan(iso.shelter.isolationGateMaxHp);
+    expect(iso.zombies.find((z) => z.id === 201)?.attackKind).toBe('slam');
+  });
 });

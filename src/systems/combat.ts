@@ -211,6 +211,7 @@ function createZombie(state: GameState, tier: ZombieTier, x: number): Zombie {
     corroding: tier === 'acid',
     stunnedUntil: 0,
     attackAnimTimer: 0,
+    attackKind: 'slam',
     hurtTimer: 0,
     animPhase: nextRandom(state) * Math.PI * 2,
   };
@@ -495,8 +496,9 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
         } else {
           blockedByBarricade = true;
           if (z.attackCd <= 0) {
-            z.attackCd = 1.05;
-            z.attackAnimTimer = 0.36;
+            z.attackCd = 1.05 + (z.id % 3) * 0.14;
+            z.attackAnimTimer = 0.62;
+            z.attackKind = 'slam';
             state.audioQueue.push('door_bang');
             state.audioQueue.push('zombie_attack');
             trap.hp = Math.max(0, trap.hp - z.damage * ZOMBIE_TYPES[z.tier].corrodeMult);
@@ -513,25 +515,34 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
     const outerPassable = state.shelter.outerGateOpen || state.shelter.outerGateBreached;
     const wasOutside = z.x < 0;
     const wasLeftIso = z.x <= WORLD.ISOLATION_GATE_X;
+    const crowdSlot = (z.id % 4) * 7;
 
     let targetX =
       state.player.x < 0 && outerPassable
         ? state.player.x
         : !wasOutside
           ? (!state.shelter.isolationGateOpen && state.player.x > WORLD.ISOLATION_GATE_X
-              ? WORLD.ISOLATION_GATE_X - 20
+              ? WORLD.ISOLATION_GATE_X - 20 - crowdSlot
               : state.player.x)
           : outerPassable
             ? state.player.x
-            : WORLD.OUTER_GATE_X - 18;
+            : WORLD.OUTER_GATE_X - 20 - crowdSlot;
 
     if (!state.shelter.isolationGateOpen && wasLeftIso) {
-      targetX = Math.min(targetX, WORLD.ISOLATION_GATE_X - 20);
+      targetX = Math.min(targetX, WORLD.ISOLATION_GATE_X - 20 - crowdSlot);
     }
+
+    const approachingOuterGate = !outerPassable && wasOutside;
+    const approachingIsoGate =
+      !state.shelter.isolationGateOpen &&
+      wasLeftIso &&
+      !approachingOuterGate &&
+      targetX >= WORLD.ISOLATION_GATE_X - 48;
+    const stopDist = approachingOuterGate || approachingIsoGate ? 2 : 12;
 
     const dir = targetX > z.x ? 1 : -1;
     const dist = Math.abs(targetX - z.x);
-    if (dist > 14) {
+    if (dist > stopDist) {
       z.vx = dir * z.speed * speedMult * trapSlow;
       z.x += z.vx * dt;
     } else {
@@ -551,9 +562,10 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
     }
 
     // Attack Outer Gate
-    if (!outerPassable && z.x >= WORLD.OUTER_GATE_X - 26 && z.x <= 0 && z.attackCd <= 0) {
-      z.attackCd = 1.1;
-      z.attackAnimTimer = 0.36;
+    if (!outerPassable && z.x >= WORLD.OUTER_GATE_X - 48 && z.x <= 0 && z.attackCd <= 0) {
+      z.attackCd = 1.05 + (z.id % 3) * 0.14;
+      z.attackAnimTimer = 0.62;
+      z.attackKind = 'slam';
       state.gateImpactTimer = 0.22;
       state.cameraShake = Math.max(state.cameraShake ?? 0, 2.0);
       const dmg = z.damage * ZOMBIE_TYPES[z.tier].corrodeMult;
@@ -573,12 +585,13 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
     // Attack Isolation Gate
     if (
       !state.shelter.isolationGateOpen &&
-      z.x >= WORLD.ISOLATION_GATE_X - 28 &&
+      z.x >= WORLD.ISOLATION_GATE_X - 48 &&
       z.x <= WORLD.ISOLATION_GATE_X &&
       z.attackCd <= 0
     ) {
-      z.attackCd = 1.15;
-      z.attackAnimTimer = 0.36;
+      z.attackCd = 1.05 + (z.id % 3) * 0.14;
+      z.attackAnimTimer = 0.62;
+      z.attackKind = 'slam';
       state.gateImpactTimer = 0.22;
       state.cameraShake = Math.max(state.cameraShake ?? 0, 2.2);
       const dmg = z.damage * ZOMBIE_TYPES[z.tier].corrodeMult * 0.7;
@@ -609,7 +622,8 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
       z.attackCd <= 0
     ) {
       z.attackCd = inSmoke ? 1.8 : 0.95;
-      z.attackAnimTimer = 0.38;
+      z.attackAnimTimer = 0.56;
+      z.attackKind = (z.id + Math.floor(state.elapsedTime * 2)) % 2 === 0 ? 'bite' : 'claw';
       state.player.hurtTimer = 0.32;
       state.cameraShake = Math.max(state.cameraShake ?? 0, 6.0);
       state.player.hp = Math.max(0, state.player.hp - z.damage);

@@ -62,6 +62,7 @@ export interface Zombie {
   corroding: boolean;
   stunnedUntil: number;
   attackAnimTimer?: number;
+  attackKind?: 'slam' | 'claw' | 'bite';
   hurtTimer?: number;
   animPhase?: number;
 }

@@ -1,6 +1,12 @@
 import type { AssetRegistry } from '../assets/manifest';
-import { ROOMS, WEAPONS, WORLD, ZOMBIE_TYPES } from '../core/constants';
+import { ROOMS, WEAPONS, WORLD } from '../core/constants';
 import type { GameState, RoomSlot, Zombie } from '../core/types';
+import {
+  drawArticulatedPlayer,
+  drawArticulatedZombie,
+  drawCollapsingZombie,
+  type FallingCorpse,
+} from './characterRig';
 
 interface VisualParticle {
   x: number;
@@ -12,6 +18,7 @@ interface VisualParticle {
   size: number;
   color: string;
   gravity: number;
+  bounceGround?: boolean;
 }
 
 export class WorldRenderer {
@@ -27,6 +34,10 @@ export class WorldRenderer {
   private viewW = 1280;
   private viewH = 720;
   private particles: VisualParticle[] = [];
+  private corpses: FallingCorpse[] = [];
+  private prevZombies = new Map<number, { x: number; y: number; vx: number; tier: Zombie['tier'] }>();
+  private lastMuzzleX = 0;
+  private lastMuzzleY = -44;
   private prevRecoilTimer = 0;
   private prevShoveTimer = 0;
   private prevGateImpactTimer = 0;
@@ -659,8 +670,8 @@ export class WorldRenderer {
     const p = state.player;
     const recoilNow = p.recoilTimer ?? 0;
     if (recoilNow > this.prevRecoilTimer + 0.03) {
-      const muzzleX = p.x + Math.cos(p.aimAngle) * 28;
-      const muzzleY = p.y - 44 + Math.sin(p.aimAngle) * 28;
+      const muzzleX = this.lastMuzzleX || p.x + Math.cos(p.aimAngle) * 28;
+      const muzzleY = this.lastMuzzleY || p.y - 44 + Math.sin(p.aimAngle) * 28;
       for (let i = 0; i < 6; i++) {
         const spread = (Math.random() - 0.5) * 0.55;
         const spd = 90 + Math.random() * 140;
@@ -676,17 +687,32 @@ export class WorldRenderer {
           gravity: 120,
         });
       }
-      // Brass shell casing arcing down
+      // Rising gunsmoke wisps
+      for (let i = 0; i < 3; i++) {
+        this.spawnParticle({
+          x: muzzleX + (Math.random() - 0.5) * 4,
+          y: muzzleY - 2,
+          vx: Math.cos(p.aimAngle) * (25 + Math.random() * 25),
+          vy: -22 - Math.random() * 24,
+          life: 0.48 + Math.random() * 0.2,
+          maxLife: 0.68,
+          size: 4.5,
+          color: 'rgba(203, 213, 225, 0.36)',
+          gravity: -18,
+        });
+      }
+      // Brass shell casing arcing down & bouncing once on asphalt
       this.spawnParticle({
         x: p.x + p.facing * 8,
         y: p.y - 46,
-        vx: -p.facing * (35 + Math.random() * 30),
-        vy: -70 - Math.random() * 30,
-        life: 0.45,
-        maxLife: 0.45,
-        size: 2.2,
+        vx: -p.facing * (35 + Math.random() * 35),
+        vy: -78 - Math.random() * 32,
+        life: 0.85,
+        maxLife: 0.85,
+        size: 2.4,
         color: '#facc15',
         gravity: 340,
+        bounceGround: true,
       });
     }
     this.prevRecoilTimer = recoilNow;
@@ -774,6 +800,40 @@ export class WorldRenderer {
       if (!activeIds.has(id)) this.prevZombieHurt.delete(id);
     }
 
+    // Track zombie deaths to spawn realistic collapsing corpses
+    const vanished: Array<{ x: number; y: number; vx: number; tier: Zombie['tier'] }> = [];
+    for (const [id, prevZ] of this.prevZombies) {
+      if (!activeIds.has(id)) vanished.push(prevZ);
+    }
+    if (vanished.length > 0 && vanished.length <= 4) {
+      for (const vz of vanished) {
+        if (this.corpses.length >= 16) this.corpses.shift();
+        const face: 1 | -1 = vz.vx !== 0 ? (vz.vx >= 0 ? 1 : -1) : (vz.x <= 0 ? 1 : -1);
+        this.corpses.push({
+          x: vz.x,
+          y: vz.y,
+          facing: face,
+          tier: vz.tier,
+          age: 0,
+          duration: 1.9,
+          fallDir: face > 0 ? -1 : 1,
+        });
+      }
+    } else if (vanished.length > 4) {
+      // Scene reset or rewind
+      this.corpses.length = 0;
+    }
+    this.prevZombies.clear();
+    for (const z of state.zombies) {
+      this.prevZombies.set(z.id, { x: z.x, y: z.y, vx: z.vx, tier: z.tier });
+    }
+    for (let i = this.corpses.length - 1; i >= 0; i--) {
+      this.corpses[i].age += dt;
+      if (this.corpses[i].age >= this.corpses[i].duration) {
+        this.corpses.splice(i, 1);
+      }
+    }
+
     // Step active particles
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const pt = this.particles[i];
@@ -785,6 +845,11 @@ export class WorldRenderer {
       pt.vy += pt.gravity * dt;
       pt.x += pt.vx * dt;
       pt.y += pt.vy * dt;
+      if (pt.bounceGround && pt.y >= 0 && pt.vy > 0) {
+        pt.y = 0;
+        pt.vy = -pt.vy * 0.35;
+        pt.vx *= 0.62;
+      }
     }
   }
 
@@ -833,22 +898,47 @@ export class WorldRenderer {
     // Outer Blast Gate at x = 0
     const gateClosedPx = 152 * this.outerGateAnim;
     const impactFlash = !state.shelter.outerGateOpen && !state.shelter.outerGateBreached && (state.gateImpactTimer ?? 0) > 0;
+    const impactRatio = impactFlash ? Math.min(1, (state.gateImpactTimer ?? 0) / 0.22) : 0;
+    const gateShudderX = impactFlash ? Math.sin(state.elapsedTime * 95) * impactRatio * 2.5 : 0;
+    const hpRatio = state.shelter.outerGateHp / Math.max(1, state.shelter.outerGateMaxHp);
+
     ctx.fillStyle = state.shelter.outerGateBreached
       ? '#7f1d1d'
       : impactFlash
         ? '#64748b'
         : '#475569';
-    ctx.fillRect(-10, -180, 20, gateClosedPx);
+    ctx.fillRect(-10 + gateShudderX, -180, 20, gateClosedPx);
     if (gateClosedPx > 20) {
       ctx.fillStyle = '#f59e0b';
       for (let sy = -170; sy < -180 + gateClosedPx - 12; sy += 24) {
-        ctx.fillRect(-8, sy, 16, 6);
+        ctx.fillRect(-8 + gateShudderX, sy, 16, 6);
+      }
+      // Progressive zombie claw gouges & steel dents when gate takes damage
+      if (hpRatio < 0.72) {
+        ctx.strokeStyle = '#1e293b';
+        ctx.lineWidth = 1.6;
+        for (let g = 0; g < 4; g++) {
+          const gy = -95 + g * 18;
+          ctx.beginPath();
+          ctx.moveTo(-9 + gateShudderX, gy);
+          ctx.lineTo(3 + gateShudderX, gy + 7);
+          ctx.stroke();
+        }
+      }
+      if (hpRatio < 0.38) {
+        ctx.strokeStyle = 'rgba(248, 113, 113, 0.7)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(-8 + gateShudderX, -62);
+        ctx.lineTo(4 + gateShudderX, -48);
+        ctx.lineTo(-5 + gateShudderX, -35);
+        ctx.stroke();
       }
       // Hydraulic seal pins locked visibly when door is seated
       if (this.outerGateAnim > 0.72 && !state.shelter.outerGateBreached) {
         ctx.fillStyle = '#22c55e';
-        ctx.fillRect(6, -130, 6, 12);
-        ctx.fillRect(6, -42, 6, 12);
+        ctx.fillRect(6 + gateShudderX, -130, 6, 12);
+        ctx.fillRect(6 + gateShudderX, -42, 6, 12);
       }
     }
     if (impactFlash) {
@@ -896,6 +986,11 @@ export class WorldRenderer {
       ctx.fill();
     }
 
+    // Falling zombie corpses behind live combatants
+    for (const c of this.corpses) {
+      drawCollapsingZombie(ctx, c);
+    }
+
     // Zombies
     for (const z of state.zombies) {
       this.drawZombie(ctx, state, z);
@@ -932,256 +1027,37 @@ export class WorldRenderer {
 
   private drawPlayer(ctx: CanvasRenderingContext2D, state: GameState): void {
     const p = state.player;
-    const speed = Math.abs(p.vx);
-    const isMoving = speed > 12;
-    const phase = p.animPhase ?? state.elapsedTime * 2.4;
-    const recoilRatio = Math.max(0, Math.min(1, (p.recoilTimer ?? 0) / 0.14));
-    const shoveRatio = Math.max(0, Math.min(1, (p.shoveAnimTimer ?? 0) / 0.25));
-    const hurtRatio = Math.max(0, Math.min(1, (p.hurtTimer ?? 0) / 0.35));
-
-    const bobY = isMoving
-      ? -Math.abs(Math.sin(phase * 1.45)) * 5.2
-      : Math.sin(state.elapsedTime * 2.6) * 0.9;
-    const squashY = isMoving
-      ? 1 + Math.cos(phase * 2.9) * 0.028
-      : 1 + Math.sin(state.elapsedTime * 2.6) * 0.02;
-    const squashX = 1 / squashY;
-    const lungeX = p.facing * Math.sin(shoveRatio * Math.PI) * 14 - p.facing * hurtRatio * 6;
-    const tilt =
-      (isMoving ? p.facing * Math.min(0.1, speed / 2200) : 0) +
-      p.facing * Math.sin(shoveRatio * Math.PI) * 0.18 -
-      p.facing * recoilRatio * 0.07 -
-      p.facing * hurtRatio * 0.16;
-
-    const px = p.x + lungeX;
-
-    // Ground contact shadow
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
-    ctx.beginPath();
-    ctx.ellipse(px, p.y + 1, 20 + Math.max(-4, bobY * 0.4), 5, 0, 0, Math.PI * 2);
-    ctx.fill();
-
     // Flashlight beam when outside or blackout
     if (p.x < 0 || state.shelter.blackout) {
-      const cone = ctx.createRadialGradient(px, p.y - 44 + bobY, 8, px + Math.cos(p.aimAngle) * 190, p.y - 44 + bobY + Math.sin(p.aimAngle) * 190, 240);
+      const cone = ctx.createRadialGradient(p.x, p.y - 44, 8, p.x + Math.cos(p.aimAngle) * 190, p.y - 44 + Math.sin(p.aimAngle) * 190, 240);
       cone.addColorStop(0, 'rgba(254, 249, 195, 0.30)');
       cone.addColorStop(1, 'rgba(254, 249, 195, 0)');
       ctx.fillStyle = cone;
       ctx.beginPath();
-      ctx.moveTo(px, p.y - 44 + bobY);
-      ctx.arc(px, p.y - 44 + bobY, 280, p.aimAngle - 0.32, p.aimAngle + 0.32);
+      ctx.moveTo(p.x, p.y - 44);
+      ctx.arc(p.x, p.y - 44, 280, p.aimAngle - 0.32, p.aimAngle + 0.32);
       ctx.closePath();
       ctx.fill();
     }
 
-    const img = this.assets.getImage('sprite_player');
-    ctx.save();
-    ctx.translate(px, p.y + bobY);
-    ctx.rotate(tilt);
-    ctx.scale(p.facing * squashX, squashY);
+    const res = drawArticulatedPlayer(ctx, state);
+    this.lastMuzzleX = res.muzzleX;
+    this.lastMuzzleY = res.muzzleY;
 
-    if (img) {
-      const size = 90;
-      ctx.drawImage(img, -size * 0.5, -size + 4, size, size);
-    } else {
-      const legStride = isMoving ? Math.sin(phase * 1.45) * 6 : 0;
-      ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(-12, -58, 24, 38);
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(-10 + legStride, -22, 9, 22);
-      ctx.fillRect(1 - legStride, -22, 9, 22);
-      ctx.fillStyle = '#e2e8f0';
+    // 1-frame dynamic muzzle-flash illumination glow
+    if ((p.recoilTimer ?? 0) > 0.08) {
+      const flashGlow = ctx.createRadialGradient(res.muzzleX, res.muzzleY, 4, res.muzzleX, res.muzzleY, 95);
+      flashGlow.addColorStop(0, p.weapon === 'pulse' ? 'rgba(56, 189, 248, 0.36)' : 'rgba(254, 240, 138, 0.36)');
+      flashGlow.addColorStop(1, 'rgba(254, 240, 138, 0)');
+      ctx.fillStyle = flashGlow;
       ctx.beginPath();
-      ctx.arc(0, -68, 10, 0, Math.PI * 2);
+      ctx.arc(res.muzzleX, res.muzzleY, 95, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = '#0284c7';
-      ctx.fillRect(-11, -78, 22, 7);
-    }
-
-    if (hurtRatio > 0.05) {
-      ctx.strokeStyle = `rgba(239, 68, 68, ${hurtRatio * 0.85})`;
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.ellipse(0, -42, 26, 42, 0, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    ctx.restore();
-
-    // Melee shove shockwave arc
-    if (shoveRatio > 0.15) {
-      ctx.save();
-      ctx.strokeStyle = `rgba(186, 230, 253, ${shoveRatio * 0.9})`;
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      const arcAngle = p.facing > 0 ? 0 : Math.PI;
-      ctx.arc(px + p.facing * 20, p.y - 42, 28 + (1 - shoveRatio) * 18, arcAngle - 0.8, arcAngle + 0.8);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // Gun barrel with kickback recoil & muzzle flash
-    const kickBack = recoilRatio * 6;
-    const gunBaseX = px + p.facing * 4 - Math.cos(p.aimAngle) * kickBack;
-    const gunBaseY = p.y - 44 + bobY - Math.sin(p.aimAngle) * kickBack;
-    const muzzleX = gunBaseX + Math.cos(p.aimAngle) * 24;
-    const muzzleY = gunBaseY + Math.sin(p.aimAngle) * 24;
-
-    ctx.strokeStyle = WEAPONS[p.weapon].color;
-    ctx.lineWidth = 3.5;
-    ctx.beginPath();
-    ctx.moveTo(gunBaseX, gunBaseY);
-    ctx.lineTo(muzzleX, muzzleY);
-    ctx.stroke();
-
-    if (recoilRatio > 0.5) {
-      ctx.save();
-      ctx.translate(muzzleX, muzzleY);
-      ctx.rotate(p.aimAngle);
-      ctx.fillStyle = p.weapon === 'pulse' ? '#38bdf8' : '#fef08a';
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(14 * recoilRatio, -5);
-      ctx.lineTo(10 * recoilRatio, 0);
-      ctx.lineTo(14 * recoilRatio, 5);
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
-    }
-
-    if (p.reloadTimer > 0) {
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.arc(px, p.y - 94 + bobY, 9, -Math.PI * 0.5, -Math.PI * 0.5 + (1 - Math.min(1, p.reloadTimer / 1.5)) * Math.PI * 2);
-      ctx.stroke();
-    }
-
-    if (p.x < 0 || state.shelter.outerGateBreached) {
-      ctx.save();
-      ctx.strokeStyle = 'rgba(248, 113, 113, 0.22)';
-      ctx.lineWidth = 1;
-      ctx.setLineDash([4, 4]);
-      ctx.beginPath();
-      ctx.moveTo(muzzleX, muzzleY);
-      ctx.lineTo(muzzleX + Math.cos(p.aimAngle) * 165, muzzleY + Math.sin(p.aimAngle) * 165);
-      ctx.stroke();
-      ctx.restore();
     }
   }
 
   private drawZombie(ctx: CanvasRenderingContext2D, state: GameState, z: Zombie): void {
-    const def = ZOMBIE_TYPES[z.tier];
-    const spriteId =
-      z.tier === 'white'
-        ? 'sprite_zombie_white'
-        : z.tier === 'green'
-          ? 'sprite_zombie_green'
-          : z.tier === 'runner'
-            ? 'sprite_zombie_runner'
-            : 'sprite_zombie_heavy';
-    const img = this.assets.getImage(spriteId);
-    const scale = z.tier === 'armored' ? 1.2 : z.tier === 'runner' ? 0.94 : 1.0;
-    const face = z.vx !== 0 ? (z.vx >= 0 ? 1 : -1) : (z.x <= 0 ? 1 : -1);
-    const stunned = state.elapsedTime < z.stunnedUntil;
-    const isMoving = Math.abs(z.vx) > 2 && !stunned;
-    const phase = z.animPhase ?? (z.id * 1.37 + state.elapsedTime * 3.0);
-    const atkRatio = Math.max(0, Math.min(1, (z.attackAnimTimer ?? 0) / 0.34));
-    const hurtRatio = Math.max(0, Math.min(1, (z.hurtTimer ?? 0) / 0.16));
-
-    const freq = z.tier === 'runner' ? 3.5 : z.tier === 'armored' ? 1.2 : 1.9;
-    const amp = z.tier === 'runner' ? 6.2 : z.tier === 'armored' ? 3.0 : 3.8;
-    const bobY = isMoving ? -Math.abs(Math.sin(phase * freq)) * amp : Math.sin(phase) * 0.8;
-
-    const gaitTilt = stunned
-      ? -face * 0.14 + Math.sin(state.elapsedTime * 18) * 0.08
-      : isMoving
-        ? (z.tier === 'runner'
-          ? face * 0.2 + Math.sin(phase * freq) * 0.05
-          : face * 0.05 + Math.sin(phase * freq) * 0.08)
-        : Math.sin(phase) * 0.04;
-    const atkLungeX = face * Math.sin(atkRatio * Math.PI) * 15 - face * hurtRatio * 5;
-    const tilt =
-      gaitTilt +
-      face * Math.sin(atkRatio * Math.PI) * 0.24 -
-      face * hurtRatio * 0.18;
-    const zx = z.x + atkLungeX;
-
-    // Ground shadow
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
-    ctx.beginPath();
-    ctx.ellipse(zx, z.y + 1, 18 * scale, 4.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.save();
-    ctx.translate(zx, z.y + bobY);
-    ctx.rotate(tilt);
-    ctx.scale(face, 1);
-
-    if (img) {
-      const size = 90 * scale;
-      ctx.drawImage(img, -size * 0.5, -size + 4, size, size);
-    } else {
-      ctx.fillStyle = def.color;
-      ctx.fillRect(-13 * scale, -56 * scale, 26 * scale, 56 * scale);
-      ctx.beginPath();
-      ctx.arc(0, -66 * scale, 10 * scale, 0, Math.PI * 2);
-      ctx.fill();
-      if (z.tier === 'armored') {
-        ctx.strokeStyle = '#e2e8f0';
-        ctx.lineWidth = 3;
-        ctx.strokeRect(-15 * scale, -58 * scale, 30 * scale, 36 * scale);
-      }
-      if (z.tier === 'acid') {
-        ctx.fillStyle = '#bef264';
-        ctx.beginPath();
-        ctx.arc(4, -42, 6, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
-    if (hurtRatio > 0.05) {
-      ctx.fillStyle = `rgba(255, 255, 255, ${hurtRatio * 0.42})`;
-      ctx.beginPath();
-      ctx.ellipse(0, -42 * scale, 22 * scale, 38 * scale, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
-
-    // Attack claw/bite slash crescent
-    if (atkRatio > 0.18) {
-      ctx.save();
-      ctx.strokeStyle = z.tier === 'acid' ? `rgba(190, 242, 100, ${atkRatio * 0.9})` : `rgba(248, 113, 113, ${atkRatio * 0.92})`;
-      ctx.lineWidth = 3.5;
-      const slashBase = face > 0 ? 0 : Math.PI;
-      ctx.beginPath();
-      ctx.arc(zx + face * 20 * scale, z.y - 44 * scale + bobY, 22 * scale, slashBase - 0.7, slashBase + 0.7);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // Stunned dizzy orbit sparks
-    if (stunned) {
-      ctx.fillStyle = '#facc15';
-      for (let i = 0; i < 3; i++) {
-        const a = state.elapsedTime * 7 + (i * Math.PI * 2) / 3;
-        ctx.fillRect(zx + Math.cos(a) * 14 - 1.5, z.y - 84 * scale + Math.sin(a) * 4, 3, 3);
-      }
-    }
-
-    if (state.tech.skills.weak_point && z.tier !== 'white') {
-      ctx.strokeStyle = '#facc15';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(zx, z.y - 64 * scale + bobY, 12, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    if (z.hp < z.maxHp) {
-      ctx.fillStyle = 'rgba(0,0,0,0.65)';
-      ctx.fillRect(zx - 18, z.y - 90 * scale + bobY, 36, 5);
-      ctx.fillStyle = '#ef4444';
-      ctx.fillRect(zx - 18, z.y - 90 * scale + bobY, 36 * Math.max(0, z.hp / z.maxHp), 5);
-    }
+    drawArticulatedZombie(ctx, state, z);
   }
 
   private drawScreenOverlays(ctx: CanvasRenderingContext2D, state: GameState): void {
