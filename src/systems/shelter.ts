@@ -1,0 +1,502 @@
+import {
+  BLUEPRINTS,
+  FLOOR_EXCAVATE_COST,
+  MODULES,
+  ROOMS,
+  SKILLS,
+  TIMING,
+  WEAPONS,
+  WORLD,
+} from '../core/constants';
+import {
+  bankBagLoot,
+  computeShelterMetrics,
+  enterClosedPhase,
+  pushLog,
+  toggleFastForward,
+} from '../core/simulation';
+import type {
+  ActionResult,
+  BlueprintId,
+  FloorId,
+  GameState,
+  InputState,
+  ModuleId,
+  ResourceKey,
+  Resources,
+  RoomType,
+  SkillId,
+} from '../core/types';
+
+function canAfford(res: Resources, cost: Partial<Resources>, mult = 1): boolean {
+  for (const [k, v] of Object.entries(cost) as [ResourceKey, number][]) {
+    const need = Math.ceil(v * mult);
+    if ((res[k] ?? 0) < need) return false;
+  }
+  return true;
+}
+
+function spendCost(res: Resources, cost: Partial<Resources>, mult = 1): void {
+  for (const [k, v] of Object.entries(cost) as [ResourceKey, number][]) {
+    const need = Math.ceil(v * mult);
+    res[k] = Math.max(0, (res[k] ?? 0) - need);
+  }
+}
+
+function hasActiveRoom(state: GameState, room: RoomType): boolean {
+  return state.shelter.slots.some((s) => s.room === room && s.enabled);
+}
+
+function syncBlackoutFromLoad(state: GameState): void {
+  const m = computeShelterMetrics(state);
+  if (m.powerLoad <= m.powerCapacity) {
+    state.shelter.blackout = false;
+  } else if (state.shelter.batteryWh <= 0) {
+    state.shelter.blackout = true;
+  }
+}
+
+export function unlockSkill(state: GameState, id: SkillId): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须回到避难所内才能操作智脑' };
+  if (state.tech.skills[id]) return { ok: false, reason: '该技能已解析' };
+  const def = SKILLS[id];
+  if (!canAfford(state.resources, def.cost)) return { ok: false, reason: '废料或晶核不足' };
+
+  spendCost(state.resources, def.cost);
+  state.tech.skills[id] = true;
+  if (id === 'stamina') {
+    state.player.maxStamina = 140;
+    state.player.stamina = 140;
+  }
+  if (id === 'smoke') {
+    state.player.smokeCount += 2;
+  }
+  pushLog(state, 'info', `智脑解析完成：掌握战斗技能【${def.name}】`);
+  return { ok: true };
+}
+
+export function unlockBlueprint(state: GameState, id: BlueprintId): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须回到避难所内才能操作智脑' };
+  if (state.tech.blueprints[id]) return { ok: false, reason: '该蓝图已解析' };
+  const def = BLUEPRINTS[id];
+  if (!canAfford(state.resources, def.unlockCost)) return { ok: false, reason: '高阶残骸或金币不足' };
+
+  spendCost(state.resources, def.unlockCost);
+  state.tech.blueprints[id] = true;
+  pushLog(state, 'info', `智脑解析完成：获取图纸【${def.name}】，可在 B1 武器工坊制造`);
+  return { ok: true };
+}
+
+export function unlockModule(state: GameState, id: ModuleId): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须回到避难所内才能操作智脑' };
+  if (state.tech.modules[id]) return { ok: false, reason: '该权限模块已解锁' };
+  const def = MODULES[id];
+  if (!canAfford(state.resources, def.cost)) return { ok: false, reason: '所需废料或材料不足' };
+
+  spendCost(state.resources, def.cost);
+  state.tech.modules[id] = true;
+  pushLog(state, 'info', `智脑权限解锁：【${def.name}】`);
+  return { ok: true };
+}
+
+export function excavateFloor(state: GameState, floor: 'B1' | 'B2'): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内操作' };
+  if (state.shelter.unlockedFloors[floor]) return { ok: false, reason: `${floor} 层已掘进完成` };
+  const reqModule: ModuleId = floor === 'B1' ? 'b1_excavation' : 'b2_excavation';
+  if (!state.tech.modules[reqModule]) return { ok: false, reason: `请先在智脑解析【${MODULES[reqModule].name}】` };
+  if (floor === 'B2' && !state.shelter.unlockedFloors.B1) {
+    return { ok: false, reason: '需先打通 B1 层再向下掘进 B2 层' };
+  }
+  const cost = FLOOR_EXCAVATE_COST[floor];
+  if (!canAfford(state.resources, cost)) return { ok: false, reason: '掘进所需废料不足' };
+
+  spendCost(state.resources, cost);
+  state.shelter.unlockedFloors[floor] = true;
+  pushLog(state, 'info', `地下 ${floor} 层掘进贯通，现可乘电梯井前往并划分功能房间！`);
+  return { ok: true };
+}
+
+export function buildRoom(state: GameState, slotId: string, room: RoomType): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内建造' };
+  const slot = state.shelter.slots.find((s) => s.id === slotId);
+  if (!slot) return { ok: false, reason: '无效槽位' };
+  if (!state.shelter.unlockedFloors[slot.floor]) return { ok: false, reason: `${slot.floor} 层尚未掘进` };
+  if (slot.room !== null) return { ok: false, reason: '该槽位已有设施，请先拆除' };
+  const def = ROOMS[room];
+  if (def.floor !== slot.floor) return { ok: false, reason: `该模块仅可建于 ${def.floor} 层` };
+  if (!canAfford(state.resources, def.cost)) return { ok: false, reason: '建造材料不足' };
+
+  spendCost(state.resources, def.cost);
+  slot.room = room;
+  slot.enabled = true;
+  syncBlackoutFromLoad(state);
+  pushLog(state, 'info', `在 ${slot.id} 建成【${def.name}】`);
+  return { ok: true };
+}
+
+export function demolishRoom(state: GameState, slotId: string): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内操作' };
+  const slot = state.shelter.slots.find((s) => s.id === slotId);
+  if (!slot || !slot.room) return { ok: false, reason: '该槽位为空' };
+  const def = ROOMS[slot.room];
+  if (def.cost.scrap) state.resources.scrap += Math.floor(def.cost.scrap * 0.5);
+  if (def.cost.electronics) state.resources.electronics += Math.floor(def.cost.electronics * 0.5);
+
+  const oldName = def.name;
+  slot.room = null;
+  slot.enabled = true;
+  syncBlackoutFromLoad(state);
+  pushLog(state, 'warn', `已拆除 ${slot.id}【${oldName}】，返还 50% 材料`);
+  return { ok: true };
+}
+
+export function toggleRoomEnabled(state: GameState, slotId: string): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内操作' };
+  const slot = state.shelter.slots.find((s) => s.id === slotId);
+  if (!slot || !slot.room) return { ok: false, reason: '该槽位为空' };
+  slot.enabled = !slot.enabled;
+  syncBlackoutFromLoad(state);
+  pushLog(state, 'info', `${slot.id}【${ROOMS[slot.room].name}】已${slot.enabled ? '通电开启' : '切断电源'}`);
+  return { ok: true };
+}
+
+export function craftWeapon(state: GameState, weapon: BlueprintId): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内制造' };
+  if (!hasActiveRoom(state, 'workshop')) return { ok: false, reason: '需在 B1 建造并启用【武器工坊】' };
+  if (state.shelter.blackout) return { ok: false, reason: '基地停电中，工坊设备无法运行' };
+  if (!state.tech.blueprints[weapon]) return { ok: false, reason: '请先在智脑解析该武器蓝图' };
+  if (state.tech.craftedWeapons[weapon]) return { ok: false, reason: '已拥有该武器' };
+  const def = BLUEPRINTS[weapon];
+  if (!canAfford(state.resources, def.craftCost)) return { ok: false, reason: '制造材料不足' };
+
+  spendCost(state.resources, def.craftCost);
+  state.tech.craftedWeapons[weapon] = true;
+  state.player.mag[weapon] = WEAPONS[weapon].magSize;
+  state.player.weapon = weapon;
+  pushLog(state, 'info', `武器工坊制造完成：【${WEAPONS[weapon].name}】已装备！`);
+  return { ok: true };
+}
+
+export function craftSupplies(
+  state: GameState,
+  kind: 'ammo' | 'smoke' | 'barricade' | 'wire_trap' | 'electronics',
+  trapSlotId?: string,
+): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内制造' };
+  const hasWorkshop = hasActiveRoom(state, 'workshop') && !state.shelter.blackout;
+
+  if (kind === 'ammo') {
+    const cost: Partial<Resources> = { scrap: 6 };
+    if (!canAfford(state.resources, cost)) return { ok: false, reason: '混合废料不足（需 6）' };
+    spendCost(state.resources, cost);
+    const amount = hasWorkshop ? 18 : 10;
+    state.resources.ammo += amount;
+    pushLog(state, 'info', `合成了 ${amount} 发通用弹药`);
+    return { ok: true };
+  }
+
+  if (kind === 'smoke') {
+    if (!state.tech.skills.smoke) return { ok: false, reason: '需先解析【应急烟雾战术】技能' };
+    const cost: Partial<Resources> = { scrap: 2 };
+    if (!canAfford(state.resources, cost)) return { ok: false, reason: '废料不足（需 2）' };
+    spendCost(state.resources, cost);
+    state.player.smokeCount += 1;
+    pushLog(state, 'info', '合成 1 枚应急烟雾弹');
+    return { ok: true };
+  }
+
+  if (kind === 'electronics') {
+    if (!hasActiveRoom(state, 'scrap_sorter') || state.shelter.blackout) {
+      return { ok: false, reason: '需在 B1 启用【废料分拣台】且有电' };
+    }
+    const cost: Partial<Resources> = { scrap: 12 };
+    if (!canAfford(state.resources, cost)) return { ok: false, reason: '混合废料不足（需 12）' };
+    spendCost(state.resources, cost);
+    state.resources.electronics += 2;
+    pushLog(state, 'info', '废料分拣台提取出 2 份电子残骸');
+    return { ok: true };
+  }
+
+  const slot =
+    (trapSlotId ? state.shelter.traps.find((t) => t.id === trapSlotId) : undefined) ??
+    state.shelter.traps.find((t) => t.kind === null || t.hp <= 0) ??
+    state.shelter.traps[0];
+  if (!slot) return { ok: false, reason: '无可用外围防线槽' };
+
+  const cost: Partial<Resources> =
+    kind === 'barricade' ? { scrap: 10 } : { scrap: 12, electronics: 1 };
+  if (!canAfford(state.resources, cost)) return { ok: false, reason: '防御工事材料不足' };
+  spendCost(state.resources, cost);
+  slot.kind = kind;
+  slot.maxHp = kind === 'barricade' ? 140 : 120;
+  slot.hp = slot.maxHp;
+  pushLog(state, 'info', `已在门外布置${kind === 'barricade' ? '加固拒马' : '铁丝捕兽陷阱'}`);
+  return { ok: true };
+}
+
+export function buildTurret(state: GameState): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内建造' };
+  if (!state.tech.modules.turret_isolation) return { ok: false, reason: '需先在智脑解锁炮塔权限模块' };
+  if (state.shelter.turretBuilt) return { ok: false, reason: '0F 自动炮塔已部署' };
+  const cost: Partial<Resources> = { scrap: 24, electronics: 6 };
+  if (!canAfford(state.resources, cost)) return { ok: false, reason: '材料不足（需废料24、电子6）' };
+
+  spendCost(state.resources, cost);
+  state.shelter.turretBuilt = true;
+  syncBlackoutFromLoad(state);
+  pushLog(state, 'info', '0F 自动机枪炮塔部署完毕，将消耗通用弹药自动截击外敌！');
+  return { ok: true };
+}
+
+export function repairStructure(state: GameState, target: 'outer' | 'isolation' | string): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '请返回室内执行结构维修' };
+  const m = computeShelterMetrics(state);
+  const mult = 1 - m.repairDiscount;
+
+  if (target === 'outer') {
+    if (state.shelter.outerGateHp >= state.shelter.outerGateMaxHp && !state.shelter.outerGateBreached) {
+      return { ok: false, reason: '防爆外闸耐久已满' };
+    }
+    const cost: Partial<Resources> = state.shelter.outerGateBreached ? { scrap: 14 } : { scrap: 8 };
+    if (!canAfford(state.resources, cost, mult)) return { ok: false, reason: '废料不足以抢修外闸' };
+    spendCost(state.resources, cost, mult);
+    state.shelter.outerGateBreached = false;
+    state.shelter.outerGateHp = Math.min(
+      state.shelter.outerGateMaxHp,
+      state.shelter.outerGateHp + 110,
+    );
+    pushLog(state, 'info', `抢修防爆外闸完成，当前耐久 ${Math.round(state.shelter.outerGateHp)}/${state.shelter.outerGateMaxHp}`);
+    return { ok: true };
+  }
+
+  if (target === 'isolation') {
+    if (!state.tech.modules.turret_isolation) return { ok: false, reason: '尚未安装内部隔离闸' };
+    if (state.shelter.isolationGateHp >= state.shelter.isolationGateMaxHp) {
+      return { ok: false, reason: '隔离闸耐久已满' };
+    }
+    const cost: Partial<Resources> = { scrap: 10 };
+    if (!canAfford(state.resources, cost, mult)) return { ok: false, reason: '废料不足' };
+    spendCost(state.resources, cost, mult);
+    state.shelter.isolationGateHp = Math.min(
+      state.shelter.isolationGateMaxHp,
+      state.shelter.isolationGateHp + 140,
+    );
+    pushLog(state, 'info', `内部隔离闸修缮完成，耐久 ${Math.round(state.shelter.isolationGateHp)}/${state.shelter.isolationGateMaxHp}`);
+    return { ok: true };
+  }
+
+  const trap = state.shelter.traps.find((t) => t.id === target);
+  if (!trap || !trap.kind) return { ok: false, reason: '该位置尚未部署陷阱' };
+  const cost: Partial<Resources> = { scrap: 5 };
+  if (!canAfford(state.resources, cost, mult)) return { ok: false, reason: '废料不足' };
+  spendCost(state.resources, cost, mult);
+  trap.hp = trap.maxHp;
+  pushLog(state, 'info', '外围防御工事已修复满血');
+  return { ok: true };
+}
+
+export function toggleOuterGate(state: GameState): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '门外无法手动操作防爆门内部开关' };
+  if (state.shelter.outerGateBreached) return { ok: false, reason: '外闸已破损卡死，请先抢修' };
+  if (state.phase !== 'window') return { ok: false, reason: '当前为安全封闭期，外闸保持强制锁闭' };
+
+  state.shelter.outerGateOpen = !state.shelter.outerGateOpen;
+  if (!state.shelter.outerGateOpen) {
+    state.audioQueue.push('gate_slam');
+    bankBagLoot(state);
+    pushLog(state, 'info', '防爆外闸已手动闭合，外部嘶吼瞬间被厚重金属门隔绝。');
+  } else {
+    state.audioQueue.push('window_open');
+    pushLog(state, 'warn', '防爆外闸重新升起，注意探索窗口剩余时间！');
+  }
+  return { ok: true };
+}
+
+export function toggleIsolationGate(state: GameState): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内操作' };
+  if (!state.tech.modules.turret_isolation) return { ok: false, reason: '需先在智脑解锁【自动炮塔与隔离闸权限】' };
+  state.shelter.isolationGateOpen = !state.shelter.isolationGateOpen;
+  if (!state.shelter.isolationGateOpen) {
+    state.audioQueue.push('gate_slam');
+    pushLog(state, 'warn', '0F 内部密封隔离闸已落下！左侧缓冲区已被完全隔离锁死。');
+  } else {
+    pushLog(state, 'info', '0F 内部密封隔离闸已开启。');
+  }
+  return { ok: true };
+}
+
+export function commitWindowEarly(state: GameState): ActionResult {
+  if (state.phase !== 'window') return { ok: false, reason: '当前不在探索窗口期' };
+  if (state.player.x < 0) return { ok: false, reason: '请先跑回避难所室内' };
+  enterClosedPhase(state);
+  return { ok: true };
+}
+
+export function restAtCot(state: GameState, startFastForward = false): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在安全屋内休息' };
+  state.player.stamina = state.player.maxStamina;
+  state.player.stress = Math.max(0, state.player.stress - 25);
+  if (startFastForward) {
+    toggleFastForward(state, true);
+  }
+  pushLog(state, 'info', startFastForward ? '在休息床调整呼吸并开启 8x 时间推演。' : '小憩恢复体能与心理压力。');
+  return { ok: true };
+}
+
+function getNextFloor(current: FloorId, dir: 'up' | 'down', unlocked: Record<'B1' | 'B2', boolean>): FloorId | null {
+  if (dir === 'down') {
+    if (current === '0F' && unlocked.B1) return 'B1';
+    if (current === 'B1' && unlocked.B2) return 'B2';
+  } else {
+    if (current === 'B2') return 'B1';
+    if (current === 'B1') return '0F';
+  }
+  return null;
+}
+
+export function stepPlayerMovementAndLooting(
+  state: GameState,
+  dt: number,
+  input: InputState,
+): void {
+  if (state.activeModal !== null || state.player.hp <= 0) {
+    state.player.vx = 0;
+    return;
+  }
+  if (state.victory.achieved && !state.victory.continuingEndless) {
+    state.player.vx = 0;
+    return;
+  }
+
+  // Smooth elevator vertical transit
+  if (state.player.elevatorTarget !== null) {
+    const startY = WORLD.FLOOR_Y[state.player.floor];
+    const endY = WORLD.FLOOR_Y[state.player.elevatorTarget];
+    state.player.elevatorProgress += dt / TIMING.ELEVATOR_TRAVEL_SEC;
+    state.player.x += (WORLD.ELEVATOR_CENTER_X - state.player.x) * Math.min(1, dt * 12);
+    state.player.vx = 0;
+    const t = Math.min(1, state.player.elevatorProgress);
+    state.player.y = startY + (endY - startY) * t;
+    if (t >= 1) {
+      state.player.floor = state.player.elevatorTarget;
+      state.player.y = endY;
+      state.player.elevatorTarget = null;
+      state.player.elevatorProgress = 0;
+    }
+    return;
+  }
+
+  // Initiate elevator move if inside shaft
+  if (
+    state.player.x >= WORLD.ELEVATOR_MIN_X &&
+    state.player.x <= WORLD.ELEVATOR_MAX_X &&
+    (input.up || input.down)
+  ) {
+    const target = getNextFloor(state.player.floor, input.down ? 'down' : 'up', state.shelter.unlockedFloors);
+    if (target) {
+      state.player.elevatorTarget = target;
+      state.player.elevatorProgress = 0;
+      return;
+    }
+  }
+
+  // Horizontal movement & stamina
+  const moveDir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+  const sprinting = input.sprint && moveDir !== 0 && state.player.stamina > 5;
+  const speed = sprinting ? 355 : 230;
+  const shockMult = state.player.neuralShockDays > 0 ? 1.25 : 1;
+
+  if (sprinting) {
+    state.player.stamina = Math.max(0, state.player.stamina - 22 * shockMult * dt);
+  } else {
+    const rec = state.tech.skills.stamina ? 26 : 18;
+    state.player.stamina = Math.min(state.player.maxStamina, state.player.stamina + rec * dt);
+  }
+
+  if (moveDir !== 0) {
+    state.player.facing = moveDir > 0 ? 1 : -1;
+    state.player.vx = moveDir * speed;
+  } else {
+    state.player.vx *= Math.exp(-18 * dt);
+    if (Math.abs(state.player.vx) < 2) state.player.vx = 0;
+  }
+
+  let nextX = state.player.x + state.player.vx * dt;
+
+  // Floor boundaries & physical door collisions
+  if (state.player.floor === '0F') {
+    const gatePassable = state.shelter.outerGateOpen || state.shelter.outerGateBreached;
+    if (!gatePassable) {
+      if (state.player.x < WORLD.OUTER_GATE_X && nextX > WORLD.OUTER_GATE_X - 18) {
+        nextX = WORLD.OUTER_GATE_X - 18;
+      } else if (state.player.x >= WORLD.OUTER_GATE_X && nextX < WORLD.OUTER_GATE_X + 18) {
+        nextX = WORLD.OUTER_GATE_X + 18;
+      }
+    }
+    if (!state.shelter.isolationGateOpen) {
+      if (state.player.x < WORLD.ISOLATION_GATE_X && nextX > WORLD.ISOLATION_GATE_X - 18) {
+        nextX = WORLD.ISOLATION_GATE_X - 18;
+      } else if (state.player.x >= WORLD.ISOLATION_GATE_X && nextX < WORLD.ISOLATION_GATE_X + 18) {
+        nextX = WORLD.ISOLATION_GATE_X + 18;
+      }
+    }
+    nextX = Math.max(WORLD.EXTERIOR_MIN_X + 24, Math.min(WORLD.SHELTER_MAX_X - 24, nextX));
+  } else {
+    nextX = Math.max(60, Math.min(1140, nextX));
+  }
+
+  state.player.x = nextX;
+  state.player.y = WORLD.FLOOR_Y[state.player.floor];
+
+  // Disinfection airlock & auto loot banking on entry
+  if (state.player.floor === '0F' && state.player.x > 16) {
+    bankBagLoot(state);
+    if (
+      Math.abs(state.player.x - WORLD.AIRLOCK_X) <= 35 &&
+      state.phase === 'window' &&
+      state.player.lastAirlockWindow !== state.day
+    ) {
+      state.player.lastAirlockWindow = state.day;
+      state.player.airlockTimer = TIMING.AIRLOCK_DURATION_SEC;
+      state.player.stress = Math.max(0, state.player.stress - 14);
+      pushLog(state, 'info', '经过消毒缓冲舱：喷雾已清除外部污染，心率回落。');
+    }
+  }
+
+  if (state.player.airlockTimer > 0) {
+    state.player.airlockTimer = Math.max(0, state.player.airlockTimer - dt);
+  }
+
+  // Exterior loot node channeling with E
+  const metrics = computeShelterMetrics(state);
+  for (const node of state.lootNodes) {
+    if (
+      state.player.floor === '0F' &&
+      input.interact &&
+      !node.lootedThisWindow &&
+      Math.abs(state.player.x - node.x) <= 68
+    ) {
+      node.progress += dt / TIMING.LOOT_CHANNEL_SEC;
+      if (node.progress >= 1) {
+        node.progress = 1;
+        node.lootedThisWindow = true;
+        const gains: string[] = [];
+        for (const [k, v] of Object.entries(node.table) as [ResourceKey, number][]) {
+          const amount = k === 'scrap' ? Math.round(v * metrics.scrapBonus) : v;
+          state.bag[k] += amount;
+          gains.push(`${k}+${amount}`);
+        }
+        state.floatingTexts.push({
+          x: node.x,
+          y: -75,
+          text: `搜刮成功 (${gains.join(' ')})`,
+          color: '#34d399',
+          ttl: 1.8,
+        });
+        pushLog(state, 'info', `搜刮【${node.label}】装入背包：${gains.join('、')}`);
+      }
+    } else if (!node.lootedThisWindow) {
+      node.progress = 0;
+    }
+  }
+}
