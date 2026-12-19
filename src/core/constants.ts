@@ -10,6 +10,7 @@ import type {
   SkillId,
   UndergroundFloorId,
   WeaponId,
+  WeatherKind,
   ZombieTier,
 } from './types';
 
@@ -457,6 +458,46 @@ export const DECOR_ITEMS: Record<
     name: '实木书柜与黑胶留声机',
     desc: '室内精神压力恢复 +30%，且已救遇难者自动维护效率 +15%',
     cost: { scrap: 22, gold: 70 },
+  },
+};
+
+export interface WeatherMetaDef {
+  id: WeatherKind;
+  label: string;
+  icon: string;
+  desc: string;
+  exteriorMoveMult: number;
+  exteriorStressMult: number;
+  indoorComfortMult: number;
+}
+
+export const WEATHER_META: Record<WeatherKind, WeatherMetaDef> = {
+  clear: {
+    id: 'clear',
+    label: '晴朗',
+    icon: '☀',
+    desc: '能见度稳定，室外行动无减速影响',
+    exteriorMoveMult: 1.0,
+    exteriorStressMult: 1.0,
+    indoorComfortMult: 1.0,
+  },
+  storm: {
+    id: 'storm',
+    label: '暴雨雷电',
+    icon: '⛈',
+    desc: '外围暴雨交加并伴随闪电落雷（室外移速 -8%），关门居家更显温暖安稳（+20% 舒缓）',
+    exteriorMoveMult: 0.92,
+    exteriorStressMult: 1.15,
+    indoorComfortMult: 1.2,
+  },
+  blizzard: {
+    id: 'blizzard',
+    label: '极寒暴雪',
+    icon: '❄',
+    desc: '屋外暴风雪与积雪蔓延（室外移速 -18%、压力增长 +25%），恒温安全屋内减压 +25%',
+    exteriorMoveMult: 0.82,
+    exteriorStressMult: 1.25,
+    indoorComfortMult: 1.25,
   },
 };
 

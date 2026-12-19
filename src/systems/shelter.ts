@@ -11,6 +11,7 @@ import {
   SKILLS,
   TIMING,
   UNDERGROUND_FLOORS,
+  WEATHER_META,
   WEAPONS,
   WORLD,
   ZOMBIE_INTEL_INFO,
@@ -25,7 +26,12 @@ import {
   pushLog,
   toggleFastForward,
 } from '../core/simulation';
-import { createDefaultDecor, createDefaultDefenseFatigue, createDefaultInteriorDefenses } from '../core/state';
+import {
+  createDefaultDecor,
+  createDefaultDefenseFatigue,
+  createDefaultInteriorDefenses,
+  createDefaultWeather,
+} from '../core/state';
 import type {
   ActionResult,
   BlueprintId,
@@ -43,6 +49,7 @@ import type {
   RoomType,
   SkillId,
   SurvivorRole,
+  WeatherKind,
   UndergroundFloorId,
   ZombieTier,
 } from '../core/types';
@@ -582,6 +589,35 @@ export function spawnRaiderRaidTest(state: GameState): ActionResult {
   return { ok: true };
 }
 
+export function setWeatherTest(state: GameState, kind: WeatherKind): ActionResult {
+  if (!state.weather) state.weather = createDefaultWeather('clear');
+  state.weather.kind = kind;
+  state.weather.intensity = kind === 'clear' ? 0 : 0.95;
+  state.weather.snowAccum =
+    kind === 'blizzard' ? 0.85 : kind === 'storm' ? 0 : state.weather.snowAccum;
+  if (kind === 'storm') {
+    state.weather.lightningCooldown = 0.8;
+  }
+  pushLog(
+    state,
+    kind === 'clear' ? 'info' : 'warn',
+    `${WEATHER_META[kind].icon} 已切换气象模拟：【${WEATHER_META[kind].label}】 — ${WEATHER_META[kind].desc}`,
+  );
+  return { ok: true };
+}
+
+export function triggerLightningNow(state: GameState): ActionResult {
+  if (!state.weather) state.weather = createDefaultWeather('storm');
+  state.weather.kind = 'storm';
+  state.weather.intensity = Math.max(0.85, state.weather.intensity);
+  state.weather.lightningFlash = 1.0;
+  state.weather.lightningX = -460 - Math.round((state.elapsedTime * 197) % 900);
+  state.weather.thunderDelay = 0.25;
+  state.weather.lightningCooldown = 5.5;
+  pushLog(state, 'warn', '⚡ 窗外一道炸裂闪电劈过废墟！紧随其后的雷鸣震彻外墙！');
+  return { ok: true };
+}
+
 export function toggleRoomEnabled(state: GameState, slotId: string): ActionResult {
   if (state.player.x < 0) return { ok: false, reason: '必须在避难所内操作' };
   const slot = state.shelter.slots.find((s) => s.id === slotId);
@@ -966,12 +1002,15 @@ export function stepPlayerMovementAndLooting(
 
   // Horizontal movement & stamina
   const moveDir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+  const wKind = state.weather?.kind ?? 'clear';
+  const extMoveMult = state.player.x < 0 ? WEATHER_META[wKind].exteriorMoveMult : 1.0;
   const sprinting = input.sprint && moveDir !== 0 && state.player.stamina > 5;
-  const speed = sprinting ? 355 : 230;
+  const speed = (sprinting ? 355 : 230) * extMoveMult;
   const shockMult = state.player.neuralShockDays > 0 ? 1.25 : 1;
+  const weatherStamMult = state.player.x < 0 && wKind !== 'clear' ? 1.15 : 1.0;
 
   if (sprinting) {
-    state.player.stamina = Math.max(0, state.player.stamina - 22 * shockMult * dt);
+    state.player.stamina = Math.max(0, state.player.stamina - 22 * shockMult * weatherStamMult * dt);
   } else {
     const rec = state.tech.skills.stamina ? 26 : 18;
     state.player.stamina = Math.min(state.player.maxStamina, state.player.stamina + rec * dt);

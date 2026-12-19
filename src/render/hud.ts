@@ -9,13 +9,19 @@ import {
   ROOMS,
   SKILLS,
   UNDERGROUND_FLOORS,
+  WEATHER_META,
   WEAPONS,
   WORLD,
   ZOMBIE_INTEL_INFO,
   ZOMBIE_TIERS,
   ZOMBIE_TYPES,
 } from '../core/constants';
-import { computeIntruderAlert, computeShelterMetrics, getFacilityEfficiency } from '../core/simulation';
+import {
+  computeDaylightState,
+  computeIntruderAlert,
+  computeShelterMetrics,
+  getFacilityEfficiency,
+} from '../core/simulation';
 import type {
   ActionResult,
   BlueprintId,
@@ -32,6 +38,7 @@ import type {
   SurvivorRole,
   UndergroundFloorId,
   WeaponId,
+  WeatherKind,
   ZombieTier,
 } from '../core/types';
 
@@ -63,6 +70,8 @@ export interface HudCallbacks {
   onDismantleInteriorDefense: (slotId: string) => ActionResult;
   onUnlockDecor: (id: DecorItemId) => ActionResult;
   onSetLightingTheme: (theme: LightingTheme) => ActionResult;
+  onSetWeatherTest: (kind: WeatherKind) => ActionResult;
+  onTriggerLightning: () => ActionResult;
   onRescueTestSurvivor: () => ActionResult;
   onCraftWeapon: (id: BlueprintId) => ActionResult;
   onCraftSupplies: (kind: 'ammo' | 'smoke' | 'barricade' | 'wire_trap' | 'electronics') => ActionResult;
@@ -110,6 +119,7 @@ export class HudManager {
   private elDay = document.getElementById('hud-day')!;
   private elPhase = document.getElementById('hud-phase')!;
   private elTimer = document.getElementById('hud-timer')!;
+  private elWeatherPill = document.getElementById('hud-weather')!;
   private elSafePill = document.getElementById('hud-safe-pill')!;
   private elSafeBanner = document.getElementById('safe-banner')!;
   private elIntruderBanner = document.getElementById('intruder-banner')!;
@@ -135,6 +145,7 @@ export class HudManager {
   private elAir = document.getElementById('m-air')!;
   private elWater = document.getElementById('m-water')!;
   private elFood = document.getElementById('m-food')!;
+  private elMonitorWeather = document.getElementById('m-weather')!;
   private elZombies = document.getElementById('m-zombies')!;
   private elScrap = document.getElementById('r-scrap')!;
   private elElec = document.getElementById('r-elec')!;
@@ -235,6 +246,14 @@ export class HudManager {
       else if (action === 'dismantle-interior') res = this.cb.onDismantleInteriorDefense(arg);
       else if (action === 'unlock-decor') res = this.cb.onUnlockDecor(arg as DecorItemId);
       else if (action === 'set-lighting') res = this.cb.onSetLightingTheme(arg as LightingTheme);
+      else if (action === 'set-weather') res = this.cb.onSetWeatherTest(arg as WeatherKind);
+      else if (action === 'trigger-lightning') {
+        res = this.cb.onTriggerLightning();
+        if (res.ok) {
+          this.lastModalKey = '';
+          return;
+        }
+      }
       else if (action === 'open-brain') {
         this.modalMessage = '';
         this.cb.onOpenModal('brain', null);
@@ -301,6 +320,24 @@ export class HudManager {
     this.elPhase.textContent = phaseMap[state.phase];
     this.elPhase.className = `badge phase-${state.phase}`;
     this.elTimer.textContent = formatSec(state.phaseTimer);
+
+    const dl = computeDaylightState(state);
+    const wKind = state.weather?.kind ?? 'clear';
+    const wMeta = WEATHER_META[wKind];
+    const weatherText = `${dl.icon} ${dl.label} · ${wMeta.icon}${wMeta.label}`;
+    const weatherCls =
+      wKind === 'blizzard'
+        ? 'w-blizzard'
+        : wKind === 'storm'
+          ? 'w-storm'
+          : dl.label === '黑夜'
+            ? 'w-night'
+            : dl.label === '黄昏' || dl.label === '破晓'
+              ? 'w-dusk'
+              : 'w-day';
+    this.elWeatherPill.textContent = weatherText;
+    this.elWeatherPill.className = `badge weather-pill ${weatherCls}`;
+    this.elMonitorWeather.textContent = weatherText;
 
     const alert = computeIntruderAlert(state);
     const insideSealedPowered =
@@ -599,7 +636,7 @@ export class HudManager {
       .join(',')}`;
     const intelKey = ZOMBIE_TIERS.map((t) => `${state.intel?.[t]?.kills ?? 0}:${state.intel?.[t]?.analyzed ? 1 : 0}`).join(',');
     const survKey = (state.survivors ?? []).map((s) => `${s.rescued ? 1 : 0}:${s.role}:${s.taskText ?? ''}`).join(',');
-    const modalKey = `${state.activeModal}:${state.gameOverReason ?? ''}:${state.activeBuildSlotId ?? ''}:${this.modalMessage}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${Math.floor(state.resources.gold)}:${Math.floor(state.resources.ammo)}:${Math.floor(state.player.stamina)}:${floorsKey}:${excModsKey}:${slotsKey}:${defFatKey}:${intDefKey}:${decorKey}:${intelKey}:${survKey}:${Boolean(state.shelter.mountainFortressMigrated)}:${state.shelter.turretBuilt}:${state.shelter.turretLevel}:${state.shelter.outerGateLevel}:${state.shelter.isolationGateLevel}:${state.shelter.shockGridLevel}:${state.shelter.rooftopLaserLevel}:${state.shelter.droneLevel}:${state.tech.modules.aerial_defense}:${state.tech.modules.turret_isolation}:${state.tech.modules.mountain_vein}:${Boolean(state.tech.modules.quantum_shield)}:${Boolean(state.tech.modules.orbital_relay)}:${state.shelter.isolationGateOpen}`;
+    const modalKey = `${state.activeModal}:${state.gameOverReason ?? ''}:${state.activeBuildSlotId ?? ''}:${this.modalMessage}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${Math.floor(state.resources.gold)}:${Math.floor(state.resources.ammo)}:${Math.floor(state.player.stamina)}:${floorsKey}:${excModsKey}:${slotsKey}:${defFatKey}:${intDefKey}:${decorKey}:${intelKey}:${survKey}:${Boolean(state.shelter.mountainFortressMigrated)}:${state.shelter.turretBuilt}:${state.shelter.turretLevel}:${state.shelter.outerGateLevel}:${state.shelter.isolationGateLevel}:${state.shelter.shockGridLevel}:${state.shelter.rooftopLaserLevel}:${state.shelter.droneLevel}:${state.tech.modules.aerial_defense}:${state.tech.modules.turret_isolation}:${state.tech.modules.mountain_vein}:${Boolean(state.tech.modules.quantum_shield)}:${Boolean(state.tech.modules.orbital_relay)}:${state.shelter.isolationGateOpen}:${state.weather?.kind ?? 'clear'}`;
     if (modalKey === this.lastModalKey) return;
     this.lastModalKey = modalKey;
 
@@ -746,6 +783,14 @@ export class HudManager {
       .join('');
 
     const curTheme = state.shelter.decor?.lightingTheme ?? 'tactical';
+    const curWeather = state.weather?.kind ?? 'clear';
+    const weatherBtnsHtml = (['clear', 'storm', 'blizzard'] as WeatherKind[])
+      .map(
+        (wk) =>
+          `<button class="btn ${curWeather === wk ? 'btn-cyan' : 'btn-ghost'}" data-action="set-weather" data-arg="${wk}">${WEATHER_META[wk].icon} ${WEATHER_META[wk].label}${curWeather === wk ? '（当前）' : ''}</button>`,
+      )
+      .join('') +
+      `<button class="btn btn-amber" data-action="trigger-lightning">⚡ 立刻打闪</button>`;
     const themeOptions: Array<{ id: LightingTheme; label: string }> = [
       { id: 'tactical', label: '💡 冷青战术灯效' },
       { id: 'warm_home', label: '🧡 暖橘归家灯效' },
@@ -799,8 +844,12 @@ export class HudManager {
       </div>
       <div class="modal-section">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
-          <h3 style="margin:0;">六、避难所温馨软装与氛围灯光定制</h3>
+          <h3 style="margin:0;">六、避难所温馨软装、氛围灯光与气象模拟</h3>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">${themeBtnsHtml}</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+          <span style="font-size:12px;color:#94a3b8;">气象模拟控制：</span>
+          ${weatherBtnsHtml}
         </div>
         <div class="cards-grid">${decorHtml}</div>
       </div>

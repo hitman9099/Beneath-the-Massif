@@ -1,7 +1,15 @@
 import type { AssetRegistry } from '../assets/manifest';
 import { ROOMS, UNDERGROUND_FLOORS, WEAPONS, WORLD } from '../core/constants';
-import { computeIntruderAlert } from '../core/simulation';
+import { computeDaylightState, computeIntruderAlert } from '../core/simulation';
 import type { DecorItemId, GameState, Raider, RoomSlot, UndergroundFloorId, Zombie } from '../core/types';
+
+function mixRgb(a: [number, number, number], b: [number, number, number], t: number): string {
+  const k = Math.max(0, Math.min(1, t));
+  const r = Math.round(a[0] + (b[0] - a[0]) * k);
+  const g = Math.round(a[1] + (b[1] - a[1]) * k);
+  const bl = Math.round(a[2] + (b[2] - a[2]) * k);
+  return `rgb(${r}, ${g}, ${bl})`;
+}
 import {
   drawArticulatedPlayer,
   drawArticulatedZombie,
@@ -150,6 +158,7 @@ export class WorldRenderer {
     this.drawInteriorDefenses(ctx, state);
     this.drawRooftopDefenses(ctx, state);
     this.drawCombatEntities(ctx, state);
+    this.drawWeatherForeground(ctx, state);
     this.drawParticles(ctx);
 
     ctx.restore();
@@ -159,24 +168,161 @@ export class WorldRenderer {
   }
 
   private drawSkyAndParallax(ctx: CanvasRenderingContext2D, state: GameState): void {
-    const isWindow = state.phase === 'window';
+    const dl = computeDaylightState(state);
+    const weather = state.weather;
+    const wKind = weather?.kind ?? 'clear';
+    const wInt = weather?.intensity ?? 0;
+    const flash = Math.min(
+      1,
+      (weather?.lightningFlash ?? 0) * (0.72 + 0.28 * Math.sin(state.elapsedTime * 55)),
+    );
+
+    const nightTop: [number, number, number] = [3, 6, 14];
+    const nightMid: [number, number, number] = [11, 18, 34];
+    const nightHor: [number, number, number] = [23, 33, 52];
+
+    const dayTop: [number, number, number] = [29, 78, 216];
+    const dayMid: [number, number, number] = [96, 165, 250];
+    const dayHor: [number, number, number] = [186, 230, 253];
+
+    const duskTop: [number, number, number] = [30, 27, 75];
+    const duskMid: [number, number, number] = [154, 52, 18];
+    const duskHor: [number, number, number] = [251, 146, 60];
+
+    const isDawnOrDusk = dl.label === '破晓' || dl.label === '黄昏';
+    const duskBlend = isDawnOrDusk ? Math.sin(Math.min(1, dl.daylight) * Math.PI) * 0.78 : 0;
+    const dayK = Math.max(0, Math.min(1, (dl.daylight - 0.06) / 0.88));
+
+    let topRgb: [number, number, number] = [
+      Math.round(nightTop[0] + (dayTop[0] - nightTop[0]) * dayK),
+      Math.round(nightTop[1] + (dayTop[1] - nightTop[1]) * dayK),
+      Math.round(nightTop[2] + (dayTop[2] - nightTop[2]) * dayK),
+    ];
+    let midRgb: [number, number, number] = [
+      Math.round(nightMid[0] + (dayMid[0] - nightMid[0]) * dayK),
+      Math.round(nightMid[1] + (dayMid[1] - nightMid[1]) * dayK),
+      Math.round(nightMid[2] + (dayMid[2] - nightMid[2]) * dayK),
+    ];
+    let horRgb: [number, number, number] = [
+      Math.round(nightHor[0] + (dayHor[0] - nightHor[0]) * dayK),
+      Math.round(nightHor[1] + (dayHor[1] - nightHor[1]) * dayK),
+      Math.round(nightHor[2] + (dayHor[2] - nightHor[2]) * dayK),
+    ];
+
+    if (duskBlend > 0.05) {
+      topRgb = [
+        Math.round(topRgb[0] + (duskTop[0] - topRgb[0]) * duskBlend),
+        Math.round(topRgb[1] + (duskTop[1] - topRgb[1]) * duskBlend),
+        Math.round(topRgb[2] + (duskTop[2] - topRgb[2]) * duskBlend),
+      ];
+      midRgb = [
+        Math.round(midRgb[0] + (duskMid[0] - midRgb[0]) * duskBlend),
+        Math.round(midRgb[1] + (duskMid[1] - midRgb[1]) * duskBlend),
+        Math.round(midRgb[2] + (duskMid[2] - midRgb[2]) * duskBlend),
+      ];
+      horRgb = [
+        Math.round(horRgb[0] + (duskHor[0] - horRgb[0]) * duskBlend),
+        Math.round(horRgb[1] + (duskHor[1] - horRgb[1]) * duskBlend),
+        Math.round(horRgb[2] + (duskHor[2] - horRgb[2]) * duskBlend),
+      ];
+    }
+
     const skyGrad = ctx.createLinearGradient(0, -680, 0, 20);
-    if (isWindow) {
-      skyGrad.addColorStop(0, '#0f172a');
-      skyGrad.addColorStop(0.65, '#1e293b');
-      skyGrad.addColorStop(1, '#334155');
+    if (wKind === 'storm') {
+      const overcast: [number, number, number] = [20 + 28 * dayK, 27 + 34 * dayK, 40 + 42 * dayK];
+      skyGrad.addColorStop(0, mixRgb(topRgb, overcast, wInt * 0.8));
+      skyGrad.addColorStop(0.65, mixRgb(midRgb, [overcast[0] + 12, overcast[1] + 15, overcast[2] + 18], wInt * 0.8));
+      skyGrad.addColorStop(1, mixRgb(horRgb, [overcast[0] + 22, overcast[1] + 25, overcast[2] + 28], wInt * 0.75));
+    } else if (wKind === 'blizzard') {
+      const frostSky: [number, number, number] = [28 + 64 * dayK, 38 + 76 * dayK, 54 + 86 * dayK];
+      skyGrad.addColorStop(0, mixRgb(topRgb, frostSky, wInt * 0.78));
+      skyGrad.addColorStop(0.65, mixRgb(midRgb, [frostSky[0] + 18, frostSky[1] + 20, frostSky[2] + 24], wInt * 0.78));
+      skyGrad.addColorStop(1, mixRgb(horRgb, [frostSky[0] + 32, frostSky[1] + 34, frostSky[2] + 38], wInt * 0.75));
     } else {
-      skyGrad.addColorStop(0, '#05070c');
-      skyGrad.addColorStop(0.65, '#111827');
-      skyGrad.addColorStop(1, '#1f2430');
+      skyGrad.addColorStop(0, `rgb(${topRgb[0]},${topRgb[1]},${topRgb[2]})`);
+      skyGrad.addColorStop(0.65, `rgb(${midRgb[0]},${midRgb[1]},${midRgb[2]})`);
+      skyGrad.addColorStop(1, `rgb(${horRgb[0]},${horRgb[1]},${horRgb[2]})`);
     }
     ctx.fillStyle = skyGrad;
     ctx.fillRect(-2900, -700, 4600, 720);
 
+    // Stars at clear night
+    if (dl.daylight <= 0.25 && wKind === 'clear') {
+      ctx.save();
+      for (let s = 0; s < 48; s++) {
+        const sx = -2650 + ((s * 317) % 4100);
+        const sy = -660 + ((s * 149) % 360);
+        const twinkle = 0.35 + 0.55 * Math.abs(Math.sin(state.elapsedTime * 1.8 + s * 1.3));
+        ctx.fillStyle = `rgba(226, 232, 240, ${twinkle.toFixed(2)})`;
+        ctx.fillRect(sx, sy, s % 4 === 0 ? 3 : 2, s % 4 === 0 ? 3 : 2);
+      }
+      ctx.restore();
+    }
+
+    // Sun (daytime / dawn / dusk) or Moon (night)
+    ctx.save();
+    if (dl.daylight > 0.25) {
+      const sp = Math.max(0, Math.min(1, dl.sunProgress));
+      const sunX = -2150 + sp * 1900;
+      const sunY = -200 - Math.sin(sp * Math.PI) * 290;
+      const cloudFade = 1 - wInt * 0.7;
+      const sunColor = isDawnOrDusk ? 'rgba(251, 146, 60,' : 'rgba(253, 224, 71,';
+      const sunHalo = ctx.createRadialGradient(sunX, sunY, 10, sunX, sunY, 160);
+      sunHalo.addColorStop(0, `${sunColor} ${(0.75 * cloudFade).toFixed(2)})`);
+      sunHalo.addColorStop(0.35, `${sunColor} ${(0.25 * cloudFade).toFixed(2)})`);
+      sunHalo.addColorStop(1, `${sunColor} 0)`);
+      ctx.fillStyle = sunHalo;
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, 160, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = `rgba(254, 249, 195, ${(0.9 * cloudFade).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, 24, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      const mp = Math.max(0, Math.min(1, dl.sunProgress));
+      const moonX = -2050 + mp * 1800;
+      const moonY = -260 - Math.sin(mp * Math.PI) * 220;
+      const cloudFade = 1 - wInt * 0.65;
+      const moonGlow = ctx.createRadialGradient(moonX, moonY, 6, moonX, moonY, 110);
+      moonGlow.addColorStop(0, `rgba(186, 230, 253, ${(0.35 * cloudFade).toFixed(2)})`);
+      moonGlow.addColorStop(1, 'rgba(186, 230, 253, 0)');
+      ctx.fillStyle = moonGlow;
+      ctx.beginPath();
+      ctx.arc(moonX, moonY, 110, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = `rgba(226, 232, 240, ${(0.88 * cloudFade).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(moonX, moonY, 18, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Heavy drifting storm / blizzard cloud banks
+    if (wKind !== 'clear' && wInt > 0.05) {
+      ctx.save();
+      const cloudColor =
+        wKind === 'blizzard'
+          ? `rgba(148, 163, 184, ${(0.35 * wInt).toFixed(2)})`
+          : `rgba(15, 23, 42, ${(0.58 * wInt).toFixed(2)})`;
+      ctx.fillStyle = cloudColor;
+      const drift = (state.elapsedTime * 18) % 360;
+      for (let c = -2700; c < 1700; c += 300) {
+        const cx = c - drift;
+        ctx.beginPath();
+        ctx.ellipse(cx, -500, 190, 62, 0, 0, Math.PI * 2);
+        ctx.ellipse(cx + 120, -470, 170, 54, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
     const bgImg = this.assets.getImage('bg_ruins_parallax');
     if (bgImg) {
       ctx.save();
-      ctx.globalAlpha = 0.72;
+      ctx.globalAlpha = dl.daylight > 0.55 ? 0.42 : 0.72;
       const tileW = 1024;
       const tileH = 384;
       const parallaxX = this.camX * 0.22;
@@ -208,12 +354,62 @@ export class WorldRenderer {
       });
     }
 
-    // Subtle falling ash / mist particles
-    ctx.fillStyle = isWindow ? 'rgba(203,213,225,0.16)' : 'rgba(248,113,113,0.12)';
-    for (let i = 0; i < 36; i++) {
-      const px = -2450 + ((i * 193 + Math.floor(state.elapsedTime * 22)) % 2500);
-      const py = -360 + ((i * 89 + Math.floor(state.elapsedTime * 34)) % 360);
-      ctx.fillRect(px, py, 2.5, 2.5);
+    // Lightning flash wash & jagged branching bolt in storm sky
+    if (flash > 0.02) {
+      ctx.save();
+      ctx.fillStyle = `rgba(219, 234, 254, ${(flash * 0.42).toFixed(3)})`;
+      ctx.fillRect(-2900, -700, 4600, 720);
+
+      const lx = weather?.lightningX ?? -480;
+      const drawBoltPath = (startX: number, startY: number, endY: number, segs: number, amp: number) => {
+        ctx.beginPath();
+        ctx.moveTo(startX, startY);
+        let curX = startX;
+        const stepY = (endY - startY) / segs;
+        for (let s = 1; s <= segs; s++) {
+          const jitter = s === segs ? 0 : Math.sin(s * 9.7 + lx) * amp;
+          curX += jitter;
+          ctx.lineTo(curX, startY + s * stepY);
+        }
+      };
+
+      drawBoltPath(lx, -660, 0, 9, 28);
+      ctx.strokeStyle = `rgba(56, 189, 248, ${(flash * 0.85).toFixed(3)})`;
+      ctx.lineWidth = 8;
+      ctx.stroke();
+
+      drawBoltPath(lx, -660, 0, 9, 28);
+      ctx.strokeStyle = `rgba(255, 255, 255, ${flash.toFixed(3)})`;
+      ctx.lineWidth = 2.8;
+      ctx.stroke();
+
+      // Secondary fork
+      ctx.beginPath();
+      ctx.moveTo(lx + 14, -390);
+      ctx.lineTo(lx + 62, -260);
+      ctx.lineTo(lx + 44, -130);
+      ctx.strokeStyle = `rgba(224, 242, 254, ${(flash * 0.78).toFixed(3)})`;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+
+      const strikeGlow = ctx.createRadialGradient(lx, -8, 6, lx, -8, 120);
+      strikeGlow.addColorStop(0, `rgba(186, 230, 253, ${(flash * 0.65).toFixed(3)})`);
+      strikeGlow.addColorStop(1, 'rgba(186, 230, 253, 0)');
+      ctx.fillStyle = strikeGlow;
+      ctx.beginPath();
+      ctx.arc(lx, -8, 120, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Subtle falling ash / clear mist particles
+    if (wKind === 'clear') {
+      ctx.fillStyle = dl.daylight > 0.45 ? 'rgba(203,213,225,0.16)' : 'rgba(248,113,113,0.12)';
+      for (let i = 0; i < 30; i++) {
+        const px = -2450 + ((i * 193 + Math.floor(state.elapsedTime * 22)) % 2500);
+        const py = -360 + ((i * 89 + Math.floor(state.elapsedTime * 34)) % 360);
+        ctx.fillRect(px, py, 2.5, 2.5);
+      }
     }
   }
 
@@ -245,6 +441,26 @@ export class WorldRenderer {
     ctx.lineTo(0, 0);
     ctx.closePath();
     ctx.fill();
+
+    // Blizzard snowpack on exterior road, shelter roof, and mountain ridge
+    const snowAccum = state.weather?.snowAccum ?? 0;
+    if (snowAccum > 0.04) {
+      ctx.save();
+      const sAlpha = Math.min(0.92, 0.25 + snowAccum * 0.67);
+      ctx.fillStyle = `rgba(226, 232, 240, ${sAlpha.toFixed(2)})`;
+      ctx.fillRect(-2600, -5 - snowAccum * 5, 2600, 3 + snowAccum * 5);
+      ctx.fillRect(-10, -197 - snowAccum * 6, 1232, 2 + snowAccum * 5);
+      ctx.beginPath();
+      ctx.moveTo(1230, -196);
+      ctx.lineTo(1480, -420);
+      ctx.lineTo(1750, -480);
+      ctx.lineTo(1750, -470);
+      ctx.lineTo(1480, -410);
+      ctx.lineTo(1230, -190);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
 
     // Thick concrete outer shell around shelter down to B5 granite bedrock
     ctx.fillStyle = '#334155';
@@ -1876,7 +2092,7 @@ export class WorldRenderer {
 
   private drawRaider(ctx: CanvasRenderingContext2D, state: GameState, r: Raider): void {
     const stride = Math.sin(r.animPhase ?? 0) * (Math.abs(r.vx) > 5 ? 7 : 1);
-    const facing = state.player.x >= r.x ? 1 : -1;
+    const facing = r.facing ?? (state.player.x >= r.x ? 1 : -1);
     const isBreacher = r.kind === 'breacher';
 
     ctx.save();
@@ -1933,7 +2149,98 @@ export class WorldRenderer {
     ctx.restore();
   }
 
+  /** Renders exterior day/night ambient tint plus rain/blizzard outside the bunker (never inside). */
+  private drawWeatherForeground(ctx: CanvasRenderingContext2D, state: GameState): void {
+    const dl = computeDaylightState(state);
+    const weather = state.weather;
+    const wKind = weather?.kind ?? 'clear';
+    const wInt = weather?.intensity ?? 0;
+    const flash = Math.min(1, weather?.lightningFlash ?? 0);
+
+    ctx.save();
+    // Clip strictly to exterior terrain/sky and sky above the shelter roof so interior stays dry
+    ctx.beginPath();
+    ctx.rect(-2900, -720, 2900, 760);
+    ctx.rect(0, -720, 1750, 524);
+    ctx.clip();
+
+    // Exterior day/night lighting contrast against lit indoor shelter
+    if (dl.daylight < 0.48) {
+      const darkAlpha = Math.max(0, ((0.48 - dl.daylight) / 0.48) * 0.36 - flash * 0.3);
+      if (darkAlpha > 0.01) {
+        ctx.fillStyle = `rgba(2, 6, 23, ${darkAlpha.toFixed(3)})`;
+        ctx.fillRect(-2900, -720, 4650, 760);
+      }
+    } else if (dl.daylight > 0.72 && wKind === 'clear') {
+      ctx.fillStyle = 'rgba(254, 249, 195, 0.06)';
+      ctx.fillRect(-2900, -720, 4650, 760);
+    }
+
+    if (wKind === 'storm' && wInt > 0.05) {
+      ctx.strokeStyle = `rgba(147, 197, 253, ${(0.45 * wInt + flash * 0.25).toFixed(2)})`;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      for (let i = 0; i < 130; i++) {
+        const rx = -2550 + (((i * 211 - state.elapsedTime * 220) % 4150 + 4150) % 4150);
+        const ry = -620 + ((i * 97 + state.elapsedTime * 920) % 625);
+        ctx.moveTo(rx, ry);
+        ctx.lineTo(rx - 7, ry + 22);
+      }
+      ctx.stroke();
+
+      // Ground rain splashes outside & on shelter roof
+      ctx.strokeStyle = `rgba(186, 230, 253, ${(0.35 * wInt).toFixed(2)})`;
+      ctx.lineWidth = 1;
+      for (let i = 0; i < 24; i++) {
+        const sx = -2200 + ((i * 157 + Math.floor(state.elapsedTime * 8) * 67) % 3300);
+        const sy = sx < 0 ? -2 : -197;
+        const rad = 3 + ((state.elapsedTime * 14 + i) % 5);
+        ctx.beginPath();
+        ctx.ellipse(sx, sy, rad, 1.5, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    } else if (wKind === 'blizzard' && wInt > 0.05) {
+      // Drifting icy haze exterior
+      ctx.fillStyle = `rgba(226, 232, 240, ${(0.1 * wInt).toFixed(2)})`;
+      ctx.fillRect(-2900, -720, 2900, 760);
+
+      for (let i = 0; i < 155; i++) {
+        const driftX = ((i * 179 - state.elapsedTime * (210 + (i % 4) * 35)) % 4200 + 4200) % 4200;
+        const sx = -2550 + driftX;
+        const sy = -620 + ((i * 83 + state.elapsedTime * (120 + (i % 5) * 18) + Math.sin(state.elapsedTime * 3 + i) * 14) % 620);
+        const sz = 2 + (i % 3);
+        ctx.fillStyle = `rgba(241, 245, 249, ${(0.45 + (i % 3) * 0.16) * wInt})`;
+        ctx.beginPath();
+        ctx.arc(sx, sy, sz * 0.65, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    ctx.restore();
+  }
+
   private drawScreenOverlays(ctx: CanvasRenderingContext2D, state: GameState): void {
+    const weather = state.weather;
+    const flash = weather?.lightningFlash ?? 0;
+    if (flash > 0.05) {
+      const a = flash * (state.player.x < 0 ? 0.24 : 0.08);
+      ctx.fillStyle = `rgba(224, 242, 254, ${a.toFixed(3)})`;
+      ctx.fillRect(0, 0, this.viewW, this.viewH);
+    }
+    if (state.player.x < 0 && weather?.kind === 'blizzard' && weather.intensity > 0.2) {
+      const frost = ctx.createRadialGradient(
+        this.viewW * 0.5,
+        this.viewH * 0.5,
+        this.viewW * 0.3,
+        this.viewW * 0.5,
+        this.viewH * 0.5,
+        this.viewW * 0.68,
+      );
+      frost.addColorStop(0, 'rgba(0,0,0,0)');
+      frost.addColorStop(1, `rgba(186, 230, 253, ${(0.22 * weather.intensity).toFixed(2)})`);
+      ctx.fillStyle = frost;
+      ctx.fillRect(0, 0, this.viewW, this.viewH);
+    }
     if (state.player.stress > 60) {
       const intensity = ((state.player.stress - 60) / 40) * (0.28 + Math.sin(state.elapsedTime * 6) * 0.08);
       const vig = ctx.createRadialGradient(

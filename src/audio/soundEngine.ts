@@ -54,6 +54,8 @@ export class SoundEngine {
   private masterGain: GainNode | null = null;
   private externalFilter: BiquadFilterNode | null = null;
   private externalGain: GainNode | null = null;
+  private rainGain: GainNode | null = null;
+  private windGain: GainNode | null = null;
   private shelterGain: GainNode | null = null;
   private hydroGain: GainNode | null = null;
   private unlocked = false;
@@ -97,6 +99,14 @@ export class SoundEngine {
     this.hydroGain = this.ctx.createGain();
     this.hydroGain.gain.value = 0.25;
     this.hydroGain.connect(this.masterGain);
+
+    this.rainGain = this.ctx.createGain();
+    this.rainGain.gain.value = 0;
+    this.rainGain.connect(this.externalFilter);
+
+    this.windGain = this.ctx.createGain();
+    this.windGain.gain.value = 0;
+    this.windGain.connect(this.externalFilter);
 
     this.bgm = new BgmComposer(this.ctx, this.masterGain);
     this.bgm.start();
@@ -166,6 +176,34 @@ export class SoundEngine {
     hydroBp.connect(hydroLevel);
     hydroLevel.connect(this.hydroGain);
     hydroSrc.start();
+
+    // 4. Exterior storm rain loop (routed through externalFilter for indoor muffling)
+    if (this.rainGain) {
+      const rainSrc = this.ctx.createBufferSource();
+      rainSrc.buffer = this.createNoiseBuffer(3, 'pink');
+      rainSrc.loop = true;
+      const rainBp = this.ctx.createBiquadFilter();
+      rainBp.type = 'bandpass';
+      rainBp.frequency.value = 1500;
+      rainBp.Q.value = 0.6;
+      rainSrc.connect(rainBp);
+      rainBp.connect(this.rainGain);
+      rainSrc.start();
+    }
+
+    // 5. Exterior blizzard wind loop (routed through externalFilter for indoor muffling)
+    if (this.windGain) {
+      const windSrc = this.ctx.createBufferSource();
+      windSrc.buffer = this.createNoiseBuffer(4, 'brown');
+      windSrc.loop = true;
+      const windBp = this.ctx.createBiquadFilter();
+      windBp.type = 'bandpass';
+      windBp.frequency.value = 360;
+      windBp.Q.value = 1.8;
+      windSrc.connect(windBp);
+      windBp.connect(this.windGain);
+      windSrc.start();
+    }
   }
 
   private createNoiseBuffer(seconds: number, color: 'brown' | 'pink'): AudioBuffer {
@@ -235,6 +273,19 @@ export class SoundEngine {
       this.hydroGain.gain.linearRampToValueAtTime(mix.hydroGain, t + 0.45);
     }
 
+    const w = state.weather;
+    const wKind = w?.kind ?? 'clear';
+    const wInt = w?.intensity ?? 0;
+    const tWeather = this.ctx.currentTime;
+    if (this.rainGain) {
+      const targetRain = wKind === 'storm' ? 0.24 * wInt : 0;
+      this.rainGain.gain.setTargetAtTime(targetRain, tWeather, 0.25);
+    }
+    if (this.windGain) {
+      const targetWind = wKind === 'blizzard' ? 0.32 * wInt : wKind === 'storm' ? 0.1 * wInt : 0;
+      this.windGain.gain.setTargetAtTime(targetWind, tWeather, 0.25);
+    }
+
     this.bgm?.update(
       computeBgmMix({
         muted: state.muted,
@@ -270,6 +321,7 @@ export class SoundEngine {
       drone_shot: 0.18,
       shock_zap: 0.3,
       sonic_pulse: 0.35,
+      thunder: 1.2,
     };
     const minGap = cooldowns[id] ?? 0.04;
     const prev = this.lastSfxTime.get(id) ?? -999;
@@ -284,6 +336,7 @@ export class SoundEngine {
       id === 'drone_shot' ||
       id === 'shock_zap' ||
       id === 'sonic_pulse' ||
+      id === 'thunder' ||
       (id === 'zombie_attack' && this.playerInsideSealed);
     const dest: AudioNode = routeToExternal ? this.externalFilter : this.masterGain;
 
@@ -355,6 +408,9 @@ export class SoundEngine {
       this.synthNoiseBurst(0.4, 1800, 0.15, dest, now);
     } else if (id === 'reload') {
       this.synthTone(620, 880, 0.05, 0.08, 'square', dest, now);
+    } else if (id === 'thunder') {
+      this.synthTone(82, 26, 1.35, 0.42, 'sawtooth', dest, now);
+      this.synthNoiseBurst(1.4, 280, 0.38, dest, now);
     }
   }
 

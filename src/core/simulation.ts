@@ -15,15 +15,18 @@ import {
   SURVIVOR_EXTRA_WATER,
   TIMING,
   TURRET_POWER_W,
+  WEATHER_META,
   WORLD,
   getClosedDuration,
   getWindowDuration,
 } from './constants';
+import { nextRandom } from './rng';
 import {
   captureWindowSnapshot,
   createDefaultDecor,
   createDefaultDefenseFatigue,
   createDefaultInteriorDefenses,
+  createDefaultWeather,
   emptyResources,
 } from './state';
 import type {
@@ -33,7 +36,113 @@ import type {
   ResourceKey,
   RoomSlot,
   ShelterMetrics,
+  WeatherKind,
 } from './types';
+
+export interface DaylightInfo {
+  daylight: number;
+  label: '破晓' | '白昼' | '黄昏' | '黑夜';
+  icon: string;
+  sunProgress: number;
+}
+
+export function computeDaylightState(state: GameState): DaylightInfo {
+  const dur = Math.max(1, state.phaseDuration || 1);
+  const progress = Math.max(0, Math.min(1, 1 - state.phaseTimer / dur));
+
+  if (state.phase === 'prep') {
+    return {
+      daylight: 0.55 + 0.25 * progress,
+      label: '破晓',
+      icon: '🌅',
+      sunProgress: 0.08 + 0.12 * progress,
+    };
+  }
+  if (state.phase === 'window') {
+    if (progress < 0.72) {
+      return {
+        daylight: 0.96 - Math.abs(progress - 0.35) * 0.15,
+        label: '白昼',
+        icon: '☀',
+        sunProgress: 0.2 + progress * 0.75,
+      };
+    }
+    const duskT = (progress - 0.72) / 0.28;
+    return {
+      daylight: 0.88 - 0.62 * duskT,
+      label: '黄昏',
+      icon: '🌇',
+      sunProgress: 0.74 + duskT * 0.24,
+    };
+  }
+  return {
+    daylight: 0.06,
+    label: '黑夜',
+    icon: '🌙',
+    sunProgress: progress,
+  };
+}
+
+export function rollWeatherForPhase(state: GameState): void {
+  if (!state.weather) state.weather = createDefaultWeather('clear');
+  const prev = state.weather.kind;
+  let nextKind: WeatherKind = 'clear';
+  if (!(state.day === 1 && state.phase === 'window')) {
+    const r = nextRandom(state);
+    nextKind = r < 0.38 ? 'clear' : r < 0.7 ? 'storm' : 'blizzard';
+  }
+  state.weather.kind = nextKind;
+  if (nextKind !== prev) {
+    if (nextKind === 'storm') {
+      state.weather.lightningCooldown = Math.min(state.weather.lightningCooldown, 2.2);
+      pushLog(state, 'warn', '⛈ 外界突降暴雨雷电！狂风闪电肆虐，好在防爆门内依然干燥温暖。');
+    } else if (nextKind === 'blizzard') {
+      pushLog(state, 'warn', '❄ 极寒暴雪袭来！积雪覆盖废墟且外出移速下降，恒温安全屋愈发温暖安稳。');
+    } else {
+      pushLog(state, 'info', '☀ 外围极端天气逐渐消散，天空转晴。');
+    }
+  }
+}
+
+function stepWeather(state: GameState, dt: number): void {
+  if (!state.weather) state.weather = createDefaultWeather('clear');
+  const w = state.weather;
+  const targetIntensity = w.kind === 'clear' ? 0 : 1;
+  if (w.intensity < targetIntensity) {
+    w.intensity = Math.min(targetIntensity, w.intensity + 0.65 * dt);
+  } else if (w.intensity > targetIntensity) {
+    w.intensity = Math.max(targetIntensity, w.intensity - 0.65 * dt);
+  }
+
+  if (w.kind === 'blizzard') {
+    w.snowAccum = Math.min(1, w.snowAccum + 0.08 * dt);
+  } else if (w.kind === 'storm') {
+    w.snowAccum = Math.max(0, w.snowAccum - 0.05 * dt);
+  } else {
+    w.snowAccum = Math.max(0, w.snowAccum - 0.025 * dt);
+  }
+
+  w.lightningFlash = Math.max(0, w.lightningFlash - dt * 2.2);
+
+  if (w.thunderDelay > 0) {
+    w.thunderDelay -= dt;
+    if (w.thunderDelay <= 0) {
+      w.thunderDelay = 0;
+      state.audioQueue.push('thunder');
+      state.cameraShake = Math.max(state.cameraShake ?? 0, state.player.x < 0 ? 3.8 : 1.5);
+    }
+  }
+
+  if (w.kind === 'storm') {
+    w.lightningCooldown -= dt;
+    if (w.lightningCooldown <= 0) {
+      w.lightningFlash = 1.0;
+      w.lightningX = -160 - nextRandom(state) * 1600;
+      w.thunderDelay = 0.22 + nextRandom(state) * 0.3;
+      w.lightningCooldown = 5.0 + nextRandom(state) * 6.5;
+    }
+  }
+}
 
 export function getFacilityEfficiency(fatigue: number): number {
   if (fatigue >= 100) return 0;
@@ -270,6 +379,7 @@ export function startWindowPhase(state: GameState): void {
   state.zombies = state.zombies.slice(0, 3);
   state.raiders = (state.raiders ?? []).filter((r) => r.x >= 0).slice(0, 2);
   state.player.lastAirlockWindow = 0;
+  rollWeatherForPhase(state);
 
   for (const node of state.lootNodes) {
     node.lootedThisWindow = false;
@@ -305,6 +415,7 @@ export function enterClosedPhase(state: GameState): void {
   state.phaseTimer = state.phaseDuration;
   state.fastForward = false;
   state.hordeWarning = state.day === 3 || state.day === 5 || (state.day > 5 && state.day % 2 === 1);
+  rollWeatherForPhase(state);
 
   const insideCount = state.zombies.filter((z) => z.hp > 0 && z.x >= 0).length;
   if (!state.shelter.outerGateBreached) {
@@ -372,6 +483,9 @@ export function triggerDeathRewind(state: GameState, reason: string): void {
   const preservedDecor = JSON.parse(
     JSON.stringify(state.shelter.decor ?? createDefaultDecor()),
   );
+  const preservedWeather = JSON.parse(
+    JSON.stringify(state.weather ?? createDefaultWeather('clear')),
+  );
   const preservedRaidDay = state.raiderRaidDay ?? 0;
   const preservedVictory = JSON.parse(JSON.stringify(state.victory));
   const preservedSmoke = state.player.smokeCount;
@@ -407,6 +521,7 @@ export function triggerDeathRewind(state: GameState, reason: string): void {
   state.shelter.defenseFatigue = preservedDefFatigue;
   state.shelter.interiorDefenses = preservedIntDef;
   state.shelter.decor = preservedDecor;
+  state.weather = preservedWeather;
   state.raiderRaidDay = preservedRaidDay;
   state.victory = preservedVictory;
   state.day = currentDay;
@@ -495,6 +610,7 @@ export function stepSimulation(
       : 1;
   const simDt = realDt * scale;
   state.elapsedTime += simDt;
+  stepWeather(state, Math.min(0.15, simDt));
   state.safeBannerTimer = Math.max(0, (state.safeBannerTimer ?? 0) - realDt);
   state.gateImpactTimer = Math.max(0, (state.gateImpactTimer ?? 0) - realDt);
   state.cameraShake = Math.max(0, (state.cameraShake ?? 0) - realDt * 18);
@@ -753,10 +869,14 @@ export function stepSimulation(
   }
 
   // Stress & physiology
+  const weatherKind = state.weather?.kind ?? 'clear';
   if (state.player.x < 0) {
     const urgency = state.phaseTimer < 30 ? 2.2 : 1.0;
     const shock = state.player.neuralShockDays > 0 ? 1.4 : 1.0;
-    state.player.stress = Math.min(100, state.player.stress + 1.5 * urgency * shock * simDt);
+    state.player.stress = Math.min(
+      100,
+      state.player.stress + 1.5 * urgency * shock * WEATHER_META[weatherKind].exteriorStressMult * simDt,
+    );
   } else {
     const hasHydro = !state.shelter.blackout && state.shelter.slots.some((s) => s.enabled && s.room === 'hydroponics');
     const livingPodCnt = state.shelter.blackout
@@ -781,7 +901,8 @@ export function stepSimulation(
         (dUnlocked?.warm_rugs ? 0.25 : 0) +
         (dUnlocked?.aquarium_wall ? 0.35 : 0) +
         (dUnlocked?.bookshelf_lounge ? 0.3 : 0);
-      const recovery = floorRecovery * comfortMult * decorMult;
+      const recovery =
+        floorRecovery * comfortMult * decorMult * WEATHER_META[weatherKind].indoorComfortMult;
       const shockDiv = state.player.neuralShockDays > 0 ? 0.5 : 1.0;
       state.player.stress = Math.max(0, state.player.stress - recovery * shockDiv * simDt);
     }

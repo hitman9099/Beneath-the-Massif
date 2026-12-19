@@ -21,8 +21,22 @@ import type {
   RoomSlot,
   ShelterDecorState,
   SurvivorNpc,
+  WeatherKind,
+  WeatherState,
   ZombieTier,
 } from './types';
+
+export function createDefaultWeather(kind: WeatherKind = 'clear'): WeatherState {
+  return {
+    kind,
+    intensity: kind === 'clear' ? 0 : 0.85,
+    lightningFlash: 0,
+    lightningCooldown: 5.5,
+    lightningX: -420,
+    thunderDelay: 0,
+    snowAccum: kind === 'blizzard' ? 0.65 : 0,
+  };
+}
 
 export function createDefaultInteriorDefenses(): InteriorDefenseSlot[] {
   return WORLD.INTERIOR_DEFENSE_XS.map((x, idx) => ({
@@ -396,6 +410,7 @@ export function createInitialState(seed = 20261219): GameState {
     cameraShake: 0,
     gameOverReason: '',
     intruderAlarmCooldown: 0,
+    weather: createDefaultWeather('clear'),
   };
   return state;
 }
@@ -576,6 +591,10 @@ export function deserializeState(raw: string): GameState | null {
       bgmMuted: Boolean(parsed.bgmMuted),
       gameOverReason: parsed.gameOverReason ?? '',
       intruderAlarmCooldown: parsed.intruderAlarmCooldown ?? 0,
+      weather:
+        parsed.weather && typeof parsed.weather === 'object'
+          ? { ...createDefaultWeather(parsed.weather.kind ?? 'clear'), ...parsed.weather }
+          : createDefaultWeather('clear'),
       tracers: [],
       laserBeams: [],
       sonicPulses: [],

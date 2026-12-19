@@ -169,10 +169,24 @@ export interface Raider {
   fireCd: number;
   hurtTimer?: number;
   animPhase?: number;
+  facing?: 1 | -1;
+  lastHitBy?: 'player' | 'defense' | 'zombie';
 }
 
 export type LightingTheme = 'tactical' | 'warm_home' | 'emerald_bio';
 export type DecorItemId = 'warm_rugs' | 'aquarium_wall' | 'coffee_bar' | 'bookshelf_lounge';
+
+export type WeatherKind = 'clear' | 'storm' | 'blizzard';
+
+export interface WeatherState {
+  kind: WeatherKind;
+  intensity: number;
+  lightningFlash: number;
+  lightningCooldown: number;
+  lightningX: number;
+  thunderDelay: number;
+  snowAccum: number;
+}
 
 export interface ShelterDecorState {
   lightingTheme: LightingTheme;
@@ -415,4 +429,5 @@ export interface GameState {
   cameraShake?: number;
   gameOverReason?: string;
   intruderAlarmCooldown?: number;
+  weather?: WeatherState;
 }

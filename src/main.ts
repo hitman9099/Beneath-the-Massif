@@ -38,11 +38,13 @@ import {
   rescueSurvivor,
   restAtCot,
   setLightingTheme,
+  setWeatherTest,
   spawnBossWaveTest,
   spawnRaiderRaidTest,
   toggleIsolationGate,
   toggleOuterGate,
   toggleRoomEnabled,
+  triggerLightningNow,
   unlockBlueprint,
   unlockDecor,
   unlockModule,
@@ -231,6 +233,16 @@ const hud = new HudManager({
   },
   onSetLightingTheme: (theme) => {
     const r = setLightingTheme(state, theme);
+    saveNow();
+    return r;
+  },
+  onSetWeatherTest: (kind) => {
+    const r = setWeatherTest(state, kind);
+    saveNow();
+    return r;
+  },
+  onTriggerLightning: () => {
+    const r = triggerLightningNow(state);
     saveNow();
     return r;
   },

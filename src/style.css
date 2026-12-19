@@ -115,6 +115,32 @@ html, body {
   color: #fecaca;
 }
 
+.weather-pill.w-day {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(125, 211, 252, 0.55);
+  color: #e0f2fe;
+}
+.weather-pill.w-dusk {
+  background: rgba(251, 146, 60, 0.22);
+  border-color: rgba(251, 146, 60, 0.65);
+  color: #fed7aa;
+}
+.weather-pill.w-night {
+  background: rgba(99, 102, 241, 0.2);
+  border-color: rgba(129, 140, 248, 0.5);
+  color: #c7d2fe;
+}
+.weather-pill.w-storm {
+  background: rgba(14, 165, 233, 0.25);
+  border-color: rgba(56, 189, 248, 0.75);
+  color: #bae6fd;
+}
+.weather-pill.w-blizzard {
+  background: rgba(226, 232, 240, 0.22);
+  border-color: rgba(226, 232, 240, 0.75);
+  color: #f8fafc;
+}
+
 .timer {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 18px;

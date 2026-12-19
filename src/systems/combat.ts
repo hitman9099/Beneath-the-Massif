@@ -588,6 +588,35 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
     const segMaxX = Math.max(prevX, p.x) + 24;
 
     if (p.owner === 'enemy') {
+      const enemyOrderedZ =
+        p.vx >= 0
+          ? [...state.zombies].sort((a, b) => a.x - b.x)
+          : [...state.zombies].sort((a, b) => b.x - a.x);
+      let hitZombie = false;
+      for (const z of enemyOrderedZ) {
+        if (z.hp <= 0) continue;
+        if (z.x >= segMinX && z.x <= segMaxX && p.y >= -96 && p.y <= 12) {
+          const zDef = ZOMBIE_TYPES[z.tier];
+          const dmg = Math.max(1, Math.round(p.damage * (1 - zDef.armor)));
+          z.hp -= dmg;
+          z.hurtTimer = 0.16;
+          z.x += Math.sign(p.vx || 1) * p.knockback * 0.25;
+          state.floatingTexts.push({
+            x: z.x,
+            y: -76,
+            text: `-${dmg}`,
+            color: '#fb923c',
+            ttl: 0.55,
+          });
+          hitZombie = true;
+          break;
+        }
+      }
+      if (hitZombie) {
+        state.projectiles.splice(i, 1);
+        continue;
+      }
+
       if (
         state.player.floor === '0F' &&
         state.player.x >= segMinX &&
@@ -675,6 +704,7 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
           const dmg = Math.max(1, Math.round(p.damage * (isHead ? 1.5 : 1)));
           r.hp -= dmg;
           r.hurtTimer = 0.16;
+          r.lastHitBy = p.owner === 'player' ? 'player' : 'defense';
           r.x += Math.sign(p.vx || 1) * p.knockback * 0.22;
           state.floatingTexts.push({
             x: r.x,
@@ -816,6 +846,58 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
     const wasOutside = z.x < 0;
     const wasLeftIso = z.x <= WORLD.ISOLATION_GATE_X;
     const crowdSlot = (z.id % 4) * 7;
+
+    // Three-way ecosystem: zombies also spot and maul nearby raiders on the same reachable side
+    const playerReachable =
+      state.player.floor === '0F' && isSameReachableZone(state, z.x, state.player.x);
+    let nearRaider: Raider | null = null;
+    let nearRaiderDist = Infinity;
+    for (const r of state.raiders ?? []) {
+      if (r.hp <= 0) continue;
+      if (!isSameReachableZone(state, z.x, r.x)) continue;
+      const d = Math.abs(r.x - z.x);
+      if (d <= 440 && d < nearRaiderDist) {
+        nearRaiderDist = d;
+        nearRaider = r;
+      }
+    }
+    if (
+      nearRaider &&
+      (!playerReachable || nearRaiderDist < Math.abs(state.player.x - z.x) + 40)
+    ) {
+      z.aiState = 'chase';
+      z.gateHitsDone = 0;
+      if (nearRaiderDist > 34) {
+        const rDir = nearRaider.x >= z.x ? 1 : -1;
+        z.vx = rDir * z.speed * speedMult * trapSlow;
+        z.x += z.vx * dt;
+        if (!outerPassable && wasOutside && z.x > WORLD.OUTER_GATE_X - 20) {
+          z.x = WORLD.OUTER_GATE_X - 20;
+        }
+        if (!state.shelter.isolationGateOpen && wasLeftIso && z.x > WORLD.ISOLATION_GATE_X - 20) {
+          z.x = WORLD.ISOLATION_GATE_X - 20;
+        }
+      } else {
+        z.vx = 0;
+        if (z.attackCd <= 0) {
+          z.attackCd = 1.0 + (z.id % 3) * 0.1;
+          z.attackAnimTimer = 0.52;
+          z.attackKind = 'bite';
+          nearRaider.hp -= z.damage;
+          nearRaider.hurtTimer = 0.22;
+          nearRaider.lastHitBy = 'zombie';
+          state.audioQueue.push('zombie_bite');
+          state.floatingTexts.push({
+            x: nearRaider.x,
+            y: -76,
+            text: `🧟 -${z.damage}`,
+            color: '#f87171',
+            ttl: 0.7,
+          });
+        }
+      }
+      continue;
+    }
 
     // Re-aggro wandering zombies if outer gate opens, player ventures out, horde strikes, or zombie takes damage
     if (
@@ -1089,6 +1171,7 @@ function stepRooftopLaser(state: GameState, dt: number): void {
         applyDmg: (dmg) => {
           r.hp -= dmg;
           r.hurtTimer = 0.2;
+          r.lastHitBy = 'defense';
         },
       });
     }
@@ -1273,6 +1356,7 @@ function stepShockGrid(state: GameState, dt: number): void {
         applyShock: (dmg, kb) => {
           r.hp -= dmg;
           r.hurtTimer = 0.16;
+          r.lastHitBy = 'defense';
           if (kb > 0) {
             r.x -= kb * 0.45;
             r.fireCd = Math.max(r.fireCd, 0.4);
@@ -1351,7 +1435,7 @@ function stepInteriorDefenses(
         targets.push({
           get x() { return r.x; },
           get hp() { return r.hp; },
-          set hp(v: number) { r.hp = v; },
+          set hp(v: number) { r.hp = v; r.lastHitBy = 'defense'; },
           set hurtTimer(v: number) { r.hurtTimer = v; },
           get fireCd() { return r.fireCd; },
           set fireCd(v: number) { r.fireCd = v; },
@@ -1468,28 +1552,50 @@ export function createRaider(state: GameState, kind: RaiderKind, x: number): Rai
   };
 }
 
+/** Checks whether two X coordinates lie on the same passable side of closed blast/isolation gates. */
+function isSameReachableZone(state: GameState, x1: number, x2: number): boolean {
+  const outerClosed = !state.shelter.outerGateOpen && !state.shelter.outerGateBreached;
+  if (outerClosed && (x1 < 0) !== (x2 < 0)) return false;
+  if (!state.shelter.isolationGateOpen && (x1 <= WORLD.ISOLATION_GATE_X) !== (x2 <= WORLD.ISOLATION_GATE_X)) {
+    return false;
+  }
+  return true;
+}
+
 /** Prunes dead raiders and awards scavenged bounty immediately on the kill tick. */
 function pruneDeadRaiders(state: GameState): void {
   if (!state.raiders) return;
   for (let i = state.raiders.length - 1; i >= 0; i--) {
     const r = state.raiders[i];
     if (r.hp <= 0) {
-      awardLoot(state, {
-        gold: 25,
-        ammo: 10,
-        electronics: 3,
-        scrap: 12,
-        food: 1,
-        rarePart: r.kind === 'breacher' ? 1 : 0,
-      });
-      state.floatingTexts.push({
-        x: r.x,
-        y: -86,
-        text: '🏴‍☠️ 击退掠夺者 (+25金 +10弹)',
-        color: '#fbbf24',
-        ttl: 1.4,
-      });
-      pushLog(state, 'info', `击杀废土【${r.kind === 'breacher' ? '爆破掠夺者' : '持枪掠夺者'}】，缴获金币+25、弹药+10！`);
+      const label = r.kind === 'breacher' ? '爆破掠夺者' : '持枪掠夺者';
+      if (r.lastHitBy === 'zombie') {
+        state.floatingTexts.push({
+          x: r.x,
+          y: -86,
+          text: '☠ 遭尸潮吞噬',
+          color: '#f87171',
+          ttl: 1.4,
+        });
+        pushLog(state, 'warn', `☠ 废土【${label}】在屋外被丧尸群围攻撕碎！`);
+      } else {
+        awardLoot(state, {
+          gold: 25,
+          ammo: 10,
+          electronics: 3,
+          scrap: 12,
+          food: 1,
+          rarePart: r.kind === 'breacher' ? 1 : 0,
+        });
+        state.floatingTexts.push({
+          x: r.x,
+          y: -86,
+          text: '🏴‍☠️ 击退掠夺者 (+25金 +10弹)',
+          color: '#fbbf24',
+          ttl: 1.4,
+        });
+        pushLog(state, 'info', `击杀废土【${label}】，缴获金币+25、弹药+10！`);
+      }
       state.raiders.splice(i, 1);
     }
   }
@@ -1528,6 +1634,86 @@ function stepRaiders(state: GameState, dt: number): void {
 
     const wasOutside = r.x < 0;
     const wasLeftIso = r.x <= WORLD.ISOLATION_GATE_X;
+
+    // Three-way ecosystem: raiders defend themselves against nearby reachable zombies
+    let nearZombie: Zombie | null = null;
+    let nearZombieDist = Infinity;
+    for (const z of state.zombies) {
+      if (z.hp <= 0 || !isSameReachableZone(state, r.x, z.x)) continue;
+      const d = Math.abs(z.x - r.x);
+      if (d <= 340 && d < nearZombieDist) {
+        nearZombieDist = d;
+        nearZombie = z;
+      }
+    }
+    if (nearZombie) {
+      const zDir: 1 | -1 = nearZombie.x >= r.x ? 1 : -1;
+      r.facing = zDir;
+      if (r.kind === 'rifleman') {
+        if (nearZombieDist < 150) {
+          r.vx = -zDir * 70;
+          r.x += r.vx * dt;
+          if (r.x < WORLD.EXTERIOR_MIN_X + 20) r.x = WORLD.EXTERIOR_MIN_X + 20;
+          if (!outerPassable && wasOutside && r.x > WORLD.OUTER_GATE_X - 22) r.x = WORLD.OUTER_GATE_X - 22;
+          if (!outerPassable && !wasOutside && r.x < WORLD.OUTER_GATE_X + 22) r.x = WORLD.OUTER_GATE_X + 22;
+          if (!state.shelter.isolationGateOpen && wasLeftIso && r.x > WORLD.ISOLATION_GATE_X - 22) {
+            r.x = WORLD.ISOLATION_GATE_X - 22;
+          }
+          if (!state.shelter.isolationGateOpen && !wasLeftIso && r.x < WORLD.ISOLATION_GATE_X + 22) {
+            r.x = WORLD.ISOLATION_GATE_X + 22;
+          }
+        } else {
+          r.vx = 0;
+        }
+        if (r.fireCd <= 0) {
+          r.fireCd = 1.15;
+          state.projectiles.push({
+            id: state.nextEntityId++,
+            owner: 'enemy',
+            weapon: 'pistol',
+            x: r.x + zDir * 18,
+            y: -58,
+            vx: zDir * 720,
+            vy: 0,
+            damage: 22,
+            pierceArmor: false,
+            pierceIsolation: false,
+            knockback: 16,
+            life: 0.65,
+          });
+          state.tracers.push({
+            x1: r.x + zDir * 18,
+            y1: -58,
+            x2: r.x + zDir * 56,
+            y2: -58,
+            color: '#ef4444',
+            ttl: 0.08,
+          });
+          state.audioQueue.push('gun_pistol');
+        }
+        continue;
+      }
+      if (r.kind === 'breacher' && nearZombieDist <= 64) {
+        r.vx = 0;
+        if (r.fireCd <= 0) {
+          r.fireCd = 1.15;
+          nearZombie.hp -= 26;
+          nearZombie.hurtTimer = 0.2;
+          nearZombie.x += zDir * 36;
+          state.floatingTexts.push({
+            x: nearZombie.x,
+            y: -74,
+            text: '💥 -26',
+            color: '#fb923c',
+            ttl: 0.65,
+          });
+          state.audioQueue.push('door_bang');
+        }
+        continue;
+      }
+    }
+
+    r.facing = state.player.x >= r.x ? 1 : -1;
     const speed = r.kind === 'breacher' ? 78 : 88;
     const standOff = r.kind === 'rifleman' ? 240 : 28;
     const goalX =
