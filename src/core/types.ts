@@ -17,7 +17,7 @@ export type ResourceKey =
 
 export type Resources = Record<ResourceKey, number>;
 
-export type WeaponId = 'pistol' | 'crossbow' | 'shotgun' | 'pulse';
+export type WeaponId = 'pistol' | 'crossbow' | 'shotgun' | 'pulse' | 'railgun';
 
 export type SkillId =
   | 'stamina'
@@ -27,7 +27,7 @@ export type SkillId =
   | 'smoke'
   | 'weak_point';
 
-export type BlueprintId = 'crossbow' | 'shotgun' | 'pulse';
+export type BlueprintId = 'crossbow' | 'shotgun' | 'pulse' | 'railgun';
 
 export type ModuleId =
   | 'b1_excavation'
@@ -208,6 +208,49 @@ export interface MountainNodeState {
   status: MountainLinkStatus;
   tunnelProgress: number;
   tunnelLevel: number;
+  outpostBuilt?: boolean;
+  dispatchCd?: number;
+}
+
+export interface MountainEventState {
+  id: number;
+  mountainId: MountainId;
+  kind: 'rich_vein' | 'thermal_surge' | 'tunnel_breach';
+  title: string;
+  desc: string;
+  expiresIn: number;
+}
+
+export interface SuperweaponState {
+  orbitalCd: number;
+  empCd: number;
+  orbitalFlashTimer: number;
+}
+
+export type AchievementId =
+  | 'first_seal'
+  | 'self_sufficient'
+  | 'boss_slayer'
+  | 'raider_bane'
+  | 'full_rescue'
+  | 'deep_strata'
+  | 'full_mountain'
+  | 'mountain_federation'
+  | 'apex_arsenal'
+  | 'superweapon_cmd';
+
+export interface CareerStats {
+  totalZombiesKilled: number;
+  totalRaidersKilled: number;
+  totalRockDug: number;
+  trainsDispatched: number;
+  superweaponsFired: number;
+}
+
+export interface AchievementToast {
+  title: string;
+  desc: string;
+  ttl: number;
 }
 
 export type RaiderKind = 'rifleman' | 'breacher';
@@ -258,6 +301,8 @@ export interface Projectile {
   damage: number;
   pierceArmor: boolean;
   pierceIsolation: boolean;
+  piercing?: boolean;
+  hitIds?: number[];
   knockback: number;
   life: number;
 }
@@ -375,6 +420,8 @@ export interface ShelterState {
   mountainWidthTier?: number;
   deepStrataTier?: number;
   mountains?: MountainNodeState[];
+  superweapons?: SuperweaponState;
+  mountainEvent?: MountainEventState | null;
   powerCapacity: number;
   powerLoad: number;
   batteryWh: number;
@@ -491,4 +538,7 @@ export interface GameState {
   gameOverReason?: string;
   intruderAlarmCooldown?: number;
   weather?: WeatherState;
+  stats?: CareerStats;
+  achievements?: Record<AchievementId, boolean>;
+  achievementToast?: AchievementToast | null;
 }

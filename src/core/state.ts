@@ -1,4 +1,5 @@
 import {
+  ACHIEVEMENT_IDS,
   BASE_SHELTER_POWER_W,
   BASE_SHELTER_VENT,
   ISOLATION_GATE_MAX_HP,
@@ -14,6 +15,8 @@ import {
   ZOMBIE_TIERS,
 } from './constants';
 import type {
+  AchievementId,
+  CareerStats,
   DefenseFatigueKey,
   GameState,
   InteriorDefenseSlot,
@@ -26,6 +29,7 @@ import type {
   RoomSlot,
   ShelterBot,
   ShelterDecorState,
+  SuperweaponState,
   SurvivorNpc,
   UndergroundFloorId,
   WeatherKind,
@@ -73,11 +77,33 @@ export function createDefaultRockGrid(): RockCell[] {
 
 export function createDefaultMountains(): MountainNodeState[] {
   return [
-    { id: 'mt_main', status: 'connected', tunnelProgress: 100, tunnelLevel: 1 },
-    { id: 'mt_iron', status: 'undiscovered', tunnelProgress: 0, tunnelLevel: 1 },
-    { id: 'mt_geo', status: 'undiscovered', tunnelProgress: 0, tunnelLevel: 1 },
-    { id: 'mt_glacier', status: 'undiscovered', tunnelProgress: 0, tunnelLevel: 1 },
+    { id: 'mt_main', status: 'connected', tunnelProgress: 100, tunnelLevel: 1, outpostBuilt: true, dispatchCd: 0 },
+    { id: 'mt_iron', status: 'undiscovered', tunnelProgress: 0, tunnelLevel: 1, outpostBuilt: false, dispatchCd: 0 },
+    { id: 'mt_geo', status: 'undiscovered', tunnelProgress: 0, tunnelLevel: 1, outpostBuilt: false, dispatchCd: 0 },
+    { id: 'mt_glacier', status: 'undiscovered', tunnelProgress: 0, tunnelLevel: 1, outpostBuilt: false, dispatchCd: 0 },
   ];
+}
+
+export function createDefaultSuperweapons(): SuperweaponState {
+  return { orbitalCd: 0, empCd: 0, orbitalFlashTimer: 0 };
+}
+
+export function createDefaultStats(): CareerStats {
+  return {
+    totalZombiesKilled: 0,
+    totalRaidersKilled: 0,
+    totalRockDug: 0,
+    trainsDispatched: 0,
+    superweaponsFired: 0,
+  };
+}
+
+export function createDefaultAchievements(): Record<AchievementId, boolean> {
+  const out = {} as Record<AchievementId, boolean>;
+  for (const id of ACHIEVEMENT_IDS) {
+    out[id] = false;
+  }
+  return out;
 }
 
 export function createDefaultBots(): ShelterBot[] {
@@ -345,6 +371,7 @@ export function createInitialState(seed = 20261219): GameState {
         crossbow: WEAPONS.crossbow.magSize,
         shotgun: WEAPONS.shotgun.magSize,
         pulse: WEAPONS.pulse.magSize,
+        railgun: 0,
       },
       reloadTimer: 0,
       fireCd: 0,
@@ -405,6 +432,8 @@ export function createInitialState(seed = 20261219): GameState {
       mountainWidthTier: 1,
       deepStrataTier: 0,
       mountains: createDefaultMountains(),
+      superweapons: createDefaultSuperweapons(),
+      mountainEvent: null,
       powerCapacity: BASE_SHELTER_POWER_W,
       powerLoad: 0,
       batteryWh: 0,
@@ -427,6 +456,7 @@ export function createInitialState(seed = 20261219): GameState {
         crossbow: false,
         shotgun: false,
         pulse: false,
+        railgun: false,
       },
       modules: {
         b1_excavation: false,
@@ -445,6 +475,7 @@ export function createInitialState(seed = 20261219): GameState {
         crossbow: false,
         shotgun: false,
         pulse: false,
+        railgun: false,
       },
     },
     intel: createDefaultIntel(),
@@ -490,6 +521,9 @@ export function createInitialState(seed = 20261219): GameState {
     gameOverReason: '',
     intruderAlarmCooldown: 0,
     weather: createDefaultWeather('clear'),
+    stats: createDefaultStats(),
+    achievements: createDefaultAchievements(),
+    achievementToast: null,
   };
   return state;
 }
@@ -663,7 +697,21 @@ export function deserializeState(raw: string): GameState | null {
     if (typeof shelter.deepStrataTier !== 'number') shelter.deepStrataTier = 0;
     if (!Array.isArray(shelter.mountains) || shelter.mountains.length === 0) {
       shelter.mountains = createDefaultMountains();
+    } else {
+      for (const m of shelter.mountains) {
+        if (typeof m.outpostBuilt !== 'boolean') m.outpostBuilt = m.id === 'mt_main';
+        if (typeof m.dispatchCd !== 'number') m.dispatchCd = 0;
+      }
     }
+    if (!shelter.superweapons || typeof shelter.superweapons !== 'object') {
+      shelter.superweapons = createDefaultSuperweapons();
+    }
+    if (shelter.mountainEvent === undefined) {
+      shelter.mountainEvent = null;
+    }
+    if (typeof parsed.player.mag.railgun !== 'number') parsed.player.mag.railgun = 0;
+    if (typeof parsed.tech.blueprints.railgun !== 'boolean') parsed.tech.blueprints.railgun = false;
+    if (typeof parsed.tech.craftedWeapons.railgun !== 'boolean') parsed.tech.craftedWeapons.railgun = false;
     const baseIntel = createDefaultIntel();
     if (parsed.intel && typeof parsed.intel === 'object') {
       for (const tier of ZOMBIE_TIERS) {
@@ -700,6 +748,9 @@ export function deserializeState(raw: string): GameState | null {
         parsed.weather && typeof parsed.weather === 'object'
           ? { ...createDefaultWeather(parsed.weather.kind ?? 'clear'), ...parsed.weather }
           : createDefaultWeather('clear'),
+      stats: { ...createDefaultStats(), ...(parsed.stats ?? {}) },
+      achievements: { ...createDefaultAchievements(), ...(parsed.achievements ?? {}) },
+      achievementToast: parsed.achievementToast ?? null,
       tracers: [],
       laserBeams: [],
       sonicPulses: [],

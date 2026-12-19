@@ -1,4 +1,6 @@
 import {
+  ACHIEVEMENTS,
+  ACHIEVEMENT_IDS,
   BASE_SHELTER_POWER_W,
   BASE_SHELTER_VENT,
   BASE_STORAGE_CAPS,
@@ -32,12 +34,15 @@ import {
 import { nextRandom } from './rng';
 import {
   captureWindowSnapshot,
+  createDefaultAchievements,
   createDefaultBots,
   createDefaultDecor,
   createDefaultDefenseFatigue,
   createDefaultInteriorDefenses,
   createDefaultMountains,
   createDefaultRockGrid,
+  createDefaultStats,
+  createDefaultSuperweapons,
   createDefaultWeather,
   emptyResources,
 } from './state';
@@ -46,6 +51,8 @@ import type {
   FloorId,
   GameState,
   InputState,
+  MountainEventState,
+  MountainId,
   ResourceKey,
   Resources,
   RockCell,
@@ -97,12 +104,14 @@ export function getMountainBonusState(state: GameState): MountainAggregateBonus 
     if (m.status !== 'connected') continue;
     const def = MOUNTAIN_RANGES[m.id];
     const tMult = TUNNEL_LEVEL_MULTS[Math.max(1, Math.min(3, m.tunnelLevel ?? 1))] ?? 1.0;
-    powerBonusW += def.powerBonusW * tMult;
-    botSpeedBonus += def.botSpeedBonus * tMult;
-    storageBonus += def.storageBonus * tMult;
-    gateArmorBonus += def.gateArmorBonus * (tMult >= 2 ? 1.35 : 1.0);
+    const outpostMult = m.outpostBuilt ? 1.5 : 1.0;
+    const mult = tMult * outpostMult;
+    powerBonusW += def.powerBonusW * mult;
+    botSpeedBonus += def.botSpeedBonus * mult;
+    storageBonus += def.storageBonus * mult;
+    gateArmorBonus += def.gateArmorBonus * (tMult >= 2 ? 1.35 : 1.0) * (m.outpostBuilt ? 1.25 : 1.0);
     for (const [k, v] of Object.entries(def.dailyResources) as [ResourceKey, number][]) {
-      dailyResources[k] = (dailyResources[k] ?? 0) + (v ?? 0) * tMult;
+      dailyResources[k] = (dailyResources[k] ?? 0) + (v ?? 0) * mult;
     }
   }
 
@@ -672,6 +681,15 @@ export function enterClosedPhase(state: GameState): void {
     }
   }
   bankBagLoot(state);
+  if (!state.shelter.mountainEvent) {
+    const connectedRemote = (state.shelter.mountains ?? []).filter(
+      (m) => m.id !== 'mt_main' && m.status === 'connected',
+    );
+    if (connectedRemote.length > 0 && nextRandom(state) < 0.45) {
+      const pick = connectedRemote[Math.floor(nextRandom(state) * connectedRemote.length)];
+      spawnCrossMountainEvent(state, pick.id);
+    }
+  }
   pushLog(
     state,
     insideCount > 0 || state.hordeWarning ? 'alert' : 'info',
@@ -683,6 +701,45 @@ export function enterClosedPhase(state: GameState): void {
           ? `防爆闸门已锁闭，第 ${state.day} 夜大尸潮正在逼近！`
           : `防爆闸门已锁闭，进入第 ${state.day} 夜安全封闭期。`,
   );
+}
+
+export function spawnCrossMountainEvent(
+  state: GameState,
+  preferredId?: MountainId,
+): MountainEventState {
+  const mtId: MountainId =
+    preferredId ??
+    (state.shelter.mountains ?? []).find((m) => m.id !== 'mt_main' && m.status === 'connected')?.id ??
+    'mt_main';
+  const mtName = MOUNTAIN_RANGES[mtId].name;
+  const r = nextRandom(state);
+  const kind: MountainEventState['kind'] =
+    r < 0.36 ? 'rich_vein' : r < 0.72 ? 'thermal_surge' : 'tunnel_breach';
+  const meta: Record<MountainEventState['kind'], { title: string; desc: string }> = {
+    rich_vein: {
+      title: `💎【${mtName}】发现富集晶核矿脉`,
+      desc: '深处钻机探测到高纯度高阶残骸与晶核带，可选择常规机器人采集或加压爆破开采。',
+    },
+    thermal_surge: {
+      title: `🔥【${mtName}】地脉热能涌动异常`,
+      desc: '岩浆热能管道压差飙升，可安全泄压回收废料，或消耗部件导入超容电池组充能。',
+    },
+    tunnel_breach: {
+      title: `🚨【${mtName}】地下支洞变异震颤`,
+      desc: '盲区岩壁渗出残余晶核波动，可派工程机器人抢险加固并收缴物资，或强行爆破清空。',
+    },
+  };
+  const ev: MountainEventState = {
+    id: state.nextEntityId++,
+    mountainId: mtId,
+    kind,
+    title: meta[kind].title,
+    desc: meta[kind].desc,
+    expiresIn: 90,
+  };
+  state.shelter.mountainEvent = ev;
+  pushLog(state, kind === 'tunnel_breach' ? 'warn' : 'info', `🗺 跨山奇遇事件触发：${ev.title}（按 [M] 打开山脉网络处置）`);
+  return ev;
 }
 
 export function toggleFastForward(state: GameState, active?: boolean): boolean {
@@ -739,6 +796,16 @@ export function triggerDeathRewind(state: GameState, reason: string): void {
   const preservedMountains = JSON.parse(
     JSON.stringify(state.shelter.mountains ?? createDefaultMountains()),
   );
+  const preservedSuperweapons = JSON.parse(
+    JSON.stringify(state.shelter.superweapons ?? createDefaultSuperweapons()),
+  );
+  const preservedMtEvent = state.shelter.mountainEvent
+    ? JSON.parse(JSON.stringify(state.shelter.mountainEvent))
+    : null;
+  const preservedStats = JSON.parse(JSON.stringify(state.stats ?? createDefaultStats()));
+  const preservedAchievements = JSON.parse(
+    JSON.stringify(state.achievements ?? createDefaultAchievements()),
+  );
   const preservedRaidDay = state.raiderRaidDay ?? 0;
   const preservedVictory = JSON.parse(JSON.stringify(state.victory));
   const preservedSmoke = state.player.smokeCount;
@@ -782,6 +849,11 @@ export function triggerDeathRewind(state: GameState, reason: string): void {
   state.shelter.mountainWidthTier = preservedWidthTier;
   state.shelter.deepStrataTier = preservedDeepTier;
   state.shelter.mountains = preservedMountains;
+  state.shelter.superweapons = preservedSuperweapons;
+  state.shelter.mountainEvent = preservedMtEvent;
+  state.stats = preservedStats;
+  state.achievements = preservedAchievements;
+  state.achievementToast = null;
   state.raiderRaidDay = preservedRaidDay;
   state.victory = preservedVictory;
   state.day = currentDay;
@@ -840,6 +912,49 @@ export function triggerDeathRewind(state: GameState, reason: string): void {
   );
 }
 
+export function evaluateAchievements(state: GameState, metrics?: ShelterMetrics): void {
+  if (!state.achievements) state.achievements = createDefaultAchievements();
+  const m = metrics ?? computeShelterMetrics(state);
+  const checks: Record<keyof typeof ACHIEVEMENTS, boolean> = {
+    first_seal:
+      state.phase === 'closed' &&
+      state.player.x >= 0 &&
+      !state.shelter.outerGateOpen &&
+      !state.shelter.outerGateBreached,
+    self_sufficient:
+      m.waterNetPerDay >= 0 &&
+      m.foodNetPerDay >= 0 &&
+      !state.shelter.blackout &&
+      m.powerCapacity >= m.powerLoad &&
+      m.powerLoad > 0,
+    boss_slayer: (state.intel?.boss?.kills ?? 0) >= 1,
+    raider_bane: (state.stats?.totalRaidersKilled ?? 0) >= 1,
+    full_rescue:
+      (state.survivors?.length ?? 0) > 0 && state.survivors.every((s) => s.rescued),
+    deep_strata: (state.shelter.deepStrataTier ?? 0) >= 2,
+    full_mountain: (state.shelter.mountainWidthTier ?? 1) >= 4,
+    mountain_federation:
+      (state.shelter.mountains?.length ?? 0) >= 4 &&
+      state.shelter.mountains!.every((mt) => mt.status === 'connected'),
+    apex_arsenal: Boolean(state.tech.craftedWeapons.railgun),
+    superweapon_cmd: (state.stats?.superweaponsFired ?? 0) >= 1,
+  };
+
+  for (const id of ACHIEVEMENT_IDS) {
+    if (!state.achievements[id] && checks[id]) {
+      state.achievements[id] = true;
+      const def = ACHIEVEMENTS[id];
+      state.achievementToast = {
+        title: `${def.icon} 成就解锁：${def.name}`,
+        desc: def.desc,
+        ttl: 4.5,
+      };
+      state.audioQueue.push('achievement_unlock');
+      pushLog(state, 'info', `🏆 达成战略成就【${def.name}】— ${def.desc}`);
+    }
+  }
+}
+
 function checkVictoryConditions(state: GameState, metrics: ShelterMetrics): boolean {
   return (
     state.day >= 5 &&
@@ -874,6 +989,25 @@ export function stepSimulation(
   state.safeBannerTimer = Math.max(0, (state.safeBannerTimer ?? 0) - realDt);
   state.gateImpactTimer = Math.max(0, (state.gateImpactTimer ?? 0) - realDt);
   state.cameraShake = Math.max(0, (state.cameraShake ?? 0) - realDt * 18);
+
+  if (state.achievementToast) {
+    state.achievementToast.ttl -= realDt;
+    if (state.achievementToast.ttl <= 0) state.achievementToast = null;
+  }
+  if (!state.shelter.superweapons) state.shelter.superweapons = createDefaultSuperweapons();
+  state.shelter.superweapons.orbitalCd = Math.max(0, state.shelter.superweapons.orbitalCd - simDt);
+  state.shelter.superweapons.empCd = Math.max(0, state.shelter.superweapons.empCd - simDt);
+  state.shelter.superweapons.orbitalFlashTimer = Math.max(
+    0,
+    state.shelter.superweapons.orbitalFlashTimer - realDt,
+  );
+  for (const m of state.shelter.mountains ?? []) {
+    if ((m.dispatchCd ?? 0) > 0) m.dispatchCd = Math.max(0, (m.dispatchCd ?? 0) - simDt);
+  }
+  if (state.shelter.mountainEvent) {
+    state.shelter.mountainEvent.expiresIn -= simDt;
+    if (state.shelter.mountainEvent.expiresIn <= 0) state.shelter.mountainEvent = null;
+  }
 
   const metrics = computeShelterMetrics(state);
 
@@ -1188,6 +1322,7 @@ export function stepSimulation(
   }
 
   // Phase countdown & fast-forward safety interrupts
+  evaluateAchievements(state, metrics);
   state.phaseTimer = Math.max(0, state.phaseTimer - simDt);
 
   if (state.fastForward) {
@@ -1363,6 +1498,8 @@ export function stepShelterBots(state: GameState, dt: number): void {
         if (cell.hp <= 0) {
           cell.state = 'dug';
           cell.hp = 0;
+          if (!state.stats) state.stats = createDefaultStats();
+          state.stats.totalRockDug += 1;
           const firstBreach = !state.shelter.unlockedFloors[cell.floor];
           state.shelter.unlockedFloors[cell.floor] = true;
           const elevCell = state.shelter.rockGrid.find(

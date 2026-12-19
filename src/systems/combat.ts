@@ -15,7 +15,10 @@ import {
   getMountainBonusState,
   pushLog,
 } from '../core/simulation';
-import { createDefaultDefenseFatigue } from '../core/state';
+import {
+  createDefaultDefenseFatigue,
+  createDefaultStats,
+} from '../core/state';
 import type {
   CombatEvents,
   DefenseFatigueKey,
@@ -40,6 +43,7 @@ const WEAPON_BARREL_LEN: Record<WeaponId, number> = {
   crossbow: 23,
   shotgun: 24,
   pulse: 27,
+  railgun: 31,
 };
 
 export function getPlayerMuzzleWorldPos(state: GameState): { x: number; y: number } {
@@ -147,7 +151,7 @@ export function firePlayerWeapon(state: GameState): boolean {
   state.player.mag[w] -= 1;
   state.player.fireCd = def.fireInterval;
   state.player.recoilTimer = 0.16;
-  state.cameraShake = Math.max(state.cameraShake ?? 0, w === 'shotgun' ? 5.5 : 2.5);
+  state.cameraShake = Math.max(state.cameraShake ?? 0, w === 'railgun' ? 8.0 : w === 'shotgun' ? 5.5 : 2.5);
 
   const stressScatter =
     state.player.stress > 60 ? ((state.player.stress - 60) / 40) * 0.12 : 0;
@@ -187,8 +191,32 @@ export function firePlayerWeapon(state: GameState): boolean {
       damage: def.damage,
       pierceArmor: def.pierceArmor,
       pierceIsolation: def.pierceIsolation,
+      piercing: w === 'railgun',
+      hitIds: w === 'railgun' ? [] : undefined,
       knockback: def.knockback,
       life: 1.1,
+    });
+  }
+
+  if (w === 'railgun') {
+    if (!state.laserBeams) state.laserBeams = [];
+    const maxLen = blockedOuter ? 12 : 760;
+    const rawX2 = spawnX + Math.cos(state.player.aimAngle) * maxLen;
+    const clampedX2 =
+      !state.shelter.outerGateOpen &&
+      !state.shelter.outerGateBreached &&
+      p.x >= WORLD.OUTER_GATE_X &&
+      rawX2 < WORLD.OUTER_GATE_X
+        ? WORLD.OUTER_GATE_X
+        : rawX2;
+    state.laserBeams.push({
+      x1: spawnX,
+      y1: spawnY,
+      x2: clampedX2,
+      y2: spawnY + Math.sin(state.player.aimAngle) * maxLen,
+      color: '#e879f9',
+      ttl: 0.22,
+      width: 4,
     });
   }
 
@@ -665,9 +693,10 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
         ? [...state.zombies].sort((a, b) => a.x - b.x)
         : [...state.zombies].sort((a, b) => b.x - a.x);
 
-    let hit = false;
+    let removeProj = false;
     for (const z of ordered) {
       if (z.hp <= 0) continue;
+      if (p.piercing && p.hitIds?.includes(z.id)) continue;
       if (z.x >= segMinX && z.x <= segMaxX) {
         const tHit = Math.abs(dx) < 0.001 ? 1 : Math.max(0, Math.min(1, (z.x - prevX) / dx));
         const yAtHit = prevY + (p.y - prevY) * tHit;
@@ -691,20 +720,25 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
         state.floatingTexts.push({
           x: z.x,
           y: -76,
-          text: isWeakPoint ? `弱点 -${dmg}` : `-${dmg}`,
-          color: isWeakPoint ? '#fde047' : '#f87171',
+          text: isWeakPoint ? `弱点 -${dmg}` : p.piercing ? `⚡贯穿 -${dmg}` : `-${dmg}`,
+          color: isWeakPoint ? '#fde047' : p.piercing ? '#e879f9' : '#f87171',
           ttl: 0.6,
         });
         if (z.hp <= 0 && p.weapon === 'crossbow' && nextRandom(state) < 0.4) {
           state.resources.ammo += 1;
         }
-        hit = true;
-        break;
+        if (p.piercing) {
+          p.hitIds?.push(z.id);
+        } else {
+          removeProj = true;
+          break;
+        }
       }
     }
-    if (!hit) {
+    if (p.piercing || !removeProj) {
       for (const r of state.raiders ?? []) {
         if (r.hp <= 0) continue;
+        if (p.piercing && p.hitIds?.includes(r.id)) continue;
         if (r.x >= segMinX && r.x <= segMaxX) {
           const tHit = Math.abs(dx) < 0.001 ? 1 : Math.max(0, Math.min(1, (r.x - prevX) / dx));
           const yAtHit = prevY + (p.y - prevY) * tHit;
@@ -722,12 +756,16 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
             color: isHead ? '#fde047' : '#fb923c',
             ttl: 0.6,
           });
-          hit = true;
-          break;
+          if (p.piercing) {
+            p.hitIds?.push(r.id);
+          } else {
+            removeProj = true;
+            break;
+          }
         }
       }
     }
-    if (hit) state.projectiles.splice(i, 1);
+    if (removeProj) state.projectiles.splice(i, 1);
   }
 
   // Prune dead zombies & grant drops
@@ -735,6 +773,8 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
     const z = state.zombies[i];
     if (z.hp <= 0) {
       events.zombieKilled = true;
+      if (!state.stats) state.stats = createDefaultStats();
+      state.stats.totalZombiesKilled += 1;
       if (state.intel?.[z.tier]) {
         state.intel[z.tier].kills += 1;
       }
@@ -1580,6 +1620,8 @@ function pruneDeadRaiders(state: GameState): void {
   for (let i = state.raiders.length - 1; i >= 0; i--) {
     const r = state.raiders[i];
     if (r.hp <= 0) {
+      if (!state.stats) state.stats = createDefaultStats();
+      state.stats.totalRaidersKilled += 1;
       const label = r.kind === 'breacher' ? '爆破掠夺者' : '持枪掠夺者';
       if (r.lastHitBy === 'zombie') {
         state.floatingTexts.push({

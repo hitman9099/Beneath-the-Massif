@@ -25,6 +25,14 @@ export function computeAudioMixParams(
       hydroGain: 0.0,
     };
   }
+  if (playerFloor === 'B6' || playerFloor === 'B7') {
+    return {
+      cutoffHz: 85,
+      externalGain: 0.06,
+      shelterGain: blackout ? 0 : 0.92,
+      hydroGain: blackout || !hasHydroponics ? 0 : 0.85,
+    };
+  }
   if (playerFloor === 'B3' || playerFloor === 'B4' || playerFloor === 'B5') {
     return {
       cutoffHz: 110,
@@ -411,6 +419,22 @@ export class SoundEngine {
     } else if (id === 'thunder') {
       this.synthTone(82, 26, 1.35, 0.42, 'sawtooth', dest, now);
       this.synthNoiseBurst(1.4, 280, 0.38, dest, now);
+    } else if (id === 'gun_railgun') {
+      this.synthTone(1480, 140, 0.28, 0.3, 'sawtooth', dest, now);
+      this.synthNoiseBurst(0.22, 3400, 0.26, dest, now);
+    } else if (id === 'orbital_strike') {
+      this.synthTone(920, 48, 0.95, 0.38, 'sawtooth', dest, now);
+      this.synthNoiseBurst(1.05, 950, 0.42, dest, now);
+    } else if (id === 'emp_pulse') {
+      this.synthTone(440, 68, 0.55, 0.34, 'sine', dest, now);
+      this.synthTone(1120, 210, 0.45, 0.2, 'triangle', dest, now);
+    } else if (id === 'train_arrive') {
+      this.synthTone(240, 320, 0.18, 0.16, 'triangle', dest, now);
+      this.synthTone(320, 480, 0.22, 0.14, 'sine', dest, now + 0.14);
+    } else if (id === 'achievement_unlock') {
+      this.synthTone(523.25, 523.25, 0.12, 0.18, 'sine', this.masterGain, now);
+      this.synthTone(659.25, 659.25, 0.12, 0.18, 'sine', this.masterGain, now + 0.09);
+      this.synthTone(783.99, 1046.5, 0.28, 0.22, 'sine', this.masterGain, now + 0.18);
     }
   }
 

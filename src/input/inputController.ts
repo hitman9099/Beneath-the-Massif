@@ -145,11 +145,14 @@ export class InputController {
       e.code === 'KeyB' ||
       e.code === 'KeyG' ||
       e.code === 'KeyM' ||
+      e.code === 'KeyO' ||
+      e.code === 'KeyP' ||
       e.code === 'Escape' ||
       e.code === 'Digit1' ||
       e.code === 'Digit2' ||
       e.code === 'Digit3' ||
-      e.code === 'Digit4'
+      e.code === 'Digit4' ||
+      e.code === 'Digit5'
     ) {
       this.onQuickKey(e.code);
     }

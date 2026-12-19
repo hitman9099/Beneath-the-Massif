@@ -12,7 +12,13 @@ import {
   triggerDeathRewind,
 } from './core/simulation';
 import { stepWorld } from './core/gameLoop';
-import { createInitialState, loadOrCreateState, saveState } from './core/state';
+import {
+  createInitialState,
+  deserializeState,
+  loadOrCreateState,
+  saveState,
+  serializeState,
+} from './core/state';
 import type { GameState, PlannerTool, UndergroundFloorId, WeaponId } from './core/types';
 import { InputController } from './input/inputController';
 import { HudManager } from './render/hud';
@@ -21,6 +27,7 @@ import {
   analyzeMonsterIntel,
   applyFloorTemplate,
   assignSurvivorRole,
+  buildMountainOutpost,
   buildRoom,
   buildTurret,
   buyShelterBot,
@@ -30,6 +37,7 @@ import {
   createCustomRoomZone,
   demolishRoom,
   deployInteriorDefense,
+  dispatchMountainTrain,
   dismantleInteriorDefense,
   excavateFloor,
   expandDeepStrata,
@@ -44,6 +52,7 @@ import {
   repairStructure,
   rescueNearestTestSurvivor,
   rescueSurvivor,
+  resolveMountainEvent,
   restAtCot,
   setBotMode,
   setLightingTheme,
@@ -54,7 +63,10 @@ import {
   toggleIsolationGate,
   toggleOuterGate,
   toggleRoomEnabled,
+  triggerEmpPulse,
   triggerLightningNow,
+  triggerMountainEventTest,
+  triggerOrbitalStrike,
   unlockBlueprint,
   unlockDecor,
   unlockModule,
@@ -356,6 +368,49 @@ const hud = new HudManager({
     saveNow();
     return r;
   },
+  onTriggerOrbitalStrike: () => {
+    const r = triggerOrbitalStrike(state);
+    if (!r.ok && r.reason) pushLog(state, 'warn', r.reason);
+    saveNow();
+    return r;
+  },
+  onTriggerEmpPulse: () => {
+    const r = triggerEmpPulse(state);
+    if (!r.ok && r.reason) pushLog(state, 'warn', r.reason);
+    saveNow();
+    return r;
+  },
+  onBuildMountainOutpost: (targetId) => {
+    const r = buildMountainOutpost(state, targetId);
+    saveNow();
+    return r;
+  },
+  onDispatchMountainTrain: (targetId) => {
+    const r = dispatchMountainTrain(state, targetId);
+    saveNow();
+    return r;
+  },
+  onTriggerMountainEventTest: () => {
+    const r = triggerMountainEventTest(state);
+    saveNow();
+    return r;
+  },
+  onResolveMountainEvent: (choice) => {
+    const r = resolveMountainEvent(state, choice);
+    saveNow();
+    return r;
+  },
+  onExportSave: () => serializeState(state),
+  onImportSave: (raw) => {
+    const loaded = deserializeState(raw.trim());
+    if (!loaded) return { ok: false, reason: '无效存档 JSON 或版本不匹配' };
+    state = loaded;
+    lastPhase = state.phase;
+    hud.resetLogs();
+    pushLog(state, 'info', '💾 已成功读取并导入外部备份存档！');
+    saveNow();
+    return { ok: true };
+  },
   getPlannerState: () => ({
     tool: plannerTool,
     pendingZone,
@@ -464,11 +519,26 @@ function handleQuickKey(code: string): void {
     return;
   }
 
+  if (code === 'KeyO') {
+    const r = triggerOrbitalStrike(state);
+    if (!r.ok && r.reason) pushLog(state, 'warn', r.reason);
+    saveNow();
+    return;
+  }
+
+  if (code === 'KeyP') {
+    const r = triggerEmpPulse(state);
+    if (!r.ok && r.reason) pushLog(state, 'warn', r.reason);
+    saveNow();
+    return;
+  }
+
   const weaponMap: Record<string, WeaponId> = {
     Digit1: 'pistol',
     Digit2: 'crossbow',
     Digit3: 'shotgun',
     Digit4: 'pulse',
+    Digit5: 'railgun',
   };
   if (weaponMap[code]) {
     const w = weaponMap[code];

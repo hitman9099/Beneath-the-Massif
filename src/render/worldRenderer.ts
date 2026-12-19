@@ -215,6 +215,12 @@ export class WorldRenderer {
 
   private drawSkyAndParallax(ctx: CanvasRenderingContext2D, state: GameState): void {
     const dl = computeDaylightState(state);
+    const orbitalFlash = state.shelter.superweapons?.orbitalFlashTimer ?? 0;
+    if (orbitalFlash > 0.02) {
+      const oa = Math.min(0.32, orbitalFlash * 0.28);
+      ctx.fillStyle = `rgba(56, 189, 248, ${oa.toFixed(3)})`;
+      ctx.fillRect(0, 0, this.viewW, this.viewH);
+    }
     const weather = state.weather;
     const wKind = weather?.kind ?? 'clear';
     const wInt = weather?.intensity ?? 0;
@@ -273,7 +279,8 @@ export class WorldRenderer {
       ];
     }
 
-    const skyGrad = ctx.createLinearGradient(0, -680, 0, 20);
+    const skyW = Math.max(4600, getActiveRockCols(state) * WORLD.ROCK_CELL_W + 4400);
+    const skyGrad = ctx.createLinearGradient(0, -860, 0, 20);
     if (wKind === 'storm') {
       const overcast: [number, number, number] = [20 + 28 * dayK, 27 + 34 * dayK, 40 + 42 * dayK];
       skyGrad.addColorStop(0, mixRgb(topRgb, overcast, wInt * 0.8));
@@ -290,14 +297,14 @@ export class WorldRenderer {
       skyGrad.addColorStop(1, `rgb(${horRgb[0]},${horRgb[1]},${horRgb[2]})`);
     }
     ctx.fillStyle = skyGrad;
-    ctx.fillRect(-2900, -700, 4600, 720);
+    ctx.fillRect(-2900, -900, skyW, 920);
 
     // Stars at clear night
     if (dl.daylight <= 0.25 && wKind === 'clear') {
       ctx.save();
-      for (let s = 0; s < 48; s++) {
-        const sx = -2650 + ((s * 317) % 4100);
-        const sy = -660 + ((s * 149) % 360);
+      for (let s = 0; s < 56; s++) {
+        const sx = -2650 + ((s * 317) % (skyW - 300));
+        const sy = -820 + ((s * 149) % 480);
         const twinkle = 0.35 + 0.55 * Math.abs(Math.sin(state.elapsedTime * 1.8 + s * 1.3));
         ctx.fillStyle = `rgba(226, 232, 240, ${twinkle.toFixed(2)})`;
         ctx.fillRect(sx, sy, s % 4 === 0 ? 3 : 2, s % 4 === 0 ? 3 : 2);
@@ -640,7 +647,17 @@ export class WorldRenderer {
 
       ctx.fillStyle = tLvl >= 3 ? '#fde68a' : '#bae6fd';
       ctx.font = 'bold 12px monospace';
-      ctx.fillText(`🚇 ${def.name} · 隧道 Lv.${tLvl} ▶`, tx + 14, ty + 32);
+      ctx.fillText(
+        `🚇 ${def.name} · 隧道 Lv.${tLvl}${node.outpostBuilt ? ' · 🛰前哨' : ''} ▶`,
+        tx + 14,
+        ty + 32,
+      );
+      if (node.outpostBuilt) {
+        ctx.fillStyle = '#34d399';
+        ctx.beginPath();
+        ctx.arc(tx + tw - 22, ty + 28, 6, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.fillStyle = '#94a3b8';
       ctx.font = '10px monospace';
       ctx.fillText(def.subtitle, tx + 14, ty + 50);
@@ -2584,6 +2601,12 @@ export class WorldRenderer {
   /** Renders exterior day/night ambient tint plus rain/blizzard outside the bunker (never inside). */
   private drawWeatherForeground(ctx: CanvasRenderingContext2D, state: GameState): void {
     const dl = computeDaylightState(state);
+    const orbitalFlash = state.shelter.superweapons?.orbitalFlashTimer ?? 0;
+    if (orbitalFlash > 0.02) {
+      const oa = Math.min(0.32, orbitalFlash * 0.28);
+      ctx.fillStyle = `rgba(56, 189, 248, ${oa.toFixed(3)})`;
+      ctx.fillRect(0, 0, this.viewW, this.viewH);
+    }
     const weather = state.weather;
     const wKind = weather?.kind ?? 'clear';
     const wInt = weather?.intensity ?? 0;
@@ -2836,6 +2859,12 @@ export class WorldRenderer {
   }
 
   private drawScreenOverlays(ctx: CanvasRenderingContext2D, state: GameState): void {
+    const orbitalFlash = state.shelter.superweapons?.orbitalFlashTimer ?? 0;
+    if (orbitalFlash > 0.02) {
+      const oa = Math.min(0.32, orbitalFlash * 0.28);
+      ctx.fillStyle = `rgba(56, 189, 248, ${oa.toFixed(3)})`;
+      ctx.fillRect(0, 0, this.viewW, this.viewH);
+    }
     const weather = state.weather;
     const flash = weather?.lightningFlash ?? 0;
     if (flash > 0.05) {

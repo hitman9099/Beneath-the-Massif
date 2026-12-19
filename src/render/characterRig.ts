@@ -497,6 +497,21 @@ export function drawWeaponModel(
     return { gripX: -2, gripY: 2, foreX: 13, foreY: 2, barrelLen: 24 };
   }
 
+  if (weapon === 'railgun') {
+    // Tier-5 Twin-Rail Electromagnetic Railgun
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(-10, -4.5, 41, 8);
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(6, -5, 25, 2.2); // top magnetic rail
+    ctx.fillRect(6, 1.8, 25, 2.2); // bottom magnetic rail
+    ctx.fillStyle = accent;
+    ctx.fillRect(4, -2.2, 24, 3); // violet plasma accelerator core
+    ctx.fillRect(16, -6.5, 6, 1.8); // rail optic
+    ctx.fillStyle = '#fdf4ff';
+    ctx.fillRect(28, -2, 3, 2.4);
+    return { gripX: -1, gripY: 2.5, foreX: 14, foreY: 2, barrelLen: 31 };
+  }
+
   // Tier-4 Pulse Rifle
   ctx.fillStyle = '#1e293b';
   ctx.fillRect(-9, -3.5, 34, 6);
@@ -805,7 +820,8 @@ export function drawArticulatedPlayer(
     ctx.save();
     ctx.translate(muzzleX, muzzleY);
     ctx.rotate(p.aimAngle);
-    ctx.fillStyle = p.weapon === 'pulse' ? '#38bdf8' : '#fef08a';
+    ctx.fillStyle =
+      p.weapon === 'railgun' ? '#e879f9' : p.weapon === 'pulse' ? '#38bdf8' : '#fef08a';
     ctx.beginPath();
     ctx.moveTo(0, 0);
     ctx.lineTo(15 * recoilRatio, -5);

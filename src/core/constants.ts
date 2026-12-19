@@ -1,4 +1,5 @@
 import type {
+  AchievementId,
   BlueprintId,
   DecorItemId,
   DefenseFatigueKey,
@@ -244,6 +245,24 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     headshotMult: 1.8,
     color: '#38bdf8',
   },
+  railgun: {
+    id: 'railgun',
+    name: '电磁穿透轨道炮',
+    damage: 145,
+    pellets: 1,
+    spreadRad: 0.008,
+    fireInterval: 0.95,
+    reloadTime: 2.1,
+    magSize: 5,
+    ammoPerShot: 3,
+    projectileSpeed: 2100,
+    knockback: 110,
+    pierceArmor: true,
+    pierceIsolation: true,
+    noiseRadius: 720,
+    headshotMult: 2.0,
+    color: '#e879f9',
+  },
 };
 
 export const SKILLS: Record<
@@ -318,6 +337,13 @@ export const BLUEPRINTS: Record<
     desc: '无视重甲减伤，唯一可穿透闭合隔离闸射击孔的武器',
     unlockCost: { rarePart: 4, gold: 60 },
     craftCost: { scrap: 40, electronics: 10, core: 4 },
+  },
+  railgun: {
+    id: 'railgun',
+    name: '电磁穿透轨道炮蓝图',
+    desc: '发射贯穿整条防线的超高能电磁弹丸，穿透多名重甲丧尸与掠夺者并可隔隔离闸射击',
+    unlockCost: { rarePart: 6, core: 8, gold: 180 },
+    craftCost: { scrap: 65, electronics: 16, rarePart: 4, core: 4 },
   },
 };
 
@@ -1242,5 +1268,98 @@ export const FLOOR_TEMPLATES: Record<UndergroundFloorId, FloorTemplateDef> = {
       { colStart: 7, colSpan: 3, room: 'brain_cluster' },
       { colStart: 10, colSpan: 3, room: 'armory_vault' },
     ],
+  },
+};
+
+export const SUPERWEAPONS = {
+  orbital: { cd: 45, dmg: 380 },
+  emp: { cd: 35, dmg: 75, stunSec: 3.5, knockback: 140 },
+} as const;
+
+export const OUTPOST_BUILD_COSTS: Record<MountainId, Partial<Resources>> = {
+  mt_main: {},
+  mt_iron: { scrap: 80, electronics: 16, gold: 100 },
+  mt_geo: { scrap: 90, electronics: 20, core: 4 },
+  mt_glacier: { scrap: 110, electronics: 24, core: 5, rarePart: 3 },
+};
+
+export const TRAIN_DISPATCH_CD = 45;
+
+export const ACHIEVEMENT_IDS: readonly AchievementId[] = [
+  'first_seal',
+  'self_sufficient',
+  'boss_slayer',
+  'raider_bane',
+  'full_rescue',
+  'deep_strata',
+  'full_mountain',
+  'mountain_federation',
+  'apex_arsenal',
+  'superweapon_cmd',
+] as const;
+
+export const ACHIEVEMENTS: Record<
+  AchievementId,
+  { id: AchievementId; icon: string; name: string; desc: string }
+> = {
+  first_seal: {
+    id: 'first_seal',
+    icon: '🛡',
+    name: '钢铁安全域',
+    desc: '在安全封闭期锁闭防爆外闸，将废土彻底隔绝在门外',
+  },
+  self_sufficient: {
+    id: 'self_sufficient',
+    icon: '🌱',
+    name: '生态自给闭环',
+    desc: '净水、食物日净产出 >= 0 且发电容量完全覆盖基地负载',
+  },
+  boss_slayer: {
+    id: 'boss_slayer',
+    icon: '👑',
+    name: '深渊斩首者',
+    desc: '击杀至少 1 名尸潮领主【深渊领主】',
+  },
+  raider_bane: {
+    id: 'raider_bane',
+    icon: '🏴‍☠️',
+    name: '废土清剿者',
+    desc: '击退并击杀来犯的人类掠夺者',
+  },
+  full_rescue: {
+    id: 'full_rescue',
+    icon: '🏥',
+    name: '方舟庇护所',
+    desc: '将全部 3 名废土幸存者安全接引至避难所',
+  },
+  deep_strata: {
+    id: 'deep_strata',
+    icon: '🕳',
+    name: '地心拓荒者',
+    desc: '向下勘探开放至最深 B7 远古地心晶层',
+  },
+  full_mountain: {
+    id: 'full_mountain',
+    icon: '⛰',
+    name: '穹顶山体工程师',
+    desc: '横向扩展主峰可掘进区域至全山脉 30 格宽度',
+  },
+  mountain_federation: {
+    id: 'mountain_federation',
+    icon: '🚇',
+    name: '群山互联帝国',
+    desc: '通过地下隧道将 4 座山系全部连通为一个整体网络',
+  },
+  apex_arsenal: {
+    id: 'apex_arsenal',
+    icon: '⚡',
+    name: '终极单兵武装',
+    desc: '在武器工坊制造出【电磁穿透轨道炮】',
+  },
+  superweapon_cmd: {
+    id: 'superweapon_cmd',
+    icon: '☄',
+    name: '天基指挥官',
+    desc: '启用【天基轨道聚变打击】或【全频 EMP 冲击波】超武拦截',
   },
 };

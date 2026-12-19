@@ -1,4 +1,5 @@
 import {
+  BASE_STORAGE_CAPS,
   ALL_UNDERGROUND_FLOORS,
   BLUEPRINTS,
   BOT_HUB_TIERS,
@@ -14,10 +15,13 @@ import {
   MOUNTAIN_MIGRATION_COST,
   MOUNTAIN_RANGES,
   MOUNTAIN_WIDTH_TIERS,
+  OUTPOST_BUILD_COSTS,
   ROOMS,
   ROOM_LEVEL_MULTS,
   SKILLS,
+  SUPERWEAPONS,
   TIMING,
+  TRAIN_DISPATCH_CD,
   TUNNEL_UPGRADE_COSTS,
   TUNNEL_LEVEL_MULTS,
   WEATHER_META,
@@ -37,6 +41,7 @@ import {
   getActiveUndergroundFloors,
   getSlotColRange,
   pushLog,
+  spawnCrossMountainEvent,
   toggleFastForward,
   tryAutoBuildPlannedZones,
 } from '../core/simulation';
@@ -47,6 +52,8 @@ import {
   createDefaultInteriorDefenses,
   createDefaultMountains,
   createDefaultRockGrid,
+  createDefaultStats,
+  createDefaultSuperweapons,
   createDefaultWeather,
   createRockCell,
 } from '../core/state';
@@ -842,6 +849,289 @@ export function upgradeMountainTunnel(state: GameState, targetId: MountainId): A
     'info',
     `🚇 【${def.name}】跨山通道升级至 Lv.${next}：地脉物流与加成提升至 ${pct}%！`,
   );
+  return { ok: true };
+}
+
+export function triggerOrbitalStrike(state: GameState): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须回到避难所内呼叫天基打击' };
+  if (!state.tech.modules.orbital_relay) {
+    return { ok: false, reason: '需先在智脑解锁【轨道微脉冲火力中继】' };
+  }
+  if (state.shelter.blackout) return { ok: false, reason: '基地停电中，天基通信阵列离线' };
+  if (!state.shelter.superweapons) state.shelter.superweapons = createDefaultSuperweapons();
+  if (state.shelter.superweapons.orbitalCd > 0) {
+    return {
+      ok: false,
+      reason: `轨道打击充能中（剩余 ${Math.ceil(state.shelter.superweapons.orbitalCd)} 秒）`,
+    };
+  }
+
+  const dmg = SUPERWEAPONS.orbital.dmg;
+  const targets = [
+    ...state.zombies
+      .filter((z) => z.hp > 0 && z.x >= -1400 && z.x < 0)
+      .sort((a, b) => b.x - a.x)
+      .map((z) => z.x),
+    -180,
+    -480,
+    -820,
+  ].slice(0, 3);
+
+  if (!state.laserBeams) state.laserBeams = [];
+  for (const tx of targets) {
+    state.laserBeams.push({
+      x1: tx,
+      y1: -680,
+      x2: tx,
+      y2: 0,
+      color: '#38bdf8',
+      ttl: 0.68,
+      width: 22,
+    });
+  }
+
+  let hitCount = 0;
+  for (const z of state.zombies) {
+    if (z.hp > 0 && z.x >= -1400 && z.x < 0) {
+      z.hp -= dmg;
+      z.hurtTimer = 0.3;
+      hitCount += 1;
+      state.floatingTexts.push({ x: z.x, y: -92, text: `☄ -${dmg}`, color: '#38bdf8', ttl: 1.0 });
+    }
+  }
+  for (const r of state.raiders ?? []) {
+    if (r.hp > 0 && r.x >= -1400 && r.x < 0) {
+      r.hp -= dmg;
+      r.hurtTimer = 0.3;
+      r.lastHitBy = 'defense';
+      hitCount += 1;
+      state.floatingTexts.push({ x: r.x, y: -92, text: `☄ -${dmg}`, color: '#38bdf8', ttl: 1.0 });
+    }
+  }
+
+  state.shelter.superweapons.orbitalCd = SUPERWEAPONS.orbital.cd;
+  state.shelter.superweapons.orbitalFlashTimer = 1.2;
+  if (!state.stats) state.stats = createDefaultStats();
+  state.stats.superweaponsFired += 1;
+  state.cameraShake = Math.max(state.cameraShake ?? 0, 8.0);
+  state.audioQueue.push('orbital_strike');
+  pushLog(
+    state,
+    'info',
+    `☄ 已发射【天基轨道聚变打击】覆盖门外 -1400m 防区（命中 ${hitCount} 个敌对目标，单发 ${dmg} 伤害）！`,
+  );
+  return { ok: true };
+}
+
+export function triggerEmpPulse(state: GameState): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内启动全频 EMP 矩阵' };
+  if (!state.tech.modules.quantum_shield) {
+    return { ok: false, reason: '需先在智脑解锁【量子力场护盾发生器】' };
+  }
+  if (state.shelter.blackout) return { ok: false, reason: '基地停电中，量子电容无法放电' };
+  if (!state.shelter.superweapons) state.shelter.superweapons = createDefaultSuperweapons();
+  if (state.shelter.superweapons.empCd > 0) {
+    return {
+      ok: false,
+      reason: `EMP 电容充能中（剩余 ${Math.ceil(state.shelter.superweapons.empCd)} 秒）`,
+    };
+  }
+
+  const dmg = SUPERWEAPONS.emp.dmg;
+  const stunSec = SUPERWEAPONS.emp.stunSec;
+  const knock = SUPERWEAPONS.emp.knockback;
+  if (!state.sonicPulses) state.sonicPulses = [];
+  state.sonicPulses.push(
+    { x: -40, y: -48, radius: 36, maxRadius: 480, ttl: 0.42 },
+    { x: 240, y: -48, radius: 30, maxRadius: 360, ttl: 0.42 },
+  );
+
+  let affected = 0;
+  for (const z of state.zombies) {
+    if (z.hp > 0 && z.x >= -560 && z.x <= 660) {
+      z.hp -= dmg;
+      z.hurtTimer = 0.25;
+      z.stunnedUntil = state.elapsedTime + stunSec;
+      if (z.x < 0) z.x -= knock;
+      affected += 1;
+      state.floatingTexts.push({ x: z.x, y: -82, text: `⚡EMP -${dmg}`, color: '#c084fc', ttl: 0.9 });
+    }
+  }
+  for (const r of state.raiders ?? []) {
+    if (r.hp > 0 && r.x >= -560 && r.x <= 660) {
+      r.hp -= dmg;
+      r.hurtTimer = 0.25;
+      r.fireCd += stunSec;
+      r.lastHitBy = 'defense';
+      if (r.x < 0) r.x -= knock;
+      affected += 1;
+      state.floatingTexts.push({ x: r.x, y: -82, text: `⚡EMP -${dmg}`, color: '#c084fc', ttl: 0.9 });
+    }
+  }
+
+  state.shelter.superweapons.empCd = SUPERWEAPONS.emp.cd;
+  if (!state.stats) state.stats = createDefaultStats();
+  state.stats.superweaponsFired += 1;
+  state.cameraShake = Math.max(state.cameraShake ?? 0, 6.0);
+  state.audioQueue.push('emp_pulse');
+  pushLog(
+    state,
+    'info',
+    `⚡ 已释放【全频 EMP 冲击波】席卷门闸内外 [-560, +660]（击退并瘫痪 ${affected} 个目标 ${stunSec}s）！`,
+  );
+  return { ok: true };
+}
+
+export function buildMountainOutpost(state: GameState, targetId: MountainId): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内调度前哨施工' };
+  if (targetId === 'mt_main') return { ok: false, reason: '苍狼主峰已是核心主基地' };
+  if (!state.shelter.mountains) state.shelter.mountains = createDefaultMountains();
+  const node = state.shelter.mountains.find((m) => m.id === targetId);
+  const def = MOUNTAIN_RANGES[targetId];
+  if (!node || !def || node.status !== 'connected') {
+    return { ok: false, reason: '需先打通通往该山系的隧道后才能建造前哨站' };
+  }
+  if (node.outpostBuilt) return { ok: false, reason: `【${def.name}】前哨采掘站已建成` };
+  const cost = OUTPOST_BUILD_COSTS[targetId];
+  if (!canAfford(state.resources, cost)) return { ok: false, reason: `建造【${def.name}】前哨材料不足` };
+
+  spendCost(state.resources, cost);
+  node.outpostBuilt = true;
+  node.dispatchCd = 0;
+  pushLog(
+    state,
+    'info',
+    `🏗 【${def.name}】自动化前哨基地建成！该山系常驻加成提升至 1.5x，并开放磁浮专列应急调度！`,
+  );
+  return { ok: true };
+}
+
+export function dispatchMountainTrain(state: GameState, targetId: MountainId): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内调度跨山磁浮专列' };
+  if (targetId === 'mt_main') return { ok: false, reason: '请选择外围附属山系调度专列' };
+  if (!state.shelter.mountains) state.shelter.mountains = createDefaultMountains();
+  const node = state.shelter.mountains.find((m) => m.id === targetId);
+  const def = MOUNTAIN_RANGES[targetId];
+  if (!node || !def || node.status !== 'connected') {
+    return { ok: false, reason: '该山系隧道尚未贯通' };
+  }
+  if (!node.outpostBuilt) {
+    return { ok: false, reason: `需先建造【${def.name}】自动化前哨才可编组专列` };
+  }
+  if ((node.dispatchCd ?? 0) > 0) {
+    return { ok: false, reason: `专列返程整备中（剩余 ${Math.ceil(node.dispatchCd ?? 0)} 秒）` };
+  }
+
+  const mult = TUNNEL_LEVEL_MULTS[Math.max(1, Math.min(3, node.tunnelLevel ?? 1))] ?? 1.0;
+  const metrics = computeShelterMetrics(state);
+  const deliver = (key: ResourceKey, baseAmt: number) => {
+    const cap = Math.round(BASE_STORAGE_CAPS[key] * metrics.storageCapMultiplier);
+    state.resources[key] = Math.min(cap, state.resources[key] + Math.round(baseAmt * mult));
+  };
+
+  if (targetId === 'mt_iron') {
+    deliver('scrap', 55);
+    deliver('electronics', 12);
+    deliver('rarePart', 2);
+  } else if (targetId === 'mt_geo') {
+    deliver('water', 10);
+    deliver('gold', 40);
+    state.shelter.batteryWh = Math.min(
+      state.shelter.batteryMaxWh,
+      state.shelter.batteryWh + Math.round(150 * mult),
+    );
+  } else if (targetId === 'mt_glacier') {
+    deliver('core', 5);
+    deliver('gold', 90);
+    deliver('food', 8);
+  }
+
+  node.dispatchCd = TRAIN_DISPATCH_CD;
+  if (!state.stats) state.stats = createDefaultStats();
+  state.stats.trainsDispatched += 1;
+  state.audioQueue.push('train_arrive');
+  pushLog(
+    state,
+    'info',
+    `🚄 【${def.name}】磁浮重型补给专列抵达（倍率 ${mult}x）！高额战略物资已直接入库。`,
+  );
+  return { ok: true };
+}
+
+export function triggerMountainEventTest(state: GameState): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内探测跨山事件' };
+  const connected = (state.shelter.mountains ?? []).find(
+    (m) => m.id !== 'mt_main' && m.status === 'connected',
+  );
+  const ev = spawnCrossMountainEvent(state, connected?.id ?? 'mt_main');
+  return { ok: Boolean(ev) };
+}
+
+export function resolveMountainEvent(
+  state: GameState,
+  choice: 'mitigate' | 'harvest',
+): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内处置跨山事件' };
+  const ev = state.shelter.mountainEvent;
+  if (!ev) return { ok: false, reason: '当前没有活跃的跨山奇遇事件' };
+
+  const metrics = computeShelterMetrics(state);
+  const addCapped = (key: ResourceKey, amount: number) => {
+    const cap = Math.round(BASE_STORAGE_CAPS[key] * metrics.storageCapMultiplier);
+    state.resources[key] = Math.min(cap, state.resources[key] + amount);
+  };
+
+  if (ev.kind === 'rich_vein') {
+    if (choice === 'harvest') {
+      const cost: Partial<Resources> = { electronics: 6 };
+      if (!canAfford(state.resources, cost)) {
+        return { ok: false, reason: '深孔加压开采需电子残骸 6，当前不足' };
+      }
+      spendCost(state.resources, cost);
+      addCapped('scrap', 65);
+      addCapped('rarePart', 4);
+      addCapped('core', 4);
+      pushLog(state, 'info', '💎 加压精准爆破完成：大丰收 废料+65、残骸+4、晶核+4！');
+    } else {
+      addCapped('scrap', 28);
+      addCapped('rarePart', 1);
+      pushLog(state, 'info', '💎 工程机器人安全回收露头矿石：废料+28、高阶残骸+1。');
+    }
+  } else if (ev.kind === 'thermal_surge') {
+    if (choice === 'harvest') {
+      const cost: Partial<Resources> = { scrap: 15 };
+      if (!canAfford(state.resources, cost)) return { ok: false, reason: '导流需要废料 15' };
+      spendCost(state.resources, cost);
+      state.shelter.batteryWh = Math.min(
+        state.shelter.batteryMaxWh,
+        state.shelter.batteryWh + 180,
+      );
+      addCapped('core', 4);
+      addCapped('gold', 50);
+      pushLog(state, 'info', '🔥 成功导流地脉热涌为备用电容充能 +180Wh，并合成 晶核+4、金币+50！');
+    } else {
+      addCapped('scrap', 30);
+      addCapped('gold', 40);
+      pushLog(state, 'info', '🔥 地脉管道安全泄压完毕：回收 废料+30、金币+40。');
+    }
+  } else {
+    if (choice === 'mitigate') {
+      const cost: Partial<Resources> = { scrap: 20 };
+      if (!canAfford(state.resources, cost)) return { ok: false, reason: '抢修加固需要废料 20' };
+      spendCost(state.resources, cost);
+      addCapped('rarePart', 2);
+      addCapped('gold', 40);
+      pushLog(state, 'info', '🚨 机器人成功加固支洞并清除残骸隐患：获得 高阶残骸+2、金币+40！');
+    } else {
+      addCapped('scrap', 40);
+      addCapped('core', 3);
+      addCapped('ammo', 10);
+      state.shelter.outerGateHp = Math.max(50, state.shelter.outerGateHp - 40);
+      pushLog(state, 'warn', '🚨 强行震爆清空支洞并夺回 废料+40、晶核+3、弹药+10（外闸承受震波 -40 耐久）。');
+    }
+  }
+
+  state.shelter.mountainEvent = null;
   return { ok: true };
 }
 

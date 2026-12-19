@@ -849,7 +849,8 @@ export function drawPuppetPlayer(
     ctx.save();
     ctx.translate(muzzleX, muzzleY);
     ctx.rotate(p.aimAngle);
-    ctx.fillStyle = p.weapon === 'pulse' ? '#38bdf8' : '#fef08a';
+    ctx.fillStyle =
+      p.weapon === 'railgun' ? '#e879f9' : p.weapon === 'pulse' ? '#38bdf8' : '#fef08a';
     ctx.beginPath();
     ctx.moveTo(0, 0);
     ctx.lineTo(15 * recoilRatio, -5);

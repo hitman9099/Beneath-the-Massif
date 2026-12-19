@@ -1,4 +1,6 @@
 import {
+  ACHIEVEMENTS,
+  ACHIEVEMENT_IDS,
   ALL_UNDERGROUND_FLOORS,
   BLUEPRINTS,
   BOT_HUB_TIERS,
@@ -13,6 +15,7 @@ import {
   MOUNTAIN_MIGRATION_COST,
   MOUNTAIN_RANGES,
   MOUNTAIN_WIDTH_TIERS,
+  OUTPOST_BUILD_COSTS,
   ROOMS,
   ROOM_LEVEL_MULTS,
   SKILLS,
@@ -111,6 +114,14 @@ export interface HudCallbacks {
   onExpandDeepStrata: () => ActionResult;
   onStartMountainTunnel: (targetId: MountainId) => ActionResult;
   onUpgradeMountainTunnel: (targetId: MountainId) => ActionResult;
+  onTriggerOrbitalStrike: () => ActionResult;
+  onTriggerEmpPulse: () => ActionResult;
+  onBuildMountainOutpost: (targetId: MountainId) => ActionResult;
+  onDispatchMountainTrain: (targetId: MountainId) => ActionResult;
+  onTriggerMountainEventTest: () => ActionResult;
+  onResolveMountainEvent: (choice: 'mitigate' | 'harvest') => ActionResult;
+  onExportSave: () => string;
+  onImportSave: (raw: string) => ActionResult;
   getPlannerState: () => {
     tool: PlannerTool;
     pendingZone: { floor: UndergroundFloorId; colStart: number; colEnd: number } | null;
@@ -155,6 +166,7 @@ export class HudManager {
   private cb: HudCallbacks;
   private renderedLogIds = new Set<number>();
   private modalMessage = '';
+  private saveDraft = '';
   private lastModalKey = '';
   private lastRadarKey = '';
   private currentModal: GameState['activeModal'] = null;
@@ -165,10 +177,13 @@ export class HudManager {
   private elWeatherPill = document.getElementById('hud-weather')!;
   private elSafePill = document.getElementById('hud-safe-pill')!;
   private elSafeBanner = document.getElementById('safe-banner')!;
+  private elAchievementToast = document.getElementById('achievement-toast')!;
   private elIntruderBanner = document.getElementById('intruder-banner')!;
   private elHordeBadge = document.getElementById('hud-horde-badge')!;
   private btnSkipPrep = document.getElementById('btn-skip-prep') as HTMLButtonElement;
   private btnCommitWindow = document.getElementById('btn-commit-window') as HTMLButtonElement;
+  private btnOrbitalStrike = document.getElementById('btn-orbital-strike') as HTMLButtonElement;
+  private btnEmpPulse = document.getElementById('btn-emp-pulse') as HTMLButtonElement;
   private btnFf = document.getElementById('btn-ff') as HTMLButtonElement;
   private btnOpenBrain = document.getElementById('btn-open-brain') as HTMLButtonElement;
   private btnPlanner = document.getElementById('btn-planner') as HTMLButtonElement;
@@ -235,6 +250,8 @@ export class HudManager {
   private bindStaticEvents(): void {
     this.btnSkipPrep.addEventListener('click', () => this.cb.onSkipPrep());
     this.btnCommitWindow.addEventListener('click', () => this.cb.onCommitWindow());
+    this.btnOrbitalStrike.addEventListener('click', () => this.cb.onTriggerOrbitalStrike());
+    this.btnEmpPulse.addEventListener('click', () => this.cb.onTriggerEmpPulse());
     this.btnFf.addEventListener('click', () => this.cb.onToggleFastForward());
     this.btnBgm.addEventListener('click', () => this.cb.onToggleBgm());
     this.btnMute.addEventListener('click', () => this.cb.onToggleMute());
@@ -350,6 +367,21 @@ export class HudManager {
       else if (action === 'expand-depth') res = this.cb.onExpandDeepStrata();
       else if (action === 'start-tunnel') res = this.cb.onStartMountainTunnel(arg as MountainId);
       else if (action === 'upgrade-tunnel') res = this.cb.onUpgradeMountainTunnel(arg as MountainId);
+      else if (action === 'build-outpost') res = this.cb.onBuildMountainOutpost(arg as MountainId);
+      else if (action === 'dispatch-train') res = this.cb.onDispatchMountainTrain(arg as MountainId);
+      else if (action === 'trigger-mt-event-test') res = this.cb.onTriggerMountainEventTest();
+      else if (action === 'resolve-mt-event') {
+        res = this.cb.onResolveMountainEvent(arg === 'harvest' ? 'harvest' : 'mitigate');
+      } else if (action === 'export-save') {
+        this.saveDraft = this.cb.onExportSave();
+        this.modalMessage = '已生成当前完整存档 JSON，可直接复制备份';
+        this.lastModalKey = '';
+        return;
+      } else if (action === 'import-save') {
+        const ta = this.elModalCard.querySelector<HTMLTextAreaElement>('#save-json-input');
+        res = this.cb.onImportSave(ta?.value ?? '');
+        if (res.ok) this.saveDraft = '';
+      }
       else if (action === 'open-slot') {
         this.modalMessage = '';
         this.cb.onOpenModal('build', arg);
@@ -473,6 +505,13 @@ export class HudManager {
         state.safeBannerText || '🛡 安全域已锁闭 · 外部威胁已隔绝';
     }
 
+    const toast = state.achievementToast;
+    const showToast = Boolean(toast && toast.ttl > 0);
+    this.elAchievementToast.classList.toggle('hidden', !showToast);
+    if (showToast && toast) {
+      this.elAchievementToast.innerHTML = `<strong>${toast.title}</strong><div>${toast.desc}</div>`;
+    }
+
     const boss = state.zombies.find((z) => z.tier === 'boss' && z.hp > 0);
     this.elBossBar.classList.toggle('hidden', !boss);
     if (boss) {
@@ -487,6 +526,14 @@ export class HudManager {
       'hidden',
       !(state.phase === 'window' && state.player.x >= 0),
     );
+    const orbitalCd = state.shelter.superweapons?.orbitalCd ?? 0;
+    const empCd = state.shelter.superweapons?.empCd ?? 0;
+    this.btnOrbitalStrike.classList.toggle('hidden', !state.tech.modules.orbital_relay);
+    this.btnOrbitalStrike.disabled = state.player.x < 0 || state.shelter.blackout || orbitalCd > 0;
+    this.btnOrbitalStrike.textContent = orbitalCd > 0 ? `☄ 轨道打击 (${Math.ceil(orbitalCd)}s)` : '☄ 轨道打击 [O]';
+    this.btnEmpPulse.classList.toggle('hidden', !state.tech.modules.quantum_shield);
+    this.btnEmpPulse.disabled = state.player.x < 0 || state.shelter.blackout || empCd > 0;
+    this.btnEmpPulse.textContent = empCd > 0 ? `⚡ EMP波 (${Math.ceil(empCd)}s)` : '⚡ EMP波 [P]';
     this.btnFf.classList.toggle('hidden', state.phase !== 'prep' && state.phase !== 'closed');
     this.btnFf.classList.toggle('active', state.fastForward);
     this.btnFf.textContent = state.fastForward ? '推演中 8x' : '8x 推演';
@@ -750,11 +797,15 @@ export class HudManager {
       .map((b) => `${b.id}:${b.mode}:${b.activity}:${b.floor}`)
       .join(',');
     const mtKey = (state.shelter.mountains ?? [])
-      .map((m) => `${m.id}:${m.status}:${Math.floor(m.tunnelProgress)}:L${m.tunnelLevel}`)
+      .map((m) => `${m.id}:${m.status}:${Math.floor(m.tunnelProgress)}:L${m.tunnelLevel}:${m.outpostBuilt ? 1 : 0}:CD${Math.ceil(m.dispatchCd ?? 0)}`)
       .join(',');
+    const achCount = ACHIEVEMENT_IDS.filter((id) => state.achievements?.[id]).length;
+    const mtEvKey = state.shelter.mountainEvent
+      ? `${state.shelter.mountainEvent.id}:${state.shelter.mountainEvent.kind}:${Math.ceil(state.shelter.mountainEvent.expiresIn)}`
+      : 'none';
     const pz = this.cb.getPlannerState().pendingZone;
     const pzKey = pz ? `${pz.floor}:${pz.colStart}:${pz.colEnd}` : '';
-    const modalKey = `${state.activeModal}:${state.gameOverReason ?? ''}:${state.activeBuildSlotId ?? ''}:${pzKey}:${this.modalMessage}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${Math.floor(state.resources.gold)}:${Math.floor(state.resources.ammo)}:${Math.floor(state.player.stamina)}:${floorsKey}:${excModsKey}:${slotsKey}:${defFatKey}:${intDefKey}:${decorKey}:${intelKey}:${survKey}:${botsKey}:${mtKey}:${state.shelter.mountainWidthTier ?? 1}:${state.shelter.deepStrataTier ?? 0}:${state.shelter.botHubLevel ?? 1}:${(state.shelter.plannedZones ?? []).length}:${Boolean(state.shelter.mountainFortressMigrated)}:${state.shelter.turretBuilt}:${state.shelter.turretLevel}:${state.shelter.outerGateLevel}:${state.shelter.isolationGateLevel}:${state.shelter.shockGridLevel}:${state.shelter.rooftopLaserLevel}:${state.shelter.droneLevel}:${state.tech.modules.aerial_defense}:${state.tech.modules.turret_isolation}:${state.tech.modules.mountain_vein}:${Boolean(state.tech.modules.quantum_shield)}:${Boolean(state.tech.modules.orbital_relay)}:${state.shelter.isolationGateOpen}:${state.weather?.kind ?? 'clear'}`;
+    const modalKey = `${state.activeModal}:${state.gameOverReason ?? ''}:${state.activeBuildSlotId ?? ''}:${pzKey}:${this.modalMessage}:${this.saveDraft.length}:${achCount}:${mtEvKey}:${state.stats?.totalZombiesKilled ?? 0}:${state.stats?.trainsDispatched ?? 0}:${state.stats?.superweaponsFired ?? 0}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${Math.floor(state.resources.gold)}:${Math.floor(state.resources.ammo)}:${Math.floor(state.player.stamina)}:${floorsKey}:${excModsKey}:${slotsKey}:${defFatKey}:${intDefKey}:${decorKey}:${intelKey}:${survKey}:${botsKey}:${mtKey}:${state.shelter.mountainWidthTier ?? 1}:${state.shelter.deepStrataTier ?? 0}:${state.shelter.botHubLevel ?? 1}:${(state.shelter.plannedZones ?? []).length}:${Boolean(state.shelter.mountainFortressMigrated)}:${state.shelter.turretBuilt}:${state.shelter.turretLevel}:${state.shelter.outerGateLevel}:${state.shelter.isolationGateLevel}:${state.shelter.shockGridLevel}:${state.shelter.rooftopLaserLevel}:${state.shelter.droneLevel}:${state.tech.modules.aerial_defense}:${state.tech.modules.turret_isolation}:${state.tech.modules.mountain_vein}:${Boolean(state.tech.modules.quantum_shield)}:${Boolean(state.tech.modules.orbital_relay)}:${state.shelter.isolationGateOpen}:${state.weather?.kind ?? 'clear'}`;
     if (modalKey === this.lastModalKey) return;
     this.lastModalKey = modalKey;
 
@@ -1048,6 +1099,34 @@ export class HudManager {
           ${weatherBtnsHtml}
         </div>
         <div class="cards-grid">${decorHtml}</div>
+      </div>
+      <div class="modal-section">
+        <h3>七、战略战报、成就勋章与存档备份</h3>
+        <p style="font-size:12px;color:#cbd5e1;margin:0 0 8px 0;">
+          累计击杀丧尸 <strong>${state.stats?.totalZombiesKilled ?? 0}</strong> · 击杀掠夺者 <strong>${state.stats?.totalRaidersKilled ?? 0}</strong> ·
+          累计掘进岩块 <strong>${state.stats?.totalRockDug ?? 0}</strong> · 磁浮专列 <strong>${state.stats?.trainsDispatched ?? 0}</strong> 班 ·
+          超武打击 <strong>${state.stats?.superweaponsFired ?? 0}</strong> 次（已解锁 <strong>${ACHIEVEMENT_IDS.filter((id) => state.achievements?.[id]).length}/${ACHIEVEMENT_IDS.length}</strong> 勋章）
+        </p>
+        <div class="ach-grid">
+          ${ACHIEVEMENT_IDS.map((id) => {
+            const def = ACHIEVEMENTS[id];
+            const got = Boolean(state.achievements?.[id]);
+            return `<div class="ach-badge ${got ? 'ach-unlocked' : ''}">
+              <strong>${def.icon} ${def.name} ${got ? '✓' : ''}</strong>
+              <span>${def.desc}</span>
+            </div>`;
+          }).join('')}
+        </div>
+        <div class="save-io-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+            <strong style="font-size:12px;color:#bae6fd;">💾 存档导出与导入 (JSON)</strong>
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-cyan btn-mini" data-action="export-save">导出当前存档</button>
+              <button class="btn btn-amber btn-mini" data-action="import-save">导入文本框存档</button>
+            </div>
+          </div>
+          <textarea id="save-json-input" placeholder="点击「导出当前存档」获取备份字符串，或粘贴存档 JSON 后点击「导入文本框存档」">${this.saveDraft.replace(/</g, '&lt;')}</textarea>
+        </div>
       </div>
     `;
   }
@@ -1416,31 +1495,56 @@ export class HudManager {
           statusText = `工程机器人正在全速开凿隧道（已完成 ${pct}%）`;
           btnHtml = `<button class="btn btn-ghost" disabled>掘进施工中 ${pct}%</button>`;
         } else {
-          const multPct = Math.round((TUNNEL_LEVEL_MULTS[tLvl] ?? 1) * 100);
+          const multPct = Math.round((TUNNEL_LEVEL_MULTS[tLvl] ?? 1) * (node?.outpostBuilt ? 1.5 : 1) * 100);
           statusText =
             tLvl >= 3
-              ? `Lv.3 磁浮网络满级（收益倍率 ${multPct}%）`
-              : `当前 Lv.${tLvl}（${multPct}%）· 升级需：${formatCost(TUNNEL_UPGRADE_COSTS[tLvl + 1])}`;
-          btnHtml = `<button class="btn ${tLvl >= 3 ? 'btn-ghost' : 'btn-cyan'}" data-action="upgrade-tunnel" data-arg="${id}" ${tLvl >= 3 ? 'disabled' : ''}>${tLvl >= 3 ? '隧道已满级 Lv.3' : `⬆ 升级隧道至 Lv.${tLvl + 1}`}</button>`;
+              ? `Lv.3 磁浮网络满级（总倍率 ${multPct}%）`
+              : `当前 Lv.${tLvl}（总倍率 ${multPct}%）· 升级需：${formatCost(TUNNEL_UPGRADE_COSTS[tLvl + 1])}`;
+          const upBtn = `<button class="btn ${tLvl >= 3 ? 'btn-ghost' : 'btn-cyan'}" data-action="upgrade-tunnel" data-arg="${id}" ${tLvl >= 3 ? 'disabled' : ''}>${tLvl >= 3 ? '隧道满级 Lv.3' : `⬆ 升级隧道 Lv.${tLvl + 1}`}</button>`;
+          let outpostBtn = '';
+          if (!node?.outpostBuilt) {
+            outpostBtn = `<button class="btn btn-amber" data-action="build-outpost" data-arg="${id}">🏗 建跨山前哨 (${formatCost(OUTPOST_BUILD_COSTS[id])})</button>`;
+          } else {
+            const cd = Math.ceil(node.dispatchCd ?? 0);
+            outpostBtn = `<button class="btn ${cd > 0 ? 'btn-ghost' : 'btn-amber'}" data-action="dispatch-train" data-arg="${id}" ${cd > 0 ? 'disabled' : ''}>${cd > 0 ? `🚄 专列整备 (${cd}s)` : '🚄 调度磁浮补给列车'}</button>`;
+          }
+          btnHtml = `<div style="display:flex;gap:6px;flex-wrap:wrap;">${upBtn}${outpostBtn}</div>`;
         }
         return `<div class="card-item">
-          <div><strong>🚇 ${def.name} · ${def.subtitle}</strong><p>${def.desc}</p></div>
+          <div><strong>🚇 ${def.name} · ${def.subtitle}${node?.outpostBuilt ? ' · 🛰前哨在线' : ''}</strong><p>${def.desc}</p></div>
           <div class="card-cost">${statusText}</div>
           ${btnHtml}
         </div>`;
       })
       .join('');
 
+    const mtEv = state.shelter.mountainEvent;
+    const mtEventHtml = mtEv
+      ? `<div class="mt-event-banner">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+            <strong>${mtEv.title}</strong>
+            <span style="font-family:monospace;">剩余处置时间 ${Math.ceil(mtEv.expiresIn)}s</span>
+          </div>
+          <p style="margin:0 0 8px 0;">${mtEv.desc}</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-cyan" data-action="resolve-mt-event" data-arg="mitigate">🛡 稳妥机器人处置（低风险收益）</button>
+            <button class="btn btn-amber" data-action="resolve-mt-event" data-arg="harvest">⚡ 高效强采/导流（高额战略回报）</button>
+          </div>
+        </div>`
+      : '';
+
     return `
       <div class="modal-head">
-        <h2>🗺 深山多山系互联网络 · 跨山地下隧道总控</h2>
-        <div style="display:flex;gap:8px;">
+        <h2>🗺 深山多山系互联网络 · 跨山地下隧道与前哨总控</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-amber" data-action="trigger-mt-event-test">📡 勘测跨山奇遇事件</button>
           <button class="btn btn-cyan" data-action="open-brain">返回智脑台</button>
           <button class="btn" data-action="close-modal">关闭 [Esc]</button>
         </div>
       </div>
       <div class="modal-msg">${this.modalMessage}</div>
       <div class="modal-section">
+        ${mtEventHtml}
         <p style="margin:0 0 8px 0;color:#cbd5e1;font-size:12px;">
           已连通山系：<strong>${connectedCount} / 4</strong> · 额外地热电力 <strong>+${Math.round(bonus.powerBonusW)}W</strong> ·
           机器人提速 <strong>+${Math.round(bonus.botSpeedBonus * 100)}%</strong> · 仓储扩展 <strong>+${Math.round(bonus.storageBonus * 100)}%</strong> ·
