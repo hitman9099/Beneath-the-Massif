@@ -1,16 +1,23 @@
 import {
+  ALL_UNDERGROUND_FLOORS,
   BLUEPRINTS,
   BOT_HUB_TIERS,
   DECOR_ITEMS,
+  DEEP_STRATA_TIERS,
   DEFENSE_TIERS,
   FLOOR_EXCAVATE_COST,
   FLOOR_TEMPLATES,
   INTERIOR_DEFENSES,
+  INTERIOR_DEFENSE_LEVEL_MULTS,
   MODULES,
   MOUNTAIN_MIGRATION_COST,
+  MOUNTAIN_RANGES,
+  MOUNTAIN_WIDTH_TIERS,
   ROOMS,
+  ROOM_LEVEL_MULTS,
   SKILLS,
-  UNDERGROUND_FLOORS,
+  TUNNEL_LEVEL_MULTS,
+  TUNNEL_UPGRADE_COSTS,
   WEATHER_META,
   WEAPONS,
   WORLD,
@@ -22,9 +29,17 @@ import {
   computeDaylightState,
   computeIntruderAlert,
   computeShelterMetrics,
+  getActiveRockCols,
+  getActiveUndergroundFloors,
   getFacilityEfficiency,
+  getMountainBonusState,
   getSlotAreaMult,
 } from '../core/simulation';
+import {
+  getInteriorDefenseUpgradeCost,
+  getRoomUpgradeCost,
+  isRoomAllowedOnFloor,
+} from '../systems/shelter';
 import type {
   ActionResult,
   BlueprintId,
@@ -36,6 +51,7 @@ import type {
   InteriorDefenseKind,
   LightingTheme,
   ModuleId,
+  MountainId,
   PlannerTool,
   Resources,
   RoomType,
@@ -89,6 +105,12 @@ export interface HudCallbacks {
     colEnd: number,
     room: RoomType,
   ) => ActionResult;
+  onUpgradeRoom: (slotId: string) => ActionResult;
+  onUpgradeInteriorDefense: (slotId: string) => ActionResult;
+  onExpandMountainWidth: () => ActionResult;
+  onExpandDeepStrata: () => ActionResult;
+  onStartMountainTunnel: (targetId: MountainId) => ActionResult;
+  onUpgradeMountainTunnel: (targetId: MountainId) => ActionResult;
   getPlannerState: () => {
     tool: PlannerTool;
     pendingZone: { floor: UndergroundFloorId; colStart: number; colEnd: number } | null;
@@ -150,6 +172,7 @@ export class HudManager {
   private btnFf = document.getElementById('btn-ff') as HTMLButtonElement;
   private btnOpenBrain = document.getElementById('btn-open-brain') as HTMLButtonElement;
   private btnPlanner = document.getElementById('btn-planner') as HTMLButtonElement;
+  private btnOpenMountains = document.getElementById('btn-open-mountains') as HTMLButtonElement;
   private elPlannerToolbar = document.getElementById('planner-toolbar')!;
   private btnToolDig = document.getElementById('btn-tool-dig') as HTMLButtonElement;
   private btnToolZone = document.getElementById('btn-tool-zone') as HTMLButtonElement;
@@ -218,6 +241,10 @@ export class HudManager {
     this.btnOpenBrain.addEventListener('click', () => {
       this.modalMessage = '';
       this.cb.onOpenModal('brain', null);
+    });
+    this.btnOpenMountains.addEventListener('click', () => {
+      this.modalMessage = '';
+      this.cb.onOpenModal('mountains', null);
     });
     this.btnPlanner.addEventListener('click', () => this.cb.onTogglePlanner());
     this.btnToolDig.addEventListener('click', () => this.cb.onSetPlannerTool('dig'));
@@ -313,7 +340,16 @@ export class HudManager {
         this.modalMessage = '';
         this.cb.onOpenModal('brain', null);
         return;
-      }
+      } else if (action === 'open-mountains') {
+        this.modalMessage = '';
+        this.cb.onOpenModal('mountains', null);
+        return;
+      } else if (action === 'upgrade-room') res = this.cb.onUpgradeRoom(arg);
+      else if (action === 'upgrade-interior') res = this.cb.onUpgradeInteriorDefense(arg);
+      else if (action === 'expand-width') res = this.cb.onExpandMountainWidth();
+      else if (action === 'expand-depth') res = this.cb.onExpandDeepStrata();
+      else if (action === 'start-tunnel') res = this.cb.onStartMountainTunnel(arg as MountainId);
+      else if (action === 'upgrade-tunnel') res = this.cb.onUpgradeMountainTunnel(arg as MountainId);
       else if (action === 'open-slot') {
         this.modalMessage = '';
         this.cb.onOpenModal('build', arg);
@@ -456,6 +492,7 @@ export class HudManager {
     this.btnFf.textContent = state.fastForward ? '推演中 8x' : '8x 推演';
     this.btnOpenBrain.disabled = state.player.x < 0;
     this.btnPlanner.disabled = state.player.x < 0;
+    this.btnOpenMountains.disabled = state.player.x < 0;
     this.btnOpenWorkshop.disabled = state.player.x < 0;
 
     const pState = this.cb.getPlannerState();
@@ -465,6 +502,11 @@ export class HudManager {
     if (planning) {
       this.btnToolDig.classList.toggle('active', pState.tool === 'dig');
       this.btnToolZone.classList.toggle('active', pState.tool === 'zone');
+      const deepTier = state.shelter.deepStrataTier ?? 0;
+      const b6Btn = this.elPlannerToolbar.querySelector<HTMLElement>('[data-tpl="B6"]');
+      const b7Btn = this.elPlannerToolbar.querySelector<HTMLElement>('[data-tpl="B7"]');
+      if (b6Btn) b6Btn.classList.toggle('hidden', deepTier < 1);
+      if (b7Btn) b7Btn.classList.toggle('hidden', deepTier < 2);
       const bots = state.shelter.bots ?? [];
       const busy = bots.filter((b) => b.activity === 'digging' || b.activity === 'maintaining').length;
       this.elPlannerBotStatus.textContent = `🤖 ${bots.length}台 (${busy}作业中) · ${bots[0]?.taskText ?? '待命'}`;
@@ -657,7 +699,7 @@ export class HudManager {
       if (state.tech.modules.turret_isolation && Math.abs(x - WORLD.ISOLATION_GATE_X) <= 55) {
         return state.shelter.isolationGateOpen ? '按 [E] 闭合内部密封隔离闸' : '按 [E] 开启内部隔离闸';
       }
-      if (x >= WORLD.ELEVATOR_MIN_X && x <= WORLD.ELEVATOR_MAX_X && UNDERGROUND_FLOORS.some((f) => state.shelter.unlockedFloors[f])) {
+      if (x >= WORLD.ELEVATOR_MIN_X && x <= WORLD.ELEVATOR_MAX_X && ALL_UNDERGROUND_FLOORS.some((f) => state.shelter.unlockedFloors[f])) {
         return '在电梯井内：按 [W/S] 上下地下楼层';
       }
       if (Math.abs(x - WORLD.BRAIN_X) <= 60) return '按 [E] 或 [B] 打开废料解析智脑台';
@@ -686,7 +728,7 @@ export class HudManager {
       return;
     }
 
-    const floorsKey = UNDERGROUND_FLOORS.map((f) => (state.shelter.unlockedFloors[f] ? '1' : '0')).join('');
+    const floorsKey = ALL_UNDERGROUND_FLOORS.map((f) => (state.shelter.unlockedFloors[f] ? '1' : '0')).join('');
     const excModsKey = [
       state.tech.modules.b1_excavation,
       state.tech.modules.b2_excavation,
@@ -694,10 +736,10 @@ export class HudManager {
       state.tech.modules.b4_excavation,
       state.tech.modules.b5_excavation,
     ].map((v) => (v ? '1' : '0')).join('');
-    const slotsKey = state.shelter.slots.map((s) => `${s.room ?? '-'}:${s.enabled ? 1 : 0}:${Math.round(s.fatigue ?? 0)}`).join(',');
+    const slotsKey = state.shelter.slots.map((s) => `${s.room ?? '-'}:L${s.level ?? 1}:${s.enabled ? 1 : 0}:${Math.round(s.fatigue ?? 0)}`).join(',');
     const defFatKey = Object.values(state.shelter.defenseFatigue ?? {}).map((v) => Math.round(v)).join(',');
     const intDefKey = (state.shelter.interiorDefenses ?? [])
-      .map((d) => `${d.kind ?? '-'}:${Math.round(d.hp)}:${Math.round(d.fatigue)}`)
+      .map((d) => `${d.kind ?? '-'}:L${d.level ?? 1}:${Math.round(d.hp)}:${Math.round(d.fatigue)}`)
       .join(',');
     const decorKey = `${state.shelter.decor?.lightingTheme ?? 'tactical'}:${(Object.keys(DECOR_ITEMS) as DecorItemId[])
       .filter((k) => state.shelter.decor?.unlocked?.[k])
@@ -707,9 +749,12 @@ export class HudManager {
     const botsKey = (state.shelter.bots ?? [])
       .map((b) => `${b.id}:${b.mode}:${b.activity}:${b.floor}`)
       .join(',');
+    const mtKey = (state.shelter.mountains ?? [])
+      .map((m) => `${m.id}:${m.status}:${Math.floor(m.tunnelProgress)}:L${m.tunnelLevel}`)
+      .join(',');
     const pz = this.cb.getPlannerState().pendingZone;
     const pzKey = pz ? `${pz.floor}:${pz.colStart}:${pz.colEnd}` : '';
-    const modalKey = `${state.activeModal}:${state.gameOverReason ?? ''}:${state.activeBuildSlotId ?? ''}:${pzKey}:${this.modalMessage}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${Math.floor(state.resources.gold)}:${Math.floor(state.resources.ammo)}:${Math.floor(state.player.stamina)}:${floorsKey}:${excModsKey}:${slotsKey}:${defFatKey}:${intDefKey}:${decorKey}:${intelKey}:${survKey}:${botsKey}:${state.shelter.botHubLevel ?? 1}:${(state.shelter.plannedZones ?? []).length}:${Boolean(state.shelter.mountainFortressMigrated)}:${state.shelter.turretBuilt}:${state.shelter.turretLevel}:${state.shelter.outerGateLevel}:${state.shelter.isolationGateLevel}:${state.shelter.shockGridLevel}:${state.shelter.rooftopLaserLevel}:${state.shelter.droneLevel}:${state.tech.modules.aerial_defense}:${state.tech.modules.turret_isolation}:${state.tech.modules.mountain_vein}:${Boolean(state.tech.modules.quantum_shield)}:${Boolean(state.tech.modules.orbital_relay)}:${state.shelter.isolationGateOpen}:${state.weather?.kind ?? 'clear'}`;
+    const modalKey = `${state.activeModal}:${state.gameOverReason ?? ''}:${state.activeBuildSlotId ?? ''}:${pzKey}:${this.modalMessage}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${Math.floor(state.resources.gold)}:${Math.floor(state.resources.ammo)}:${Math.floor(state.player.stamina)}:${floorsKey}:${excModsKey}:${slotsKey}:${defFatKey}:${intDefKey}:${decorKey}:${intelKey}:${survKey}:${botsKey}:${mtKey}:${state.shelter.mountainWidthTier ?? 1}:${state.shelter.deepStrataTier ?? 0}:${state.shelter.botHubLevel ?? 1}:${(state.shelter.plannedZones ?? []).length}:${Boolean(state.shelter.mountainFortressMigrated)}:${state.shelter.turretBuilt}:${state.shelter.turretLevel}:${state.shelter.outerGateLevel}:${state.shelter.isolationGateLevel}:${state.shelter.shockGridLevel}:${state.shelter.rooftopLaserLevel}:${state.shelter.droneLevel}:${state.tech.modules.aerial_defense}:${state.tech.modules.turret_isolation}:${state.tech.modules.mountain_vein}:${Boolean(state.tech.modules.quantum_shield)}:${Boolean(state.tech.modules.orbital_relay)}:${state.shelter.isolationGateOpen}:${state.weather?.kind ?? 'clear'}`;
     if (modalKey === this.lastModalKey) return;
     this.lastModalKey = modalKey;
 
@@ -721,6 +766,8 @@ export class HudManager {
       this.elModalCard.innerHTML = this.buildSlotHtml(state);
     } else if (state.activeModal === 'workshop') {
       this.elModalCard.innerHTML = this.buildWorkshopHtml(state);
+    } else if (state.activeModal === 'mountains') {
+      this.elModalCard.innerHTML = this.buildMountainsHtml(state);
     } else if (state.activeModal === 'victory') {
       this.elModalCard.innerHTML = this.buildVictoryHtml(state);
     } else if (state.activeModal === 'gameover') {
@@ -762,27 +809,33 @@ export class HudManager {
       })
       .join('');
 
+    const activeFloors = getActiveUndergroundFloors(state);
+    const activeCols = getActiveRockCols(state);
     const floorLabels: Record<UndergroundFloorId, string> = {
       B1: 'B1 生产仓储',
       B2: 'B2 生存能源',
       B3: 'B3 生活休息',
       B4: 'B4 核心机房',
       B5: 'B5 医疗科研',
+      B6: 'B6 地幔裂谷',
+      B7: 'B7 地心晶层',
     };
 
-    const excavateBtns = UNDERGROUND_FLOORS.map((floor) => {
+    const excavateBtns = activeFloors.map((floor) => {
       if (state.shelter.unlockedFloors[floor]) {
         return `<button class="btn" disabled>${floorLabels[floor]} · 已贯通</button>`;
       }
       return `<button class="btn btn-amber" data-action="excavate" data-arg="${floor}">掘进 ${floorLabels[floor]} (${formatCost(FLOOR_EXCAVATE_COST[floor])})</button>`;
     }).join('');
 
-    const slotsByFloorHtml = UNDERGROUND_FLOORS.map((floor) => {
+    const slotsByFloorHtml = activeFloors.map((floor) => {
       const floorOpen = state.shelter.unlockedFloors[floor];
       const rowBtns = state.shelter.slots
         .filter((s) => s.floor === floor)
         .map((slot) => {
           const fat = Math.round(slot.fatigue ?? 0);
+          const lvl = Math.max(1, Math.min(3, slot.level ?? 1));
+          const lvlTag = slot.room ? ` Lv.${lvl}` : '';
           const fatTag = slot.room
             ? fat >= 100
               ? ' ❌停机'
@@ -792,7 +845,7 @@ export class HudManager {
                   ? ` (${fat}%)`
                   : ''
             : '';
-          const label = slot.room ? `${slot.id} ${ROOMS[slot.room].name}${fatTag}` : `${slot.id} 空槽`;
+          const label = slot.room ? `${slot.id} ${ROOMS[slot.room].name}${lvlTag}${fatTag}` : `${slot.id} 空槽`;
           const btnCls =
             slot.room && fat >= 100 ? 'btn-danger' : slot.room ? 'btn-cyan' : 'btn-ghost';
           return `<button class="btn ${btnCls}" data-action="open-slot" data-arg="${slot.id}" ${floorOpen ? '' : 'disabled'}>${label}</button>`;
@@ -855,10 +908,34 @@ export class HudManager {
       })
       .join('');
 
-    const templateBtns = UNDERGROUND_FLOORS.map(
+    const templateBtns = activeFloors.map(
       (floor) =>
         `<button class="btn btn-cyan" data-action="apply-template" data-arg="${floor}">📋 套用 ${FLOOR_TEMPLATES[floor].name}</button>`,
     ).join('');
+
+    const wTier = Math.max(1, Math.min(MOUNTAIN_WIDTH_TIERS.maxTier, state.shelter.mountainWidthTier ?? 1));
+    const wMaxed = wTier >= MOUNTAIN_WIDTH_TIERS.maxTier;
+    const dTier = Math.max(0, Math.min(DEEP_STRATA_TIERS.maxTier, state.shelter.deepStrataTier ?? 0));
+    const dMaxed = dTier >= DEEP_STRATA_TIERS.maxTier;
+    const expansionCardsHtml = `
+      <div class="cards-grid" style="margin-bottom:10px;">
+        <div class="card-item">
+          <div>
+            <strong>⛰ 山体横向全山系扩展 (${wTier}/${MOUNTAIN_WIDTH_TIERS.maxTier})</strong>
+            <p>${MOUNTAIN_WIDTH_TIERS.names[wTier]} · 当前横向可掘进 ${activeCols} 格（${activeCols * 80}㎡）</p>
+          </div>
+          <div class="card-cost">${wMaxed ? '已包含整座主峰岩层' : `扩展至 ${MOUNTAIN_WIDTH_TIERS.cols[wTier + 1]} 格 · ${formatCost(MOUNTAIN_WIDTH_TIERS.costs[wTier + 1])}`}</div>
+          <button class="btn ${wMaxed ? 'btn-ghost' : 'btn-amber'}" data-action="expand-width" ${wMaxed ? 'disabled' : ''}>${wMaxed ? '已扩展至最大宽度' : `向右扩建至 ${MOUNTAIN_WIDTH_TIERS.cols[wTier + 1]} 格`}</button>
+        </div>
+        <div class="card-item">
+          <div>
+            <strong>🕳 深层地幔与地心晶脉勘探 (${dTier}/${DEEP_STRATA_TIERS.maxTier})</strong>
+            <p>${dTier === 0 ? '当前仅开放至 B5；解锁后向下深入 B6/B7 享受 1.25x 产能与稀有矿脉' : `已开放 ${DEEP_STRATA_TIERS.names[dTier]}`}</p>
+          </div>
+          <div class="card-cost">${dMaxed ? 'B6–B7 深层岩脉已全面探明' : `探明 ${DEEP_STRATA_TIERS.names[dTier + 1]} · ${formatCost(DEEP_STRATA_TIERS.costs[dTier + 1])}`}</div>
+          <button class="btn ${dMaxed ? 'btn-ghost' : 'btn-cyan'}" data-action="expand-depth" ${dMaxed ? 'disabled' : ''}>${dMaxed ? '深层岩脉已满' : `向下勘探 ${DEEP_STRATA_TIERS.floors[dTier + 1]}`}</button>
+        </div>
+      </div>`;
 
     const hubLvl = Math.max(1, Math.min(BOT_HUB_TIERS.maxLevel, state.shelter.botHubLevel ?? 1));
     const bots = state.shelter.bots ?? [];
@@ -929,9 +1006,13 @@ export class HudManager {
       <div class="modal-msg">${this.modalMessage}</div>
       <div class="modal-section">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
-          <h3 style="margin:0;">地下层掘进与房间总览（B1 – B5 · 可按 [G] 手动框选岩层/划定面积）</h3>
-          <button class="btn btn-cyan" data-action="maintain-all">🔧 亲自维护全部疲劳设备</button>
+          <h3 style="margin:0;">地下层掘进与全山系扩张（B1 – ${activeFloors[activeFloors.length - 1]} · 横向 ${activeCols} 格）</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn btn-amber" data-action="open-mountains">🗺 打开跨山隧道网络</button>
+            <button class="btn btn-cyan" data-action="maintain-all">🔧 亲自维护全部疲劳设备</button>
+          </div>
         </div>
+        ${expansionCardsHtml}
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">${excavateBtns}</div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">${templateBtns}</div>
         <div>${slotsByFloorHtml}</div>
@@ -978,7 +1059,7 @@ export class HudManager {
       const c2 = Math.max(pendingZone.colStart, pendingZone.colEnd);
       const span = c2 - c1 + 1;
       const mult = getSlotAreaMult({ colSpan: span });
-      const availRooms = Object.values(ROOMS).filter((r) => r.floor === pendingZone.floor);
+      const availRooms = Object.values(ROOMS).filter((r) => isRoomAllowedOnFloor(r.id, pendingZone.floor));
       const cards = availRooms
         .map(
           (r) => `<div class="card-item">
@@ -999,18 +1080,22 @@ export class HudManager {
     }
 
     const slot = state.shelter.slots.find((s) => s.id === state.activeBuildSlotId) ?? state.shelter.slots[0];
-    const availRooms = Object.values(ROOMS).filter((r) => r.floor === slot.floor);
+    const availRooms = Object.values(ROOMS).filter((r) => isRoomAllowedOnFloor(r.id, slot.floor));
 
     let body = '';
     if (slot.room) {
       const def = ROOMS[slot.room];
+      const lvl = Math.max(1, Math.min(3, slot.level ?? 1));
+      const lvlMult = ROOM_LEVEL_MULTS[lvl] ?? 1;
+      const upCost = lvl < 3 ? formatCost(getRoomUpgradeCost(slot.room, lvl + 1)) : '已满级';
       const fat = Math.round(slot.fatigue ?? 0);
       const effPct = Math.round(getFacilityEfficiency(slot.fatigue ?? 0) * 100);
       body = `
         <div class="card-item">
-          <div><strong>当前设施：${def.name}</strong><p>${def.desc}</p></div>
+          <div><strong>当前设施：${def.name} · <span style="color:#facc15;">Lv.${lvl}/3</span>（等级效能 ${Math.round(lvlMult * 100)}%）</strong><p>${def.desc}</p></div>
           <div class="card-cost">功耗 ${def.powerW}W · 通风 ${def.vent} · 疲劳 ${fat}% (当前效率 ${effPct}%) · 状态：${slot.enabled ? (effPct === 0 ? '过劳停机' : '运行中') : '已断电'}</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn ${lvl >= 3 ? 'btn-ghost' : 'btn-cyan'}" data-action="upgrade-room" data-arg="${slot.id}" ${lvl >= 3 ? 'disabled' : ''}>${lvl >= 3 ? '已升至满级 Lv.3' : `⬆ 升级至 Lv.${lvl + 1} (${upCost})`}</button>
             <button class="btn btn-amber" data-action="maintain-room" data-arg="${slot.id}" ${fat < 1 ? 'disabled' : ''}>🔧 亲自维护检修 (${fat}%→0% · 耗8体力)</button>
             <button class="btn btn-cyan" data-action="toggle-room" data-arg="${slot.id}">${slot.enabled ? '切断电源 (OFF)' : '恢复供电 (ON)'}</button>
             <button class="btn btn-danger" data-action="demolish-room" data-arg="${slot.id}">拆除房间 (返还50%材料)</button>
@@ -1198,12 +1283,16 @@ export class HudManager {
           </div>`;
         }
         const def = INTERIOR_DEFENSES[slot.kind];
+        const lvl = Math.max(1, Math.min(3, slot.level ?? 1));
+        const mult = INTERIOR_DEFENSE_LEVEL_MULTS[lvl] ?? 1;
+        const upCost = lvl < 3 ? formatCost(getInteriorDefenseUpgradeCost(slot.kind, lvl + 1)) : '已满级';
         const fat = Math.round(slot.fatigue ?? 0);
         const effPct = Math.round(getFacilityEfficiency(fat) * 100);
         return `<div class="card-item">
-          <div><strong>${slot.id} · ${def.name}（${zone}）</strong><p>${def.desc}</p></div>
+          <div><strong>${slot.id} · ${def.name} <span style="color:#facc15;">Lv.${lvl}/3</span>（${zone}）</strong><p>${def.desc} · 战力/耐久加成 ${Math.round(mult * 100)}%</p></div>
           <div class="card-cost">耐久 ${Math.round(slot.hp)}/${slot.maxHp} · 疲劳 ${fat}% (效率 ${effPct}%) · 功耗 ${def.powerW}W</div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn ${lvl >= 3 ? 'btn-ghost' : 'btn-cyan'}" data-action="upgrade-interior" data-arg="${slot.id}" ${lvl >= 3 ? 'disabled' : ''}>${lvl >= 3 ? '已满级 Lv.3' : `⬆ 升级 Lv.${lvl + 1} (${upCost})`}</button>
             <button class="btn btn-amber" data-action="repair-interior" data-arg="${slot.id}" ${slot.hp >= slot.maxHp && fat < 1 ? 'disabled' : ''}>🔧 修缮维护</button>
             <button class="btn btn-danger" data-action="dismantle-interior" data-arg="${slot.id}">拆除返50%</button>
           </div>
@@ -1246,6 +1335,122 @@ export class HudManager {
       <div class="modal-section">
         <h3>蓝图武器实体制造</h3>
         <div class="cards-grid">${bpWeapons}</div>
+      </div>
+    `;
+  }
+
+  private buildMountainsHtml(state: GameState): string {
+    const mountains = state.shelter.mountains ?? [];
+    const connectedCount = mountains.filter((m) => m.status === 'connected').length;
+    const bonus = getMountainBonusState(state);
+    const activeCols = getActiveRockCols(state);
+    const activeFloors = getActiveUndergroundFloors(state);
+
+    const svgLines = (['mt_iron', 'mt_geo', 'mt_glacier'] as MountainId[])
+      .map((id) => {
+        const def = MOUNTAIN_RANGES[id];
+        const parent = def.connectsFrom ? MOUNTAIN_RANGES[def.connectsFrom] : null;
+        if (!parent) return '';
+        const node = mountains.find((m) => m.id === id);
+        const status = node?.status ?? 'undiscovered';
+        const stroke =
+          status === 'connected' ? '#38bdf8' : status === 'tunneling' ? '#f59e0b' : 'rgba(148,163,184,0.35)';
+        const dash = status === 'connected' ? '' : 'stroke-dasharray="6 4"';
+        const width = status === 'connected' ? 2 + (node?.tunnelLevel ?? 1) * 0.8 : 2;
+        return `<line x1="${parent.mapX}%" y1="${parent.mapY}%" x2="${def.mapX}%" y2="${def.mapY}%" stroke="${stroke}" stroke-width="${width}" ${dash} />`;
+      })
+      .join('');
+
+    const nodeBadges = (['mt_main', 'mt_iron', 'mt_geo', 'mt_glacier'] as MountainId[])
+      .map((id) => {
+        const def = MOUNTAIN_RANGES[id];
+        const node = mountains.find((m) => m.id === id);
+        const status = node?.status ?? (id === 'mt_main' ? 'connected' : 'undiscovered');
+        const cls =
+          status === 'connected'
+            ? 'mt-connected'
+            : status === 'tunneling'
+              ? 'mt-tunneling'
+              : 'mt-undiscovered';
+        const sub =
+          id === 'mt_main'
+            ? `${activeCols}格×${activeFloors.length}层`
+            : status === 'connected'
+              ? `已连通 · 隧道 Lv.${node?.tunnelLevel ?? 1}`
+              : status === 'tunneling'
+                ? `掘进中 ${Math.round(node?.tunnelProgress ?? 0)}%`
+                : '未打通';
+        return `<div class="mt-node ${cls}" style="left:${def.mapX}%;top:${def.mapY}%;">
+          <strong>${def.name}</strong>
+          <span>${sub}</span>
+        </div>`;
+      })
+      .join('');
+
+    const cardsHtml = (['mt_main', 'mt_iron', 'mt_geo', 'mt_glacier'] as MountainId[])
+      .map((id) => {
+        const def = MOUNTAIN_RANGES[id];
+        const node = mountains.find((m) => m.id === id);
+        const status = node?.status ?? (id === 'mt_main' ? 'connected' : 'undiscovered');
+        if (id === 'mt_main') {
+          return `<div class="card-item" style="border-color:#38bdf8;">
+            <div><strong>🏔 ${def.name}（${def.subtitle}）</strong><p>${def.desc}</p></div>
+            <div class="card-cost">主岩体规模：横向 ${activeCols} 格（${activeCols * 80}㎡）· 已探层数 B1–${activeFloors[activeFloors.length - 1]}</div>
+            <button class="btn btn-cyan" data-action="open-brain">前往智脑扩展山体与深岩</button>
+          </div>`;
+        }
+
+        const tLvl = node?.tunnelLevel ?? 1;
+        const pct = Math.round(node?.tunnelProgress ?? 0);
+        const prereqOk =
+          !def.connectsFrom ||
+          mountains.find((m) => m.id === def.connectsFrom)?.status === 'connected';
+        let btnHtml = '';
+        let statusText = '';
+        if (status === 'undiscovered') {
+          statusText = prereqOk
+            ? `打通隧道消耗：${formatCost(def.tunnelCost)}`
+            : `前置条件：需先连通【${MOUNTAIN_RANGES[def.connectsFrom!].name}】`;
+          btnHtml = `<button class="btn ${prereqOk ? 'btn-amber' : 'btn-ghost'}" data-action="start-tunnel" data-arg="${id}" ${prereqOk ? '' : 'disabled'}>⛏ 启动跨山隧道掘进</button>`;
+        } else if (status === 'tunneling') {
+          statusText = `工程机器人正在全速开凿隧道（已完成 ${pct}%）`;
+          btnHtml = `<button class="btn btn-ghost" disabled>掘进施工中 ${pct}%</button>`;
+        } else {
+          const multPct = Math.round((TUNNEL_LEVEL_MULTS[tLvl] ?? 1) * 100);
+          statusText =
+            tLvl >= 3
+              ? `Lv.3 磁浮网络满级（收益倍率 ${multPct}%）`
+              : `当前 Lv.${tLvl}（${multPct}%）· 升级需：${formatCost(TUNNEL_UPGRADE_COSTS[tLvl + 1])}`;
+          btnHtml = `<button class="btn ${tLvl >= 3 ? 'btn-ghost' : 'btn-cyan'}" data-action="upgrade-tunnel" data-arg="${id}" ${tLvl >= 3 ? 'disabled' : ''}>${tLvl >= 3 ? '隧道已满级 Lv.3' : `⬆ 升级隧道至 Lv.${tLvl + 1}`}</button>`;
+        }
+        return `<div class="card-item">
+          <div><strong>🚇 ${def.name} · ${def.subtitle}</strong><p>${def.desc}</p></div>
+          <div class="card-cost">${statusText}</div>
+          ${btnHtml}
+        </div>`;
+      })
+      .join('');
+
+    return `
+      <div class="modal-head">
+        <h2>🗺 深山多山系互联网络 · 跨山地下隧道总控</h2>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-cyan" data-action="open-brain">返回智脑台</button>
+          <button class="btn" data-action="close-modal">关闭 [Esc]</button>
+        </div>
+      </div>
+      <div class="modal-msg">${this.modalMessage}</div>
+      <div class="modal-section">
+        <p style="margin:0 0 8px 0;color:#cbd5e1;font-size:12px;">
+          已连通山系：<strong>${connectedCount} / 4</strong> · 额外地热电力 <strong>+${Math.round(bonus.powerBonusW)}W</strong> ·
+          机器人提速 <strong>+${Math.round(bonus.botSpeedBonus * 100)}%</strong> · 仓储扩展 <strong>+${Math.round(bonus.storageBonus * 100)}%</strong> ·
+          外闸岩层抗暴 <strong>+${Math.round(bonus.gateArmorBonus * 100)}%</strong>
+        </p>
+        <div class="mountain-map">
+          <svg class="mountain-lines">${svgLines}</svg>
+          ${nodeBadges}
+        </div>
+        <div class="cards-grid">${cardsHtml}</div>
       </div>
     `;
   }

@@ -1,9 +1,11 @@
 import './style.css';
 import { AssetRegistry } from './assets/manifest';
 import { SoundEngine } from './audio/soundEngine';
-import { UNDERGROUND_FLOORS, WORLD } from './core/constants';
+import { WORLD } from './core/constants';
 import {
   clampDt,
+  getActiveRockCols,
+  getActiveUndergroundFloors,
   pushLog,
   startWindowPhase,
   toggleFastForward,
@@ -30,6 +32,8 @@ import {
   deployInteriorDefense,
   dismantleInteriorDefense,
   excavateFloor,
+  expandDeepStrata,
+  expandMountainWidth,
   grantTestResources,
   maintainAllManual,
   maintainDefense,
@@ -46,6 +50,7 @@ import {
   setWeatherTest,
   spawnBossWaveTest,
   spawnRaiderRaidTest,
+  startMountainTunnel,
   toggleIsolationGate,
   toggleOuterGate,
   toggleRoomEnabled,
@@ -56,6 +61,9 @@ import {
   unlockSkill,
   upgradeBotHub,
   upgradeDefense,
+  upgradeInteriorDefense,
+  upgradeMountainTunnel,
+  upgradeRoom,
 } from './systems/shelter';
 
 declare global {
@@ -95,12 +103,18 @@ let plannerTool: PlannerTool = 'none';
 let plannerDragStart: { x: number; y: number } | null = null;
 let plannerDragCur: { x: number; y: number } | null = null;
 let plannerHoverWorld: { x: number; y: number } | null = null;
+let plannerPanX = 0;
+let plannerPanY = 0;
 let pendingZone: { floor: UndergroundFloorId; colStart: number; colEnd: number } | null = null;
 
 function setPlannerToolMode(tool: PlannerTool): void {
   if (tool !== 'none' && state.player.x < 0) {
     pushLog(state, 'warn', '请先回到避难所内再使用掘进规划');
     return;
+  }
+  if (tool !== 'none' && plannerTool === 'none') {
+    plannerPanX = 0;
+    plannerPanY = 0;
   }
   plannerTool = tool;
   plannerDragStart = null;
@@ -312,6 +326,36 @@ const hud = new HudManager({
     saveNow();
     return r;
   },
+  onUpgradeRoom: (slotId) => {
+    const r = upgradeRoom(state, slotId);
+    saveNow();
+    return r;
+  },
+  onUpgradeInteriorDefense: (slotId) => {
+    const r = upgradeInteriorDefense(state, slotId);
+    saveNow();
+    return r;
+  },
+  onExpandMountainWidth: () => {
+    const r = expandMountainWidth(state);
+    saveNow();
+    return r;
+  },
+  onExpandDeepStrata: () => {
+    const r = expandDeepStrata(state);
+    saveNow();
+    return r;
+  },
+  onStartMountainTunnel: (targetId) => {
+    const r = startMountainTunnel(state, targetId);
+    saveNow();
+    return r;
+  },
+  onUpgradeMountainTunnel: (targetId) => {
+    const r = upgradeMountainTunnel(state, targetId);
+    saveNow();
+    return r;
+  },
   getPlannerState: () => ({
     tool: plannerTool,
     pendingZone,
@@ -410,6 +454,16 @@ function handleQuickKey(code: string): void {
     return;
   }
 
+  if (code === 'KeyM') {
+    if (state.player.x >= 0) {
+      if (state.activeModal !== 'mountains') setPlannerToolMode('none');
+      state.activeModal = state.activeModal === 'mountains' ? null : 'mountains';
+      state.activeBuildSlotId = null;
+      pendingZone = null;
+    }
+    return;
+  }
+
   const weaponMap: Record<string, WeaponId> = {
     Digit1: 'pistol',
     Digit2: 'crossbow',
@@ -478,9 +532,11 @@ const inputController = new InputController(
 );
 
 function worldToGridCell(w: { x: number; y: number }): { fIdx: number; col: number } | null {
+  const activeCols = getActiveRockCols(state);
+  const activeFloors = getActiveUndergroundFloors(state);
   const col = Math.floor(w.x / WORLD.ROCK_CELL_W);
-  if (col < 0 || col >= WORLD.ROCK_COLS) return null;
-  const fIdx = UNDERGROUND_FLOORS.findIndex((f) => {
+  if (col < 0 || col >= activeCols) return null;
+  const fIdx = activeFloors.findIndex((f) => {
     const yB = WORLD.FLOOR_Y[f];
     return w.y >= yB - WORLD.FLOOR_HEIGHT && w.y <= yB;
   });
@@ -506,6 +562,7 @@ inputController.setPlannerMode(false, {
     const cB = worldToGridCell(w);
     if (!cA || !cB) return;
 
+    const activeFloors = getActiveUndergroundFloors(state);
     const cMin = Math.min(cA.col, cB.col);
     const cMax = Math.max(cA.col, cB.col);
     if (plannerTool === 'dig') {
@@ -514,14 +571,14 @@ inputController.setPlannerMode(false, {
       let anyOk = false;
       let errMsg = '';
       for (let fi = fMin; fi <= fMax; fi++) {
-        const res = markRockCells(state, UNDERGROUND_FLOORS[fi], cMin, cMax, true);
+        const res = markRockCells(state, activeFloors[fi], cMin, cMax, true);
         if (res.ok) anyOk = true;
         else if (!errMsg && res.reason) errMsg = res.reason;
       }
       if (!anyOk && errMsg) pushLog(state, 'warn', errMsg);
       saveNow();
     } else if (plannerTool === 'zone') {
-      const floor = UNDERGROUND_FLOORS[cA.fIdx];
+      const floor = activeFloors[cA.fIdx];
       pendingZone = { floor, colStart: cMin, colEnd: cMax };
       state.activeBuildSlotId = null;
       state.activeModal = 'build';
@@ -531,7 +588,8 @@ inputController.setPlannerMode(false, {
     if (plannerTool === 'none') return;
     const cell = worldToGridCell(w);
     if (!cell) return;
-    markRockCells(state, UNDERGROUND_FLOORS[cell.fIdx], cell.col, cell.col, false);
+    const activeFloors = getActiveUndergroundFloors(state);
+    markRockCells(state, activeFloors[cell.fIdx], cell.col, cell.col, false);
     saveNow();
   },
 });
@@ -546,6 +604,11 @@ let lastPhase = state.phase;
 function tickFrame(rawDt: number): void {
   const dt = clampDt(rawDt);
   const input = inputController.readInput(state);
+  if (plannerTool !== 'none' && state.activeModal === null) {
+    const pan = inputController.readPlannerPan();
+    plannerPanX = Math.max(-700, Math.min(1200, plannerPanX + pan.dx * 620 * dt));
+    plannerPanY = Math.max(-400, Math.min(600, plannerPanY + pan.dy * 480 * dt));
+  }
   stepWorld(state, dt, input);
   sound.updateMix(state);
   const plannerOverlay: PlannerOverlayState | undefined =
@@ -555,6 +618,8 @@ function tickFrame(rawDt: number): void {
           dragStart: plannerDragStart,
           dragCur: plannerDragCur,
           hoverWorld: plannerHoverWorld,
+          panX: plannerPanX,
+          panY: plannerPanY,
         }
       : undefined;
   renderer.render(state, dt || 0.016, plannerOverlay);

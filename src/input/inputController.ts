@@ -144,6 +144,7 @@ export class InputController {
       e.code === 'KeyE' ||
       e.code === 'KeyB' ||
       e.code === 'KeyG' ||
+      e.code === 'KeyM' ||
       e.code === 'Escape' ||
       e.code === 'Digit1' ||
       e.code === 'Digit2' ||
@@ -166,7 +167,7 @@ export class InputController {
     this.pendingShove = false;
     this.pendingSmoke = false;
 
-    if (state.activeModal !== null) {
+    if (state.activeModal !== null || this.plannerActive) {
       return {
         left: false,
         right: false,
@@ -202,6 +203,15 @@ export class InputController {
       aimX: worldAim.x,
       aimY: worldAim.y,
     };
+  }
+
+  readPlannerPan(): { dx: number; dy: number } {
+    if (!this.plannerActive) return { dx: 0, dy: 0 };
+    const right = this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0;
+    const left = this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0;
+    const down = this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0;
+    const up = this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0;
+    return { dx: right - left, dy: down - up };
   }
 
   destroy(): void {

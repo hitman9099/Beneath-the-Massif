@@ -1,18 +1,25 @@
 import {
+  ALL_UNDERGROUND_FLOORS,
   BLUEPRINTS,
   BOT_HUB_TIERS,
   DECOR_ITEMS,
+  DEEP_STRATA_TIERS,
   DEFENSE_TIERS,
   FLOOR_EXCAVATE_COST,
   FLOOR_TEMPLATES,
   INTERIOR_DEFENSES,
+  INTERIOR_DEFENSE_LEVEL_MULTS,
   MANUAL_MAINTAIN_STAMINA,
   MODULES,
   MOUNTAIN_MIGRATION_COST,
+  MOUNTAIN_RANGES,
+  MOUNTAIN_WIDTH_TIERS,
   ROOMS,
+  ROOM_LEVEL_MULTS,
   SKILLS,
   TIMING,
-  UNDERGROUND_FLOORS,
+  TUNNEL_UPGRADE_COSTS,
+  TUNNEL_LEVEL_MULTS,
   WEATHER_META,
   WEAPONS,
   WORLD,
@@ -26,6 +33,8 @@ import {
   computeShelterMetrics,
   ejectInteriorZombiesOnGateClose,
   enterClosedPhase,
+  getActiveRockCols,
+  getActiveUndergroundFloors,
   getSlotColRange,
   pushLog,
   toggleFastForward,
@@ -36,8 +45,10 @@ import {
   createDefaultDecor,
   createDefaultDefenseFatigue,
   createDefaultInteriorDefenses,
+  createDefaultMountains,
   createDefaultRockGrid,
   createDefaultWeather,
+  createRockCell,
 } from '../core/state';
 import type {
   ActionResult,
@@ -52,6 +63,7 @@ import type {
   InteriorDefenseKind,
   LightingTheme,
   ModuleId,
+  MountainId,
   ResourceKey,
   Resources,
   RoomType,
@@ -135,16 +147,58 @@ export function unlockModule(state: GameState, id: ModuleId): ActionResult {
 
 const FLOOR_EXCAVATE_META: Record<
   UndergroundFloorId,
-  { reqModule: ModuleId; prevFloor: UndergroundFloorId | null }
+  { reqModule: ModuleId; prevFloor: UndergroundFloorId | null; minDeepTier?: number }
 > = {
   B1: { reqModule: 'b1_excavation', prevFloor: null },
   B2: { reqModule: 'b2_excavation', prevFloor: 'B1' },
   B3: { reqModule: 'b3_excavation', prevFloor: 'B2' },
   B4: { reqModule: 'b4_excavation', prevFloor: 'B3' },
   B5: { reqModule: 'b5_excavation', prevFloor: 'B4' },
+  B6: { reqModule: 'b5_excavation', prevFloor: 'B5', minDeepTier: 1 },
+  B7: { reqModule: 'b5_excavation', prevFloor: 'B6', minDeepTier: 2 },
 };
 
-const FLOOR_ORDER: readonly FloorId[] = ['0F', ...UNDERGROUND_FLOORS];
+const FLOOR_ORDER: readonly FloorId[] = ['0F', ...ALL_UNDERGROUND_FLOORS];
+
+export function isRoomAllowedOnFloor(room: RoomType, floor: UndergroundFloorId): boolean {
+  const def = ROOMS[room];
+  if (floor === 'B6') return def.floor === 'B4' || def.floor === 'B2';
+  if (floor === 'B7') return def.floor === 'B5' || def.floor === 'B4';
+  return def.floor === floor;
+}
+
+export function getRoomUpgradeCost(room: RoomType, nextLevel: number): Partial<Resources> {
+  const base = ROOMS[room].cost;
+  const mult = nextLevel <= 2 ? 0.85 : 1.35;
+  const out: Partial<Resources> = {};
+  for (const [k, v] of Object.entries(base) as [ResourceKey, number][]) {
+    out[k] = Math.max(1, Math.ceil(v * mult));
+  }
+  out.electronics = (out.electronics ?? 0) + (nextLevel <= 2 ? 3 : 6);
+  out.gold = (out.gold ?? 0) + (nextLevel <= 2 ? 15 : 35);
+  if (nextLevel >= 3) {
+    out.core = (out.core ?? 0) + 2;
+  }
+  return out;
+}
+
+export function getInteriorDefenseUpgradeCost(
+  kind: InteriorDefenseKind,
+  nextLevel: number,
+): Partial<Resources> {
+  const base = INTERIOR_DEFENSES[kind].cost;
+  const mult = nextLevel <= 2 ? 1.1 : 1.75;
+  const out: Partial<Resources> = {};
+  for (const [k, v] of Object.entries(base) as [ResourceKey, number][]) {
+    out[k] = Math.max(1, Math.ceil(v * mult));
+  }
+  out.electronics = (out.electronics ?? 0) + (nextLevel <= 2 ? 2 : 4);
+  out.gold = (out.gold ?? 0) + (nextLevel <= 2 ? 15 : 30);
+  if (nextLevel >= 3) {
+    out.core = (out.core ?? 0) + 2;
+  }
+  return out;
+}
 
 export function grantTestResources(state: GameState): ActionResult {
   const target: Resources = {
@@ -347,6 +401,12 @@ export function excavateFloor(state: GameState, floor: UndergroundFloorId): Acti
   if (!state.tech.modules[meta.reqModule]) {
     return { ok: false, reason: `请先在智脑解析【${MODULES[meta.reqModule].name}】` };
   }
+  if (meta.minDeepTier && (state.shelter.deepStrataTier ?? 0) < meta.minDeepTier) {
+    return {
+      ok: false,
+      reason: `请先在智脑勘探解锁【${DEEP_STRATA_TIERS.names[meta.minDeepTier]}】后再掘进 ${floor} 层`,
+    };
+  }
   if (meta.prevFloor && !state.shelter.unlockedFloors[meta.prevFloor]) {
     return { ok: false, reason: `需先打通 ${meta.prevFloor} 层再向下掘进 ${floor} 层` };
   }
@@ -380,14 +440,21 @@ export function markRockCells(
     if (!state.tech.modules[meta.reqModule]) {
       return { ok: false, reason: `请先在智脑解锁【${MODULES[meta.reqModule].name}】后再掘进 ${floor}` };
     }
+    if (meta.minDeepTier && (state.shelter.deepStrataTier ?? 0) < meta.minDeepTier) {
+      return {
+        ok: false,
+        reason: `需先在智脑解锁【${DEEP_STRATA_TIERS.names[meta.minDeepTier]}】再规划 ${floor} 岩层`,
+      };
+    }
     if (meta.prevFloor && !state.shelter.unlockedFloors[meta.prevFloor]) {
       return { ok: false, reason: `需先掘通 ${meta.prevFloor} 层并贯通电梯井` };
     }
   }
   if (!state.shelter.rockGrid) state.shelter.rockGrid = createDefaultRockGrid();
 
-  const c1 = Math.max(0, Math.min(WORLD.ROCK_COLS - 1, Math.min(colStart, colEnd)));
-  const c2 = Math.max(0, Math.min(WORLD.ROCK_COLS - 1, Math.max(colStart, colEnd)));
+  const maxCol = getActiveRockCols(state) - 1;
+  const c1 = Math.max(0, Math.min(maxCol, Math.min(colStart, colEnd)));
+  const c2 = Math.max(0, Math.min(maxCol, Math.max(colStart, colEnd)));
   let changed = 0;
   for (const cell of state.shelter.rockGrid) {
     if (cell.floor === floor && cell.col >= c1 && cell.col <= c2) {
@@ -431,11 +498,18 @@ export function createCustomRoomZone(
 ): ActionResult {
   if (state.player.x < 0) return { ok: false, reason: '必须在避难所内划定房间区域' };
   const def = ROOMS[room];
-  if (def.floor !== floor) return { ok: false, reason: `【${def.name}】仅可规划建造在 ${def.floor} 层` };
+  if (!isRoomAllowedOnFloor(room, floor)) {
+    return { ok: false, reason: `【${def.name}】不支持建造在 ${floor} 层` };
+  }
+  const meta = FLOOR_EXCAVATE_META[floor];
+  if (meta.minDeepTier && (state.shelter.deepStrataTier ?? 0) < meta.minDeepTier) {
+    return { ok: false, reason: `需先在智脑解锁【${DEEP_STRATA_TIERS.names[meta.minDeepTier]}】` };
+  }
   if (!state.shelter.rockGrid) state.shelter.rockGrid = createDefaultRockGrid();
 
-  const c1 = Math.max(0, Math.min(WORLD.ROCK_COLS - 1, Math.min(colStart, colEnd)));
-  const c2 = Math.max(0, Math.min(WORLD.ROCK_COLS - 1, Math.max(colStart, colEnd)));
+  const maxCol = getActiveRockCols(state) - 1;
+  const c1 = Math.max(0, Math.min(maxCol, Math.min(colStart, colEnd)));
+  const c2 = Math.max(0, Math.min(maxCol, Math.max(colStart, colEnd)));
   const span = c2 - c1 + 1;
   if (span < 1 || span > 4) {
     return { ok: false, reason: '单间房间面积需为 1–4 格（80–320㎡）' };
@@ -476,6 +550,7 @@ export function createCustomRoomZone(
     colStart: c1,
     colSpan: span,
     room,
+    level: 1,
     enabled: true,
     fatigue: 0,
   });
@@ -490,6 +565,9 @@ export function applyFloorTemplate(state: GameState, floor: UndergroundFloorId):
   if (floor !== 'B1') {
     if (!state.tech.modules[meta.reqModule]) {
       return { ok: false, reason: `请先在智脑解锁【${MODULES[meta.reqModule].name}】` };
+    }
+    if (meta.minDeepTier && (state.shelter.deepStrataTier ?? 0) < meta.minDeepTier) {
+      return { ok: false, reason: `请先在智脑解锁【${DEEP_STRATA_TIERS.names[meta.minDeepTier]}】` };
     }
     if (meta.prevFloor && !state.shelter.unlockedFloors[meta.prevFloor]) {
       return { ok: false, reason: `需先掘通 ${meta.prevFloor} 层后再套用 ${floor} 模板` };
@@ -598,15 +676,172 @@ export function buildRoom(state: GameState, slotId: string, room: RoomType): Act
   if (!state.shelter.unlockedFloors[slot.floor]) return { ok: false, reason: `${slot.floor} 层尚未掘进` };
   if (slot.room !== null) return { ok: false, reason: '该槽位已有设施，请先拆除' };
   const def = ROOMS[room];
-  if (def.floor !== slot.floor) return { ok: false, reason: `该模块仅可建于 ${def.floor} 层` };
+  if (!isRoomAllowedOnFloor(room, slot.floor)) return { ok: false, reason: `该模块仅可建于 ${def.floor} 层` };
   if (!canAfford(state.resources, def.cost)) return { ok: false, reason: '建造材料不足' };
 
   spendCost(state.resources, def.cost);
   slot.room = room;
+  slot.level = 1;
   slot.enabled = true;
   slot.fatigue = 0;
   syncBlackoutFromLoad(state);
   pushLog(state, 'info', `在 ${slot.id} 建成【${def.name}】`);
+  return { ok: true };
+}
+
+export function upgradeRoom(state: GameState, slotId: string): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内升级设施' };
+  const slot = state.shelter.slots.find((s) => s.id === slotId);
+  if (!slot || !slot.room) return { ok: false, reason: '该槽位尚未建造设施' };
+  const cur = slot.level ?? 1;
+  if (cur >= 3) return { ok: false, reason: '该设施已升至满级 Lv.3' };
+  const next = cur + 1;
+  const def = ROOMS[slot.room];
+  const cost = getRoomUpgradeCost(slot.room, next);
+  if (!canAfford(state.resources, cost)) return { ok: false, reason: `升级 ${def.name} Lv.${next} 材料不足` };
+
+  spendCost(state.resources, cost);
+  slot.level = next;
+  syncBlackoutFromLoad(state);
+  const multPct = Math.round((ROOM_LEVEL_MULTS[next] ?? 1) * 100);
+  pushLog(state, 'info', `⚙ ${slot.id}【${def.name}】升级至 Lv.${next}（效能提升至 ${multPct}%）！`);
+  return { ok: true };
+}
+
+export function expandMountainWidth(state: GameState): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内扩建山体区域' };
+  const cur = state.shelter.mountainWidthTier ?? 1;
+  if (cur >= MOUNTAIN_WIDTH_TIERS.maxTier) {
+    return { ok: false, reason: '当前山系横向可掘进区域已扩展至最大范围（30 格）' };
+  }
+  const next = cur + 1;
+  const cols = MOUNTAIN_WIDTH_TIERS.cols[next];
+  const label = MOUNTAIN_WIDTH_TIERS.names[next];
+  const cost = MOUNTAIN_WIDTH_TIERS.costs[next];
+  if (!cols || !cost) return { ok: false, reason: '无效山体扩建等级' };
+  if (!canAfford(state.resources, cost)) return { ok: false, reason: '扩展山脉岩区所需材料不足' };
+
+  spendCost(state.resources, cost);
+  state.shelter.mountainWidthTier = next;
+  if (!state.shelter.rockGrid) state.shelter.rockGrid = createDefaultRockGrid();
+
+  const activeFloors = getActiveUndergroundFloors(state);
+  ALL_UNDERGROUND_FLOORS.forEach((fl, fIdx) => {
+    if (!activeFloors.includes(fl)) return;
+    for (let c = 0; c < cols; c++) {
+      if (!state.shelter.rockGrid!.some((rc) => rc.floor === fl && rc.col === c)) {
+        state.shelter.rockGrid!.push(createRockCell(fl, c, fIdx));
+      }
+    }
+  });
+  pushLog(
+    state,
+    'info',
+    `⛰ 山体横向勘探完成：扩展至【${label}】，整座山系横向可掘岩层增至 ${cols} 格（${cols * 80}㎡）！`,
+  );
+  return { ok: true };
+}
+
+export function expandDeepStrata(state: GameState): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内勘探深层岩脉' };
+  const cur = state.shelter.deepStrataTier ?? 0;
+  if (cur >= DEEP_STRATA_TIERS.maxTier) {
+    return { ok: false, reason: '深山远古地心岩层已全部探明开放（B1–B7）' };
+  }
+  const next = cur + 1;
+  const targetFloor = DEEP_STRATA_TIERS.floors[next];
+  const tierName = DEEP_STRATA_TIERS.names[next];
+  const cost = DEEP_STRATA_TIERS.costs[next];
+  if (!targetFloor || !cost) return { ok: false, reason: '无效深岩层级' };
+  if (!state.tech.modules.b5_excavation) {
+    return { ok: false, reason: '需先在智脑解锁【B5 深层掘进权限】才可向更深山脉延伸' };
+  }
+  if (next === 1 && !state.shelter.unlockedFloors.B5) {
+    return { ok: false, reason: '请先掘通 B5 秘密科研层再向下探勘 B6 地幔裂谷层' };
+  }
+  if (next === 2 && !state.shelter.unlockedFloors.B6) {
+    return { ok: false, reason: '请先掘通 B6 层再向下探勘 B7 远古地心晶层' };
+  }
+  if (!canAfford(state.resources, cost)) return { ok: false, reason: '深层钻探所需高阶材料不足' };
+
+  spendCost(state.resources, cost);
+  state.shelter.deepStrataTier = next;
+  if (!state.shelter.rockGrid) state.shelter.rockGrid = createDefaultRockGrid();
+
+  const cols = getActiveRockCols(state);
+  const fIdx = ALL_UNDERGROUND_FLOORS.indexOf(targetFloor);
+  for (let c = 0; c < cols; c++) {
+    if (!state.shelter.rockGrid.some((rc) => rc.floor === targetFloor && rc.col === c)) {
+      state.shelter.rockGrid.push(createRockCell(targetFloor, c, fIdx));
+    }
+  }
+  pushLog(
+    state,
+    'info',
+    `🕳 深岩探勘完工：已暴露【${tierName}】——可在 ${targetFloor} 框选掘进并享受 1.25x 高效深岩加成与稀有矿脉！`,
+  );
+  return { ok: true };
+}
+
+export function startMountainTunnel(state: GameState, targetId: MountainId): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内下达跨山隧道指令' };
+  if (!state.shelter.mountains || state.shelter.mountains.length === 0) {
+    state.shelter.mountains = createDefaultMountains();
+  }
+  const node = state.shelter.mountains.find((m) => m.id === targetId);
+  const def = MOUNTAIN_RANGES[targetId];
+  if (!node || !def) return { ok: false, reason: '未知山系节点' };
+  if (node.id === 'mt_main' || node.status === 'connected') {
+    return { ok: false, reason: `【${def.name}】已完成地下隧道连通` };
+  }
+  if (node.status === 'tunneling') {
+    return { ok: false, reason: `工程机器人正在向【${def.name}】掘进山际隧道中` };
+  }
+  if (def.connectsFrom) {
+    const pre = state.shelter.mountains.find((m) => m.id === def.connectsFrom);
+    if (!pre || pre.status !== 'connected') {
+      return {
+        ok: false,
+        reason: `需先贯通前置山系【${MOUNTAIN_RANGES[def.connectsFrom].name}】才能继续掘进`,
+      };
+    }
+  }
+  if (!canAfford(state.resources, def.tunnelCost)) {
+    return { ok: false, reason: `开凿通往【${def.name}】的山际隧道材料不足` };
+  }
+
+  spendCost(state.resources, def.tunnelCost);
+  node.status = 'tunneling';
+  node.tunnelProgress = 0;
+  pushLog(
+    state,
+    'info',
+    `🚇 跨山隧道工程启动：机器人已携重型钻头沿花岗岩深处掘进通往【${def.name}】（${def.subtitle}）！`,
+  );
+  return { ok: true };
+}
+
+export function upgradeMountainTunnel(state: GameState, targetId: MountainId): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内升级山际隧道' };
+  if (!state.shelter.mountains) state.shelter.mountains = createDefaultMountains();
+  const node = state.shelter.mountains.find((m) => m.id === targetId);
+  const def = MOUNTAIN_RANGES[targetId];
+  if (!node || !def || node.status !== 'connected') {
+    return { ok: false, reason: '需先打通该山系隧道后才可扩容升级' };
+  }
+  if (node.tunnelLevel >= 3) return { ok: false, reason: '该山际隧道已升至满级 Lv.3 磁浮运力网络' };
+  const next = node.tunnelLevel + 1;
+  const cost = TUNNEL_UPGRADE_COSTS[next];
+  if (!canAfford(state.resources, cost)) return { ok: false, reason: `升级【${def.name}】隧道材料不足` };
+
+  spendCost(state.resources, cost);
+  node.tunnelLevel = next;
+  const pct = Math.round((TUNNEL_LEVEL_MULTS[next] ?? 1) * 100);
+  pushLog(
+    state,
+    'info',
+    `🚇 【${def.name}】跨山通道升级至 Lv.${next}：地脉物流与加成提升至 ${pct}%！`,
+  );
   return { ok: true };
 }
 
@@ -620,6 +855,7 @@ export function demolishRoom(state: GameState, slotId: string): ActionResult {
 
   const oldName = def.name;
   slot.room = null;
+  slot.level = 1;
   slot.enabled = true;
   slot.fatigue = 0;
   syncBlackoutFromLoad(state);
@@ -725,12 +961,43 @@ export function deployInteriorDefense(
 
   spendCost(state.resources, def.cost);
   slot.kind = kind;
+  slot.level = 1;
   slot.hp = def.maxHp;
   slot.maxHp = def.maxHp;
   slot.cooldown = 0;
   slot.fatigue = 0;
   syncBlackoutFromLoad(state);
   pushLog(state, 'info', `在 0F 室内 ${slot.id} 部署完成：【${def.name}】`);
+  return { ok: true };
+}
+
+export function upgradeInteriorDefense(state: GameState, slotId: string): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内升级室内防线' };
+  const slot = (state.shelter.interiorDefenses ?? []).find((d) => d.id === slotId);
+  if (!slot || !slot.kind) return { ok: false, reason: '该点位尚未布置室内防线' };
+  const cur = slot.level ?? 1;
+  if (cur >= 3) return { ok: false, reason: '该室内防线已升至满级 Lv.3' };
+  const next = cur + 1;
+  const def = INTERIOR_DEFENSES[slot.kind];
+  const cost = getInteriorDefenseUpgradeCost(slot.kind, next);
+  if (!canAfford(state.resources, cost)) {
+    return { ok: false, reason: `升级室内防线 ${slot.id} Lv.${next} 材料不足` };
+  }
+
+  spendCost(state.resources, cost);
+  const oldMax = slot.maxHp;
+  const mult = INTERIOR_DEFENSE_LEVEL_MULTS[next] ?? 1;
+  const newMax = Math.round(def.maxHp * mult);
+  slot.level = next;
+  slot.maxHp = newMax;
+  slot.hp = Math.min(newMax, slot.hp + Math.max(0, newMax - oldMax));
+  slot.fatigue = 0;
+  syncBlackoutFromLoad(state);
+  pushLog(
+    state,
+    'info',
+    `🛡 0F 室内防线 ${slot.id}【${def.name}】升级至 Lv.${next}（战力与耐久 ${Math.round(mult * 100)}%）！`,
+  );
   return { ok: true };
 }
 
@@ -762,6 +1029,7 @@ export function dismantleInteriorDefense(state: GameState, slotId: string): Acti
 
   const oldName = def.name;
   slot.kind = null;
+  slot.level = 1;
   slot.hp = 0;
   slot.maxHp = 0;
   slot.cooldown = 0;
@@ -1284,7 +1552,8 @@ export function stepPlayerMovementAndLooting(
     }
     nextX = Math.max(WORLD.EXTERIOR_MIN_X + 24, Math.min(WORLD.SHELTER_MAX_X - 24, nextX));
   } else {
-    nextX = Math.max(60, Math.min(1140, nextX));
+    const activeWidth = getActiveRockCols(state) * WORLD.ROCK_CELL_W;
+    nextX = Math.max(60, Math.min(activeWidth - 60, nextX));
   }
 
   state.player.x = nextX;

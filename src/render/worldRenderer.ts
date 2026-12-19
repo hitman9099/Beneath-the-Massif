@@ -1,9 +1,21 @@
 import type { AssetRegistry } from '../assets/manifest';
-import { ROOMS, UNDERGROUND_FLOORS, WEAPONS, WORLD } from '../core/constants';
-import { computeDaylightState, computeIntruderAlert, getSlotColRange } from '../core/simulation';
+import {
+  MOUNTAIN_RANGES,
+  ROOMS,
+  WEAPONS,
+  WORLD,
+} from '../core/constants';
+import {
+  computeDaylightState,
+  computeIntruderAlert,
+  getActiveRockCols,
+  getActiveUndergroundFloors,
+  getSlotColRange,
+} from '../core/simulation';
 import type {
   DecorItemId,
   GameState,
+  MountainId,
   PlannerTool,
   Raider,
   RockCell,
@@ -17,6 +29,8 @@ export interface PlannerOverlayState {
   dragStart: { x: number; y: number } | null;
   dragCur: { x: number; y: number } | null;
   hoverWorld: { x: number; y: number } | null;
+  panX?: number;
+  panY?: number;
 }
 
 function mixRgb(a: [number, number, number], b: [number, number, number], t: number): string {
@@ -119,8 +133,9 @@ export class WorldRenderer {
   }
 
   private getDeepestFloorY(state: GameState): number {
-    for (let i = UNDERGROUND_FLOORS.length - 1; i >= 0; i--) {
-      const f = UNDERGROUND_FLOORS[i];
+    const floors = getActiveUndergroundFloors(state);
+    for (let i = floors.length - 1; i >= 0; i--) {
+      const f = floors[i];
       if (
         state.shelter.unlockedFloors[f] ||
         (state.shelter.rockGrid ?? []).some((c) => c.floor === f && c.state !== 'solid')
@@ -135,17 +150,22 @@ export class WorldRenderer {
     const ctx = this.ctx;
     const smooth = Math.min(1, dt * 8);
     const planning = Boolean(plannerOverlay && plannerOverlay.tool !== 'none');
-    const desiredZoom = planning ? Math.min(this.targetZoom, 0.58) : this.targetZoom;
+    const activeCols = getActiveRockCols(state);
+    const minPlanZoom = activeCols >= 25 ? 0.44 : activeCols >= 20 ? 0.5 : 0.58;
+    const desiredZoom = planning ? Math.min(this.targetZoom, minPlanZoom) : this.targetZoom;
     this.zoom += (desiredZoom - this.zoom) * smooth;
 
-    const deepestY = this.getDeepestFloorY(state);
-    const overviewCamY = deepestY <= 400 ? 95 : Math.min(440, deepestY * 0.42);
+    const deepestY = Math.max(this.getDeepestFloorY(state), (state.shelter.deepStrataTier ?? 0) >= 2 ? 1400 : (state.shelter.deepStrataTier ?? 0) >= 1 ? 1200 : 1000);
+    const actualDeepest = this.getDeepestFloorY(state);
+    const overviewCamY = actualDeepest <= 400 ? 95 : Math.min(620, actualDeepest * 0.44);
     const overviewBlend = planning ? 0.92 : Math.max(0, Math.min(1, (0.85 - this.zoom) / 0.35));
+    const panX = planning ? plannerOverlay?.panX ?? 0 : 0;
+    const panY = planning ? plannerOverlay?.panY ?? 0 : 0;
     const goalCamX = planning
-      ? 580
+      ? Math.max(200, Math.min(activeCols * WORLD.ROCK_CELL_W + 240, activeCols * WORLD.ROCK_CELL_W * 0.48 + panX))
       : state.player.x * (1 - overviewBlend) + 320 * overviewBlend;
     const goalCamY = planning
-      ? 420
+      ? Math.max(80, Math.min(deepestY, deepestY * 0.42 + panY))
       : (state.player.y - 55) * (1 - overviewBlend) + overviewCamY * overviewBlend;
     this.camX += (goalCamX - this.camX) * Math.min(1, dt * 6.5);
     this.camY += (goalCamY - this.camY) * Math.min(1, dt * 6.5);
@@ -440,13 +460,19 @@ export class WorldRenderer {
   }
 
   private drawEarthAndRockStrata(ctx: CanvasRenderingContext2D, state: GameState): void {
-    // Ground & deep mountain granite mass
-    const earthGrad = ctx.createLinearGradient(0, 0, 0, 1250);
+    const activeCols = getActiveRockCols(state);
+    const activeFloors = getActiveUndergroundFloors(state);
+    const rightWallX = activeCols * WORLD.ROCK_CELL_W;
+    const bottomRockY = WORLD.FLOOR_Y[activeFloors[activeFloors.length - 1]];
+
+    // Ground & deep mountain granite mass (scales across expanded mountain ranges)
+    const earthGrad = ctx.createLinearGradient(0, 0, 0, bottomRockY + 260);
     earthGrad.addColorStop(0, '#1e1b18');
     earthGrad.addColorStop(0.25, '#191614');
-    earthGrad.addColorStop(1, '#090b0f');
+    earthGrad.addColorStop(0.75, '#0d1017');
+    earthGrad.addColorStop(1, '#07080d');
     ctx.fillStyle = earthGrad;
-    ctx.fillRect(-2900, 0, 4600, 1480);
+    ctx.fillRect(-2900, 0, rightWallX + 4100, bottomRockY + 340);
 
     // Asphalt exterior road
     ctx.fillStyle = '#272b33';
@@ -456,19 +482,22 @@ export class WorldRenderer {
       ctx.fillRect(rx, 1, 38, 3);
     }
 
-    // Mountain hillside behind right side of shelter
+    // Expansible Mountain Massif Silhouette behind & right of shelter
+    const ridgeFarX = Math.max(1750, rightWallX + 620);
+    const ridgeMidX = Math.max(1480, rightWallX + 180);
+    const ridgePeakY = -480 - Math.max(0, activeCols - 15) * 10;
     ctx.fillStyle = '#141923';
     ctx.beginPath();
     ctx.moveTo(0, -190);
     ctx.lineTo(1230, -190);
-    ctx.lineTo(1480, -420);
-    ctx.lineTo(1750, -480);
-    ctx.lineTo(1750, 0);
+    ctx.lineTo(ridgeMidX, -410);
+    ctx.lineTo(ridgeFarX, ridgePeakY);
+    ctx.lineTo(ridgeFarX + 350, 0);
     ctx.lineTo(0, 0);
     ctx.closePath();
     ctx.fill();
 
-    // Blizzard snowpack on exterior road, shelter roof, and mountain ridge
+    // Blizzard snowpack on exterior road, shelter roof, and expanded mountain ridge
     const snowAccum = state.weather?.snowAccum ?? 0;
     if (snowAccum > 0.04) {
       ctx.save();
@@ -478,31 +507,35 @@ export class WorldRenderer {
       ctx.fillRect(-10, -197 - snowAccum * 6, 1232, 2 + snowAccum * 5);
       ctx.beginPath();
       ctx.moveTo(1230, -196);
-      ctx.lineTo(1480, -420);
-      ctx.lineTo(1750, -480);
-      ctx.lineTo(1750, -470);
-      ctx.lineTo(1480, -410);
+      ctx.lineTo(ridgeMidX, -410);
+      ctx.lineTo(ridgeFarX, ridgePeakY);
+      ctx.lineTo(ridgeFarX, ridgePeakY + 12);
+      ctx.lineTo(ridgeMidX, -400);
       ctx.lineTo(1230, -190);
       ctx.closePath();
       ctx.fill();
       ctx.restore();
     }
 
-    // Thick concrete outer shell around shelter down to B5 granite bedrock
+    // Thick concrete outer shell around shelter + expanded mountain bedrock slabs
     ctx.fillStyle = '#334155';
     ctx.fillRect(-10, -196, 1232, 16); // 0F roof
-    ctx.fillRect(1200, -196, 26, 1224); // right concrete wall down to B5
-    for (const slabY of [0, 200, 400, 600, 800]) {
-      ctx.fillRect(-10, slabY, 1232, 20);
+    ctx.fillRect(1200, -196, 26, 200); // 0F right bulkhead
+    ctx.fillRect(rightWallX, 0, 26, bottomRockY + 28); // right mountain chamber bulkhead
+    ctx.fillRect(-10, 0, rightWallX + 36, 20);
+    for (let i = 0; i < activeFloors.length - 1; i++) {
+      ctx.fillRect(-10, WORLD.FLOOR_Y[activeFloors[i]], rightWallX + 36, 20);
     }
-    ctx.fillRect(-10, 1000, 1232, 28); // B5 deep foundation slab
+    ctx.fillRect(-10, bottomRockY, rightWallX + 36, 28); // Deep foundation slab
 
-    // Structural reinforcement plates & steel studs along bunker shell
+    // Structural reinforcement plates & steel studs along expanded width
     ctx.fillStyle = '#475569';
-    for (let sx = 12; sx < 1200; sx += 72) {
-      ctx.fillRect(sx, -192, 10, 8);
+    for (let sx = 12; sx < rightWallX; sx += 72) {
+      if (sx < 1200) {
+        ctx.fillRect(sx, -192, 10, 8);
+      }
       ctx.fillRect(sx, 4, 10, 8);
-      for (const floor of UNDERGROUND_FLOORS) {
+      for (const floor of activeFloors) {
         if (state.shelter.unlockedFloors[floor]) {
           ctx.fillRect(sx, WORLD.FLOOR_Y[floor] + 4, 10, 8);
         }
@@ -511,13 +544,107 @@ export class WorldRenderer {
 
     if (state.tech.modules.mountain_vein) {
       ctx.fillStyle = 'rgba(56, 189, 248, 0.2)';
-      ctx.fillRect(1200, 230, 260, 160);
+      ctx.fillRect(1200, -170, 240, 148);
       ctx.strokeStyle = '#38bdf8';
       ctx.lineWidth = 2;
-      ctx.strokeRect(1202, 232, 256, 156);
+      ctx.strokeRect(1202, -168, 236, 144);
       ctx.fillStyle = '#bae6fd';
-      ctx.font = 'bold 14px monospace';
-      ctx.fillText('▶ 深山花岗岩脉通道已勘探', 1220, 315);
+      ctx.font = 'bold 13px monospace';
+      ctx.fillText('▶ 深山花岗岩主峰勘探区', 1214, -92);
+    }
+
+    // Inter-mountain underground connecting tunnel portals along right rock wall
+    const tunnelAnchors: { id: MountainId; yTop: number; accent: string }[] = [
+      { id: 'mt_iron', yTop: 220, accent: '#f59e0b' },
+      { id: 'mt_glacier', yTop: 420, accent: '#38bdf8' },
+      { id: 'mt_geo', yTop: 620, accent: '#f97316' },
+    ];
+    for (const anchor of tunnelAnchors) {
+      const node = (state.shelter.mountains ?? []).find((m) => m.id === anchor.id);
+      const def = MOUNTAIN_RANGES[anchor.id];
+      const tx = rightWallX + 26;
+      const ty = anchor.yTop;
+      const tw = 340;
+      const th = 160;
+      if (!node || node.status === 'undiscovered') {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+        ctx.setLineDash([6, 4]);
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(tx, ty + 18, 210, 124);
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#64748b';
+        ctx.font = '11px monospace';
+        ctx.fillText(`? 通往【${def.name}】未勘探`, tx + 14, ty + 84);
+        ctx.restore();
+        continue;
+      }
+
+      if (node.status === 'tunneling') {
+        const pct = Math.min(99, Math.round(node.tunnelProgress));
+        ctx.save();
+        ctx.fillStyle = '#18140d';
+        ctx.fillRect(tx, ty + 12, 240, 136);
+        ctx.strokeStyle = '#f59e0b';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(tx, ty + 12, 240, 136);
+        // Active borehead drill biting rock
+        const drillX = tx + 40 + (pct / 100) * 165;
+        ctx.fillStyle = '#f59e0b';
+        ctx.beginPath();
+        ctx.moveTo(drillX, ty + 48);
+        ctx.lineTo(drillX + 30 + Math.sin(state.elapsedTime * 25) * 3, ty + 80);
+        ctx.lineTo(drillX, ty + 112);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#fde68a';
+        ctx.font = 'bold 12px monospace';
+        ctx.fillText(`⛏ 掘进【${def.name}】 ${pct}%`, tx + 14, ty + 34);
+        ctx.fillStyle = 'rgba(0,0,0,0.65)';
+        ctx.fillRect(tx + 14, ty + 128, 200, 8);
+        ctx.fillStyle = '#f59e0b';
+        ctx.fillRect(tx + 14, ty + 128, (200 * pct) / 100, 8);
+        ctx.restore();
+        continue;
+      }
+
+      // Connected cross-mountain tunnel (visually evolves Lv.1 -> Lv.2 -> Lv.3)
+      const tLvl = Math.max(1, Math.min(3, node.tunnelLevel ?? 1));
+      ctx.save();
+      ctx.fillStyle = tLvl >= 3 ? '#0c1829' : tLvl === 2 ? '#121c29' : '#17191f';
+      ctx.fillRect(tx, ty + 8, tw, th - 16);
+      ctx.strokeStyle = tLvl >= 3 ? '#facc15' : tLvl === 2 ? anchor.accent : '#64748b';
+      ctx.lineWidth = tLvl >= 2 ? 2.5 : 1.5;
+      ctx.strokeRect(tx, ty + 8, tw, th - 16);
+
+      // Tunnel structural ribs / magnetic rings
+      const ribStep = tLvl >= 3 ? 42 : tLvl === 2 ? 54 : 68;
+      for (let rx = tx + 24; rx < tx + tw - 20; rx += ribStep) {
+        ctx.fillStyle = tLvl >= 3 ? 'rgba(56, 189, 248, 0.35)' : tLvl === 2 ? 'rgba(148, 163, 184, 0.3)' : '#334155';
+        ctx.fillRect(rx, ty + 10, 6, th - 20);
+      }
+
+      // Rail or Maglev track + animated transport pod
+      const trackY = ty + th - 36;
+      ctx.fillStyle = tLvl >= 3 ? '#38bdf8' : '#475569';
+      ctx.fillRect(tx + 6, trackY, tw - 12, tLvl >= 3 ? 4 : 6);
+      const podPhase = (state.elapsedTime * (tLvl >= 3 ? 1.5 : tLvl === 2 ? 0.9 : 0.45) + ty * 0.01) % 2;
+      const podNorm = podPhase <= 1 ? podPhase : 2 - podPhase;
+      const podX = tx + 24 + podNorm * (tw - 88);
+      ctx.fillStyle = tLvl >= 3 ? '#facc15' : anchor.accent;
+      ctx.fillRect(podX, trackY - 24, 38, 18);
+      if (tLvl >= 3) {
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.4)';
+        ctx.fillRect(podX - 6, trackY - 26, 50, 22);
+      }
+
+      ctx.fillStyle = tLvl >= 3 ? '#fde68a' : '#bae6fd';
+      ctx.font = 'bold 12px monospace';
+      ctx.fillText(`🚇 ${def.name} · 隧道 Lv.${tLvl} ▶`, tx + 14, ty + 32);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '10px monospace';
+      ctx.fillText(def.subtitle, tx + 14, ty + 50);
+      ctx.restore();
     }
 
     // Deep Mountain Fortress massive camouflaged granite carapace once migrated
@@ -830,20 +957,28 @@ export class WorldRenderer {
     // Turret at x = 90 (scales visually Lv.1-3)
     const turretLvl = Math.max(state.shelter.turretLevel ?? 0, state.shelter.turretBuilt ? 1 : 0);
     if (turretLvl >= 1) {
-      ctx.fillStyle = turretLvl >= 3 ? '#1e293b' : '#475569';
-      ctx.fillRect(WORLD.TURRET_X - 18, -114, 36, 16);
-      ctx.fillStyle = blackout ? '#64748b' : turretLvl >= 3 ? '#38bdf8' : '#f97316';
+      ctx.fillStyle = turretLvl >= 3 ? '#0f172a' : turretLvl === 2 ? '#1e293b' : '#475569';
+      ctx.fillRect(WORLD.TURRET_X - 18 - turretLvl * 2, -114 - (turretLvl - 1) * 3, 36 + turretLvl * 4, 16 + (turretLvl - 1) * 3);
+      ctx.fillStyle = blackout ? '#64748b' : turretLvl >= 3 ? '#38bdf8' : turretLvl === 2 ? '#facc15' : '#f97316';
       if (turretLvl === 1) {
         ctx.fillRect(WORLD.TURRET_X - 38, -106, 26, 6);
+      } else if (turretLvl === 2) {
+        ctx.fillRect(WORLD.TURRET_X - 44, -111, 28, 4);
+        ctx.fillRect(WORLD.TURRET_X - 44, -103, 28, 4);
       } else {
-        ctx.fillRect(WORLD.TURRET_X - 42, -109, 28, 4);
-        ctx.fillRect(WORLD.TURRET_X - 42, -102, 28, 4);
+        ctx.fillRect(WORLD.TURRET_X - 48, -114, 32, 3);
+        ctx.fillRect(WORLD.TURRET_X - 50, -108, 34, 4);
+        ctx.fillRect(WORLD.TURRET_X - 48, -101, 32, 3);
       }
-      if (turretLvl >= 3) {
-        ctx.strokeStyle = '#38bdf8';
+      if (turretLvl >= 2) {
+        ctx.strokeStyle = turretLvl >= 3 ? '#38bdf8' : '#facc15';
         ctx.lineWidth = 1.5;
-        ctx.strokeRect(WORLD.TURRET_X - 18, -114, 36, 16);
+        ctx.strokeRect(WORLD.TURRET_X - 18 - turretLvl * 2, -114 - (turretLvl - 1) * 3, 36 + turretLvl * 4, 16 + (turretLvl - 1) * 3);
       }
+      ctx.fillStyle = turretLvl >= 3 ? '#7dd3fc' : '#fde68a';
+      ctx.font = 'bold 10px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(`炮塔 Lv.${turretLvl}`, WORLD.TURRET_X, -124);
     } else {
       ctx.strokeStyle = 'rgba(148,163,184,0.25)';
       ctx.strokeRect(WORLD.TURRET_X - 16, -114, 32, 16);
@@ -910,11 +1045,15 @@ export class WorldRenderer {
       B3: { bg: '#1f1916', glow: 'rgba(251,191,36,0.14)', title: 'B3 · 生活休息层' },
       B4: { bg: '#181826', glow: 'rgba(99,102,241,0.11)', title: 'B4 · 核心能源机房' },
       B5: { bg: '#141e26', glow: 'rgba(56,189,248,0.11)', title: 'B5 · 深层医疗科研层' },
+      B6: { bg: '#211418', glow: 'rgba(249,115,22,0.13)', title: 'B6 · 地幔裂谷岩层' },
+      B7: { bg: '#13162a', glow: 'rgba(167,139,250,0.15)', title: 'B7 · 远古地心晶层' },
     };
 
-    // B1 - B5 underground floors (Dungeon Keeper rock grid + carved chambers + planned blueprints)
+    // B1 - B7 underground floors (expanded mountain rock grid + carved chambers + blueprints)
     const rockGrid = state.shelter.rockGrid ?? [];
-    UNDERGROUND_FLOORS.forEach((floor) => {
+    const activeCols = getActiveRockCols(state);
+    const activeFloors = getActiveUndergroundFloors(state);
+    activeFloors.forEach((floor) => {
       const yBottom = WORLD.FLOOR_Y[floor];
       const yTop = yBottom - WORLD.FLOOR_HEIGHT;
       const unlocked = state.shelter.unlockedFloors[floor];
@@ -923,15 +1062,15 @@ export class WorldRenderer {
         floorCells.length > 0
           ? floorCells.filter((c) => c.state === 'dug').map((c) => c.col)
           : unlocked
-            ? Array.from({ length: WORLD.ROCK_COLS }, (_, idx) => idx)
+            ? Array.from({ length: activeCols }, (_, idx) => idx)
             : [],
       );
 
       // Base background behind floor
       ctx.fillStyle = '#0f1218';
-      ctx.fillRect(0, yTop, 1200, WORLD.FLOOR_HEIGHT);
+      ctx.fillRect(0, yTop, activeCols * WORLD.ROCK_CELL_W, WORLD.FLOOR_HEIGHT);
 
-      for (let col = 0; col < WORLD.ROCK_COLS; col++) {
+      for (let col = 0; col < activeCols; col++) {
         const cx = col * WORLD.ROCK_CELL_W;
         const cell: RockCell | undefined = floorCells.find((c) => c.col === col);
         const isDug = dugCols.has(col);
@@ -958,9 +1097,9 @@ export class WorldRenderer {
           ctx.strokeRect(cx, yTop, WORLD.ROCK_CELL_W, WORLD.FLOOR_HEIGHT);
         } else {
           // Solid or Marked Rock tile
-          ctx.fillStyle = '#181c26';
+          ctx.fillStyle = floor === 'B6' ? '#24181e' : floor === 'B7' ? '#171a2d' : '#181c26';
           ctx.fillRect(cx + 1, yTop + 1, WORLD.ROCK_CELL_W - 2, WORLD.FLOOR_HEIGHT - 2);
-          ctx.fillStyle = '#222836';
+          ctx.fillStyle = floor === 'B6' ? '#332028' : floor === 'B7' ? '#22263f' : '#222836';
           ctx.fillRect(cx + 4, yTop + 4, WORLD.ROCK_CELL_W - 10, 14);
           ctx.strokeStyle = '#0c0f15';
           ctx.lineWidth = 1.5;
@@ -982,6 +1121,17 @@ export class WorldRenderer {
             ctx.lineTo(cx + 28, yTop + 64);
             ctx.closePath();
             ctx.fill();
+          } else if (cell?.oreType === 'rare_vein') {
+            ctx.fillStyle = '#c084fc';
+            ctx.beginPath();
+            ctx.moveTo(cx + 36, yTop + 38);
+            ctx.lineTo(cx + 50, yTop + 62);
+            ctx.lineTo(cx + 38, yTop + 86);
+            ctx.lineTo(cx + 24, yTop + 62);
+            ctx.closePath();
+            ctx.fill();
+            ctx.fillStyle = '#facc15';
+            ctx.fillRect(cx + 52, yTop + 96, 10, 8);
           }
 
           if (cell?.state === 'marked') {
@@ -1007,10 +1157,11 @@ export class WorldRenderer {
       }
 
       if (floor === 'B3' && unlockedDecor.warm_rugs && dugCols.size > 0) {
+        const rugW = Math.min(activeCols * WORLD.ROCK_CELL_W - 260, 820);
         ctx.fillStyle = '#7f1d1d';
-        ctx.fillRect(220, yBottom - 6, 820, 6);
+        ctx.fillRect(220, yBottom - 6, rugW, 6);
         ctx.fillStyle = '#f59e0b';
-        ctx.fillRect(230, yBottom - 5, 800, 2);
+        ctx.fillRect(230, yBottom - 5, Math.max(0, rugW - 20), 2);
       }
 
       ctx.fillStyle = blackout ? '#94a3b8' : dugCols.size > 0 ? '#cbd5e1' : '#64748b';
@@ -1018,8 +1169,8 @@ export class WorldRenderer {
       ctx.textAlign = 'left';
       ctx.fillText(
         dugCols.size > 0
-          ? `${floorThemes[floor].title}（已掘 ${dugCols.size}/${WORLD.ROCK_COLS} 格）`
-          : `${floor} 未掘进岩层（按 [G] 开启掘进规划框选岩石）`,
+          ? `${floorThemes[floor].title}（已掘 ${dugCols.size}/${activeCols} 格）`
+          : `${floorThemes[floor].title} · 未掘进岩层（按 [G] 开启掘进规划框选岩石）`,
         18,
         yTop + 18,
       );
@@ -1085,22 +1236,57 @@ export class WorldRenderer {
     }
 
     const def = ROOMS[slot.room];
+    const level = Math.max(1, Math.min(3, slot.level ?? 1));
     const active = slot.enabled && !blackout;
-    ctx.fillStyle = active ? 'rgba(30, 41, 59, 0.85)' : 'rgba(15, 23, 42, 0.9)';
+    ctx.fillStyle = active
+      ? level >= 3
+        ? 'rgba(30, 41, 59, 0.94)'
+        : level === 2
+          ? 'rgba(26, 38, 56, 0.9)'
+          : 'rgba(30, 41, 59, 0.85)'
+      : 'rgba(15, 23, 42, 0.9)';
     ctx.fillRect(x - halfW + 2, yTop + 2, halfW * 2 - 4, 146);
 
-    // Distinct room visual motif
+    // Upgraded border & corner brackets for Lv.2 / Lv.3 facilities
+    if (level >= 2) {
+      ctx.strokeStyle = level >= 3 ? '#facc15' : '#38bdf8';
+      ctx.lineWidth = level >= 3 ? 2 : 1.5;
+      ctx.strokeRect(x - halfW + 4, yTop + 4, halfW * 2 - 8, 142);
+      ctx.fillStyle = level >= 3 ? '#facc15' : '#38bdf8';
+      ctx.fillRect(x - halfW + 4, yTop + 4, 12, 4);
+      ctx.fillRect(x + halfW - 16, yTop + 4, 12, 4);
+    }
+
+    // Distinct room visual motif scaling noticeably across Lv.1 -> Lv.2 -> Lv.3
     if (slot.room === 'hydroponics') {
       ctx.fillStyle = active ? 'rgba(74, 222, 128, 0.22)' : 'rgba(74, 222, 128, 0.05)';
       ctx.fillRect(x - 56, yBottom - 115, 112, 95);
       ctx.fillStyle = active ? '#4ade80' : '#334155';
       for (let i = -1; i <= 1; i++) {
         ctx.fillRect(x + i * 32 - 8, yBottom - 56, 16, 36);
+        if (level >= 2) {
+          ctx.fillStyle = active ? '#a855f7' : '#334155';
+          ctx.fillRect(x + i * 32 - 12, yBottom - 108, 24, 5);
+          ctx.fillStyle = active ? '#4ade80' : '#334155';
+        }
+        if (level >= 3) {
+          ctx.fillRect(x + i * 32 - 9, yBottom - 90, 18, 26);
+        }
       }
     } else if (slot.room === 'water_purifier') {
       ctx.fillStyle = active ? '#0ea5e9' : '#334155';
-      ctx.fillRect(x - 36, yBottom - 110, 32, 90);
-      ctx.fillRect(x + 8, yBottom - 85, 30, 65);
+      ctx.fillRect(x - 38, yBottom - 110, 30, 90);
+      ctx.fillRect(x + 8, yBottom - 88, 28, 68);
+      if (level >= 2) {
+        ctx.fillStyle = active ? '#38bdf8' : '#475569';
+        ctx.fillRect(x - 10, yBottom - 74, 20, 6);
+        ctx.fillRect(x + 22, yBottom - 104, 18, 18);
+      }
+      if (level >= 3) {
+        ctx.fillStyle = '#facc15';
+        ctx.fillRect(x - 42, yBottom - 116, 84, 6);
+        ctx.fillRect(x - 6, yBottom - 108, 12, 86);
+      }
     } else if (slot.room === 'generator') {
       ctx.fillStyle = active ? '#f59e0b' : '#475569';
       ctx.fillRect(x - 42, yBottom - 92, 84, 72);
@@ -1108,11 +1294,29 @@ export class WorldRenderer {
         ctx.fillStyle = '#fef08a';
         ctx.fillRect(x - 12, yBottom - 74, 24, 18);
       }
+      if (level >= 2) {
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(x - 48, yBottom - 114, 14, 24);
+        ctx.fillRect(x + 34, yBottom - 114, 14, 24);
+      }
+      if (level >= 3 && active) {
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(x - 28, yBottom - 106, 56, 10);
+      }
     } else if (slot.room === 'workshop') {
       ctx.fillStyle = '#64748b';
       ctx.fillRect(x - 48, yBottom - 44, 96, 24);
       ctx.fillStyle = active ? '#fb923c' : '#475569';
       ctx.fillRect(x - 30, yBottom - 96, 60, 26);
+      if (level >= 2) {
+        ctx.fillStyle = '#94a3b8';
+        ctx.fillRect(x - 52, yBottom - 116, 104, 6);
+        ctx.fillRect(x - 6, yBottom - 112, 12, 18);
+      }
+      if (level >= 3 && active) {
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(x + 18, yBottom - 74, 24, 22);
+      }
     } else if (slot.room === 'living_pod') {
       ctx.fillStyle = '#334155';
       ctx.fillRect(x - 50, yBottom - 76, 100, 54);
@@ -1120,14 +1324,26 @@ export class WorldRenderer {
       ctx.fillRect(x - 42, yBottom - 68, 52, 22);
       ctx.fillStyle = active ? '#fef3c7' : '#64748b';
       ctx.fillRect(x - 42, yBottom - 40, 84, 10);
+      if (level >= 2) {
+        ctx.fillStyle = active ? '#38bdf8' : '#475569';
+        ctx.fillRect(x + 16, yBottom - 68, 26, 20);
+      }
+      if (level >= 3) {
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(x - 48, yBottom - 108, 96, 24);
+      }
     } else if (slot.room === 'lounge') {
       ctx.fillStyle = active ? '#9a3412' : '#334155';
       ctx.fillRect(x - 48, yBottom - 54, 62, 32);
       ctx.fillStyle = active ? '#fdba74' : '#475569';
       ctx.fillRect(x + 20, yBottom - 84, 24, 62);
       if (active) {
-        ctx.fillStyle = 'rgba(251, 146, 60, 0.28)';
+        ctx.fillStyle = level >= 3 ? 'rgba(250, 204, 21, 0.28)' : 'rgba(251, 146, 60, 0.28)';
         ctx.fillRect(x - 54, yBottom - 102, 108, 80);
+      }
+      if (level >= 2) {
+        ctx.fillStyle = active ? '#fde68a' : '#475569';
+        ctx.fillRect(x - 40, yBottom - 110, 80, 6);
       }
     } else if (slot.room === 'aquaculture') {
       ctx.fillStyle = active ? 'rgba(6, 182, 212, 0.35)' : 'rgba(51, 65, 85, 0.45)';
@@ -1138,6 +1354,13 @@ export class WorldRenderer {
         ctx.fillStyle = '#a5f3fc';
         ctx.fillRect(x - 24, yBottom - 78, 8, 8);
         ctx.fillRect(x + 12, yBottom - 64, 10, 6);
+        if (level >= 2) {
+          ctx.fillRect(x - 6, yBottom - 92, 12, 7);
+        }
+        if (level >= 3) {
+          ctx.fillStyle = '#facc15';
+          ctx.fillRect(x - 46, yBottom - 118, 92, 4);
+        }
       }
     } else if (slot.room === 'geothermal_reactor') {
       ctx.fillStyle = '#475569';
@@ -1146,24 +1369,37 @@ export class WorldRenderer {
       ctx.fillStyle = active ? '#f97316' : '#334155';
       ctx.fillRect(x - 16, yBottom - 98, 32, 76);
       if (active) {
-        ctx.fillStyle = '#fef08a';
+        ctx.fillStyle = level >= 3 ? '#38bdf8' : '#fef08a';
         ctx.fillRect(x - 8, yBottom - 84, 16, 48);
+      }
+      if (level >= 2) {
+        ctx.fillStyle = '#facc15';
+        ctx.fillRect(x - 50, yBottom - 118, 100, 6);
       }
     } else if (slot.room === 'super_capacitor') {
       ctx.fillStyle = '#1e293b';
       ctx.fillRect(x - 50, yBottom - 108, 100, 16);
       for (const ox of [-38, -14, 10, 34]) {
-        ctx.fillStyle = active ? '#06b6d4' : '#334155';
+        ctx.fillStyle = active ? (level >= 3 ? '#facc15' : '#06b6d4') : '#334155';
         ctx.fillRect(x + ox - 8, yBottom - 92, 16, 70);
+      }
+      if (level >= 2 && active) {
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(x - 46, yBottom - 116, 92, 6);
       }
     } else if (slot.room === 'rad_scrubber') {
       ctx.fillStyle = '#334155';
       ctx.fillRect(x - 44, yBottom - 108, 88, 86);
       ctx.fillStyle = active ? '#34d399' : '#475569';
       ctx.beginPath();
-      ctx.arc(x - 18, yBottom - 65, 16, 0, Math.PI * 2);
-      ctx.arc(x + 18, yBottom - 65, 16, 0, Math.PI * 2);
+      ctx.arc(x - 18, yBottom - 65, 14 + level * 2, 0, Math.PI * 2);
+      ctx.arc(x + 18, yBottom - 65, 14 + level * 2, 0, Math.PI * 2);
       ctx.fill();
+      if (level >= 3 && active) {
+        ctx.strokeStyle = '#facc15';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x - 44, yBottom - 108, 88, 86);
+      }
     } else if (slot.room === 'med_bay') {
       ctx.fillStyle = '#cbd5e1';
       ctx.fillRect(x - 46, yBottom - 50, 92, 26);
@@ -1172,11 +1408,16 @@ export class WorldRenderer {
       ctx.fillStyle = active ? '#ef4444' : '#7f1d1d';
       ctx.fillRect(x - 4, yBottom - 96, 8, 28);
       ctx.fillRect(x - 14, yBottom - 86, 28, 8);
+      if (level >= 2 && active) {
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(x - 46, yBottom - 112, 16, 16);
+        if (level >= 3) ctx.fillRect(x + 30, yBottom - 112, 16, 16);
+      }
     } else if (slot.room === 'brain_cluster') {
       ctx.fillStyle = '#0f172a';
       ctx.fillRect(x - 48, yBottom - 112, 34, 90);
       ctx.fillRect(x + 14, yBottom - 112, 34, 90);
-      ctx.fillStyle = active ? '#38bdf8' : '#334155';
+      ctx.fillStyle = active ? (level >= 3 ? '#facc15' : '#38bdf8') : '#334155';
       ctx.fillRect(x - 12, yBottom - 96, 24, 52);
       if (active) {
         ctx.fillStyle = '#7dd3fc';
@@ -1184,15 +1425,22 @@ export class WorldRenderer {
           ctx.fillRect(x - 42, yBottom - 102 + r * 18, 22, 5);
           ctx.fillRect(x + 20, yBottom - 102 + r * 18, 22, 5);
         }
+        if (level >= 2) {
+          ctx.fillRect(x - 24, yBottom - 116, 48, 8);
+        }
       }
     } else if (slot.room === 'armory_vault') {
       ctx.fillStyle = '#334155';
       ctx.fillRect(x - 50, yBottom - 108, 100, 86);
-      ctx.fillStyle = active ? '#eab308' : '#475569';
+      ctx.fillStyle = active ? (level >= 3 ? '#38bdf8' : '#eab308') : '#475569';
       ctx.fillRect(x - 40, yBottom - 54, 34, 30);
       ctx.fillRect(x + 6, yBottom - 54, 34, 30);
       ctx.fillStyle = '#94a3b8';
       ctx.fillRect(x - 36, yBottom - 98, 72, 12);
+      if (level >= 2 && active) {
+        ctx.fillStyle = '#facc15';
+        ctx.fillRect(x - 44, yBottom - 116, 88, 6);
+      }
     } else {
       ctx.fillStyle = active ? '#38bdf8' : '#334155';
       ctx.fillRect(x - 38, yBottom - 80, 76, 60);
@@ -1209,10 +1457,18 @@ export class WorldRenderer {
           : '[运行中 · E管理]';
 
     const spanTag = (slot.colSpan ?? 2) !== 2 ? ` (${(slot.colSpan ?? 2) * 80}㎡)` : '';
-    ctx.fillStyle = active && !burnedOut ? '#f8fafc' : '#fca5a5';
+    ctx.fillStyle = burnedOut
+      ? '#fca5a5'
+      : level >= 3
+        ? '#facc15'
+        : level === 2
+          ? '#7dd3fc'
+          : active
+            ? '#f8fafc'
+            : '#fca5a5';
     ctx.font = 'bold 12px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(`${def.name}${spanTag}`, x, yTop + 20);
+    ctx.fillText(`${def.name} Lv.${level}${spanTag}`, x, yTop + 20);
     ctx.font = '11px monospace';
     ctx.fillStyle = burnedOut
       ? '#f87171'
@@ -1637,21 +1893,28 @@ export class WorldRenderer {
 
     const gateColors = ['#475569', '#475569', '#334155', '#1e293b', '#0f172a'];
     const stripeColors = ['#f59e0b', '#f59e0b', '#fbbf24', '#38bdf8', '#facc15'];
+    const gateW = 16 + gateLvl * 4;
+    const halfGateW = gateW * 0.5;
     ctx.fillStyle = state.shelter.outerGateBreached
       ? '#7f1d1d'
       : impactFlash
         ? '#64748b'
         : gateColors[Math.min(4, gateLvl)] ?? '#475569';
-    ctx.fillRect(-10 + gateShudderX, -180, 20, gateClosedPx);
+    ctx.fillRect(-halfGateW + gateShudderX, -180, gateW, gateClosedPx);
     if (gateClosedPx > 20) {
       ctx.fillStyle = stripeColors[Math.min(4, gateLvl)] ?? '#f59e0b';
       for (let sy = -170; sy < -180 + gateClosedPx - 12; sy += 24) {
-        ctx.fillRect(-8 + gateShudderX, sy, 16, 6);
+        ctx.fillRect(-halfGateW + 2 + gateShudderX, sy, gateW - 4, 6);
       }
-      if (gateLvl >= 3 && !state.shelter.outerGateBreached) {
-        ctx.strokeStyle = gateLvl >= 4 ? '#facc15' : '#38bdf8';
+      if (gateLvl >= 2 && !state.shelter.outerGateBreached) {
+        ctx.strokeStyle = gateLvl >= 4 ? '#facc15' : gateLvl === 3 ? '#38bdf8' : '#fbbf24';
         ctx.lineWidth = 1.6;
-        ctx.strokeRect(-10 + gateShudderX, -180, 20, gateClosedPx);
+        ctx.strokeRect(-halfGateW + gateShudderX, -180, gateW, gateClosedPx);
+      }
+      if (gateLvl >= 4 && !state.shelter.outerGateBreached) {
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(-halfGateW + 3 + gateShudderX, -120, gateW - 6, 8);
+        ctx.fillRect(-halfGateW + 3 + gateShudderX, -76, gateW - 6, 8);
       }
       // Progressive zombie claw gouges & steel dents when gate takes damage
       if (hpRatio < 0.72) {
@@ -1677,8 +1940,8 @@ export class WorldRenderer {
       // Hydraulic seal pins locked visibly when door is seated
       if (this.outerGateAnim > 0.72 && !state.shelter.outerGateBreached) {
         ctx.fillStyle = '#22c55e';
-        ctx.fillRect(6 + gateShudderX, -130, 6, 12);
-        ctx.fillRect(6 + gateShudderX, -42, 6, 12);
+        ctx.fillRect(halfGateW - 2 + gateShudderX, -130, 6, 12);
+        ctx.fillRect(halfGateW - 2 + gateShudderX, -42, 6, 12);
       }
     }
     if (impactFlash) {
@@ -1691,7 +1954,7 @@ export class WorldRenderer {
       ctx.stroke();
       ctx.restore();
     }
-    // Outer Gate Status Light
+    // Outer Gate Status Light + Tier label
     ctx.fillStyle = state.shelter.outerGateBreached
       ? '#ef4444'
       : state.shelter.outerGateOpen
@@ -1700,17 +1963,31 @@ export class WorldRenderer {
     ctx.beginPath();
     ctx.arc(0, -190, 7, 0, Math.PI * 2);
     ctx.fill();
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = 'bold 10px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(`外闸Lv.${gateLvl}`, 0, -203);
 
-    // Isolation Gate at x = 360
+    // Isolation Gate at x = 360 (scales visually Lv.1-3)
     if (state.tech.modules.turret_isolation) {
+      const isoLvl = state.shelter.isolationGateLevel ?? 1;
+      const isoW = 14 + isoLvl * 4;
       const isoPx = 160 * this.isoGateAnim;
-      ctx.fillStyle = '#334155';
-      ctx.fillRect(WORLD.ISOLATION_GATE_X - 8, -180, 16, isoPx);
+      ctx.fillStyle = isoLvl >= 3 ? '#0f172a' : isoLvl === 2 ? '#1e293b' : '#334155';
+      ctx.fillRect(WORLD.ISOLATION_GATE_X - isoW * 0.5, -180, isoW, isoPx);
       if (isoPx > 60) {
-        // Armor-piercing viewport slit
-        ctx.fillStyle = '#38bdf8';
-        ctx.fillRect(WORLD.ISOLATION_GATE_X - 8, -54, 16, 10);
+        if (isoLvl >= 2) {
+          ctx.strokeStyle = isoLvl >= 3 ? '#facc15' : '#38bdf8';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(WORLD.ISOLATION_GATE_X - isoW * 0.5, -180, isoW, isoPx);
+        }
+        ctx.fillStyle = isoLvl >= 3 ? '#facc15' : '#38bdf8';
+        ctx.fillRect(WORLD.ISOLATION_GATE_X - isoW * 0.5, -54, isoW, 10);
       }
+      ctx.fillStyle = '#bae6fd';
+      ctx.font = 'bold 9px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(`隔闸Lv.${isoLvl}`, WORLD.ISOLATION_GATE_X, -186);
     }
   }
 
@@ -1950,27 +2227,27 @@ export class WorldRenderer {
     const powered = !state.shelter.blackout;
 
     if (shockLvl > 0) {
-      // Twin High-Voltage Defense Pylons at x = -108 and x = -14
+      // Twin High-Voltage Defense Pylons at x = -108 and x = -14 (scales Lv.1-3)
       const pylons = [-108, -14];
+      const pylonH = 42 + shockLvl * 9;
       for (const px of pylons) {
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(px - 4, -46, 8, 46);
-        ctx.fillStyle = powered ? (shockLvl >= 3 ? '#38bdf8' : '#22d3ee') : '#64748b';
-        ctx.fillRect(px - 5, -50, 10, 8);
-        if (shockLvl >= 3) {
+        ctx.fillStyle = shockLvl >= 3 ? '#1e293b' : '#334155';
+        ctx.fillRect(px - (3 + shockLvl), -pylonH, 6 + shockLvl * 2, pylonH);
+        ctx.fillStyle = powered ? (shockLvl >= 3 ? '#facc15' : '#22d3ee') : '#64748b';
+        ctx.fillRect(px - 6, -pylonH - 6, 12, 8);
+        if (shockLvl >= 2) {
           ctx.beginPath();
-          ctx.arc(px, -52, 5, 0, Math.PI * 2);
+          ctx.arc(px, -pylonH - 8, 4 + shockLvl, 0, Math.PI * 2);
           ctx.fill();
         }
       }
 
       if (powered) {
-        // Animated jagged electric arcs stretching across exterior zone [-108, -14]
         ctx.save();
-        ctx.strokeStyle = shockLvl >= 3 ? 'rgba(56, 189, 248, 0.78)' : 'rgba(34, 211, 238, 0.62)';
-        ctx.lineWidth = 1.4 + shockLvl * 0.4;
-        for (let row = 0; row < Math.min(2, shockLvl); row++) {
-          const baseY = -18 - row * 18;
+        ctx.strokeStyle = shockLvl >= 3 ? 'rgba(56, 189, 248, 0.88)' : 'rgba(34, 211, 238, 0.65)';
+        ctx.lineWidth = 1.4 + shockLvl * 0.45;
+        for (let row = 0; row < shockLvl; row++) {
+          const baseY = -16 - row * 18;
           ctx.beginPath();
           ctx.moveTo(-104, baseY);
           for (let sx = -90; sx <= -18; sx += 14) {
@@ -1982,6 +2259,10 @@ export class WorldRenderer {
         }
         ctx.restore();
       }
+      ctx.fillStyle = '#a5f3fc';
+      ctx.font = 'bold 9px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(`电网Lv.${shockLvl}`, -61, -pylonH - 14);
     }
 
     // Sonic knockback wave rings (Lv.3 shock grid)
@@ -2016,16 +2297,25 @@ export class WorldRenderer {
         ctx.save();
         ctx.translate(lx, WORLD.LASER_Y);
         ctx.rotate(state.shelter.rooftopLaserAngle ?? Math.PI);
-        // Cannon barrel + glowing charge capacitor
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(-10, -7, 36, 14);
-        ctx.fillStyle = powered ? (laserLvl >= 3 ? '#38bdf8' : '#ef4444') : '#64748b';
-        ctx.fillRect(8, -4, 18, 8);
+        // Cannon barrel + glowing charge capacitor (scales Lv.1-3)
+        ctx.fillStyle = laserLvl >= 3 ? '#0f172a' : '#334155';
+        ctx.fillRect(-10 - laserLvl * 2, -6 - laserLvl, 34 + laserLvl * 5, 12 + laserLvl * 2);
+        if (laserLvl >= 2) {
+          ctx.fillStyle = '#475569';
+          ctx.fillRect(-6, -12, 22, 4);
+          ctx.fillRect(-6, 8, 22, 4);
+        }
+        ctx.fillStyle = powered ? (laserLvl >= 3 ? '#38bdf8' : laserLvl === 2 ? '#facc15' : '#ef4444') : '#64748b';
+        ctx.fillRect(8, -4, 18 + laserLvl * 3, 8);
         ctx.fillStyle = '#f8fafc';
         ctx.beginPath();
-        ctx.arc(0, 0, 5, 0, Math.PI * 2);
+        ctx.arc(0, 0, 4 + laserLvl, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
+        ctx.fillStyle = '#7dd3fc';
+        ctx.font = 'bold 9px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(`激光Lv.${laserLvl}`, lx, ly - 16);
       }
     }
 
@@ -2086,10 +2376,16 @@ export class WorldRenderer {
     ctx.rotate(tilt);
 
     ctx.fillStyle = level >= 3 ? '#0f172a' : '#1e293b';
-    ctx.strokeStyle = level >= 3 ? '#38bdf8' : '#34d399';
-    ctx.lineWidth = 1.5;
-    ctx.fillRect(-16, -5, 32, 9);
-    ctx.strokeRect(-16, -5, 32, 9);
+    ctx.strokeStyle = level >= 3 ? '#38bdf8' : level === 2 ? '#facc15' : '#34d399';
+    ctx.lineWidth = level >= 2 ? 2 : 1.5;
+    const bodyW = 28 + level * 5;
+    ctx.fillRect(-bodyW * 0.5, -5, bodyW, 9 + (level >= 3 ? 2 : 0));
+    ctx.strokeRect(-bodyW * 0.5, -5, bodyW, 9 + (level >= 3 ? 2 : 0));
+    if (level >= 2) {
+      ctx.fillStyle = level >= 3 ? '#38bdf8' : '#facc15';
+      ctx.fillRect(-bodyW * 0.5 - 6, -3, 6, 4);
+      ctx.fillRect(bodyW * 0.5, -3, 6, 4);
+    }
 
     // Rotor arms + blur blades
     const rotorSpan = powered ? 10 + Math.sin(state.elapsedTime * 55) * 4 : 10;
@@ -2132,63 +2428,82 @@ export class WorldRenderer {
         continue;
       }
 
+      const lvl = Math.max(1, Math.min(3, slot.level ?? 1));
       ctx.save();
       if (slot.kind === 'auto_sentry') {
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(slot.x - 10, -28, 20, 28);
-        ctx.fillStyle = '#475569';
-        ctx.fillRect(slot.x - 14, -44, 28, 16);
-        ctx.fillStyle = powered ? (hasOrbital ? '#a855f7' : '#38bdf8') : '#64748b';
-        ctx.fillRect(slot.x - 24, -40, 14, 5);
+        ctx.fillStyle = lvl >= 3 ? '#0f172a' : '#334155';
+        ctx.fillRect(slot.x - 10 - lvl, -28, 20 + lvl * 2, 28);
+        ctx.fillStyle = lvl >= 3 ? '#1e293b' : '#475569';
+        ctx.fillRect(slot.x - 14 - lvl * 2, -44 - lvl * 2, 28 + lvl * 4, 16 + lvl * 2);
+        ctx.fillStyle = powered ? (lvl >= 3 ? '#facc15' : hasOrbital ? '#a855f7' : '#38bdf8') : '#64748b';
+        if (lvl === 1) {
+          ctx.fillRect(slot.x - 24, -40, 14, 5);
+        } else {
+          ctx.fillRect(slot.x - 28, -44, 16, 4);
+          ctx.fillRect(slot.x - 28, -37, 16, 4);
+          if (lvl >= 3) ctx.fillRect(slot.x - 30, -40, 18, 3);
+        }
         if (powered) {
           ctx.beginPath();
-          ctx.arc(slot.x, -36, 3, 0, Math.PI * 2);
+          ctx.arc(slot.x, -36, 3 + lvl * 0.6, 0, Math.PI * 2);
           ctx.fill();
         }
       } else if (slot.kind === 'laser_tripwire') {
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(slot.x - 14, -26, 6, 26);
-        ctx.fillRect(slot.x + 8, -26, 6, 26);
+        ctx.fillStyle = lvl >= 3 ? '#1e293b' : '#334155';
+        ctx.fillRect(slot.x - 14 - lvl, -26 - lvl * 4, 6 + lvl, 26 + lvl * 4);
+        ctx.fillRect(slot.x + 8, -26 - lvl * 4, 6 + lvl, 26 + lvl * 4);
         if (powered) {
-          ctx.strokeStyle = 'rgba(244, 63, 94, 0.9)';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.moveTo(slot.x - 11, -20);
-          ctx.lineTo(slot.x + 11, -20);
-          ctx.stroke();
+          ctx.strokeStyle = lvl >= 3 ? 'rgba(56, 189, 248, 0.95)' : 'rgba(244, 63, 94, 0.9)';
+          ctx.lineWidth = 1.6 + lvl * 0.4;
+          for (let b = 0; b < lvl; b++) {
+            const by = -14 - b * 9;
+            ctx.beginPath();
+            ctx.moveTo(slot.x - 11, by);
+            ctx.lineTo(slot.x + 11, by);
+            ctx.stroke();
+          }
         }
       } else if (slot.kind === 'tesla_coil') {
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(slot.x - 11, -22, 22, 22);
+        const topY = -50 - lvl * 6;
+        ctx.fillStyle = lvl >= 3 ? '#1e293b' : '#334155';
+        ctx.fillRect(slot.x - 11 - lvl, -22, 22 + lvl * 2, 22);
         ctx.fillStyle = '#64748b';
-        ctx.fillRect(slot.x - 5, -52, 10, 32);
-        ctx.fillStyle = '#b45309';
-        ctx.fillRect(slot.x - 10, -44, 20, 4);
-        ctx.fillRect(slot.x - 10, -34, 20, 4);
-        ctx.fillStyle = powered ? (hasOrbital ? '#e879f9' : '#38bdf8') : '#475569';
+        ctx.fillRect(slot.x - 5 - lvl * 0.5, topY + 4, 10 + lvl, -topY - 22);
+        ctx.fillStyle = lvl >= 3 ? '#facc15' : '#b45309';
+        for (let r = 0; r < lvl + 1; r++) {
+          ctx.fillRect(slot.x - 10 - lvl, -30 - r * 9, 20 + lvl * 2, 4);
+        }
+        ctx.fillStyle = powered ? (lvl >= 3 ? '#facc15' : hasOrbital ? '#e879f9' : '#38bdf8') : '#475569';
         ctx.beginPath();
-        ctx.arc(slot.x, -56, 7, 0, Math.PI * 2);
+        ctx.arc(slot.x, topY, 6 + lvl * 1.4, 0, Math.PI * 2);
         ctx.fill();
-        if (powered && Math.sin(state.elapsedTime * 19 + slot.x) > 0.2) {
-          ctx.strokeStyle = '#a5f3fc';
+        if (powered && Math.sin(state.elapsedTime * 19 + slot.x) > 0.1) {
+          ctx.strokeStyle = lvl >= 3 ? '#fde047' : '#a5f3fc';
           ctx.lineWidth = 1.5;
           ctx.beginPath();
-          ctx.moveTo(slot.x, -56);
-          ctx.lineTo(slot.x + Math.sin(state.elapsedTime * 37) * 18, -68);
+          ctx.moveTo(slot.x, topY);
+          ctx.lineTo(slot.x + Math.sin(state.elapsedTime * 37) * (16 + lvl * 4), topY - 12);
           ctx.stroke();
         }
       } else if (slot.kind === 'steel_barricade') {
-        ctx.fillStyle = '#475569';
-        ctx.fillRect(slot.x - 14, -56, 28, 56);
-        ctx.strokeStyle = '#f59e0b';
-        ctx.lineWidth = 3;
+        ctx.fillStyle = lvl >= 3 ? '#1e293b' : '#475569';
+        ctx.fillRect(slot.x - 14 - lvl * 2, -56 - lvl * 3, 28 + lvl * 4, 56 + lvl * 3);
+        ctx.strokeStyle = lvl >= 3 ? '#38bdf8' : lvl === 2 ? '#fbbf24' : '#f59e0b';
+        ctx.lineWidth = 2.5 + lvl * 0.4;
         ctx.beginPath();
         ctx.moveTo(slot.x - 10, -8);
         ctx.lineTo(slot.x + 10, -24);
         ctx.moveTo(slot.x - 10, -26);
         ctx.lineTo(slot.x + 10, -42);
         ctx.stroke();
+        if (lvl >= 2) {
+          ctx.strokeRect(slot.x - 14 - lvl * 2, -56 - lvl * 3, 28 + lvl * 4, 56 + lvl * 3);
+        }
       }
+      ctx.fillStyle = lvl >= 3 ? '#facc15' : lvl === 2 ? '#7dd3fc' : '#cbd5e1';
+      ctx.font = 'bold 9px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(`Lv.${lvl}`, slot.x, -74);
 
       // Interior defense HP + Fatigue bars
       const hpRatio = Math.max(0, Math.min(1, slot.hp / Math.max(1, slot.maxHp)));
@@ -2338,28 +2653,49 @@ export class WorldRenderer {
 
   private drawShelterBots(ctx: CanvasRenderingContext2D, state: GameState): void {
     const bots = state.shelter.bots ?? [];
+    const hubLvl = Math.max(1, Math.min(4, state.shelter.botHubLevel ?? 1));
     for (const bot of bots) {
       const bx = bot.x;
       const by = bot.y;
       const bob = Math.sin(bot.animPhase ?? 0) * 1.5;
 
       ctx.save();
-      // Tracked base
-      ctx.fillStyle = '#1e293b';
-      ctx.fillRect(bx - 13, by - 10, 26, 10);
-      ctx.fillStyle = '#475569';
-      for (const wx of [-9, 0, 9]) {
+      // Tracked base (expands with botHubLevel 1..4)
+      const trackHalf = 12 + hubLvl * 1.5;
+      ctx.fillStyle = hubLvl >= 4 ? '#0f172a' : '#1e293b';
+      ctx.fillRect(bx - trackHalf, by - 10, trackHalf * 2, 10);
+      ctx.fillStyle = hubLvl >= 3 ? '#38bdf8' : '#475569';
+      for (const wx of [-trackHalf + 4, 0, trackHalf - 4]) {
         ctx.beginPath();
         ctx.arc(bx + wx, by - 4, 3.5, 0, Math.PI * 2);
         ctx.fill();
       }
 
-      // Armored bot body & dome visor
-      ctx.fillStyle = '#334155';
-      ctx.fillRect(bx - 10, by - 28 + bob, 20, 18);
-      ctx.strokeStyle = bot.activity === 'digging' ? '#f59e0b' : '#38bdf8';
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(bx - 10, by - 28 + bob, 20, 18);
+      // Armored bot body & dome visor evolving per botHubLevel
+      const bodyHalf = 9 + hubLvl * 1.5;
+      const bodyH = 17 + hubLvl * 2;
+      ctx.fillStyle = hubLvl >= 4 ? '#1e293b' : hubLvl === 3 ? '#273549' : '#334155';
+      ctx.fillRect(bx - bodyHalf, by - 10 - bodyH + bob, bodyHalf * 2, bodyH);
+      ctx.strokeStyle =
+        bot.activity === 'digging'
+          ? '#f59e0b'
+          : hubLvl >= 4
+            ? '#facc15'
+            : hubLvl >= 2
+              ? '#38bdf8'
+              : '#94a3b8';
+      ctx.lineWidth = hubLvl >= 3 ? 2 : 1.5;
+      ctx.strokeRect(bx - bodyHalf, by - 10 - bodyH + bob, bodyHalf * 2, bodyH);
+
+      if (hubLvl >= 2) {
+        ctx.fillStyle = hubLvl >= 4 ? '#facc15' : '#38bdf8';
+        ctx.fillRect(bx - bodyHalf + 2, by - 14 + bob, bodyHalf * 2 - 4, 3);
+      }
+      if (hubLvl >= 4) {
+        // Golden master antenna crown on Lv.4 apex bots
+        ctx.fillStyle = '#facc15';
+        ctx.fillRect(bx - 2, by - 18 - bodyH + bob, 4, 8);
+      }
 
       // Headlight / Sensor eye
       ctx.fillStyle =
@@ -2367,40 +2703,42 @@ export class WorldRenderer {
           ? '#fbbf24'
           : bot.activity === 'maintaining'
             ? '#34d399'
-            : '#38bdf8';
+            : hubLvl >= 4
+              ? '#facc15'
+              : '#38bdf8';
       ctx.beginPath();
-      ctx.arc(bx, by - 21 + bob, 4, 0, Math.PI * 2);
+      ctx.arc(bx, by - 21 + bob, 3.5 + hubLvl * 0.4, 0, Math.PI * 2);
       ctx.fill();
 
       // Working drill / welding spark effects
       if (bot.activity === 'digging') {
         const jiggle = Math.sin((bot.animPhase ?? 0) * 6) * 2.5;
-        ctx.fillStyle = '#94a3b8';
+        ctx.fillStyle = hubLvl >= 3 ? '#facc15' : '#94a3b8';
         ctx.beginPath();
-        ctx.moveTo(bx + 10, by - 22 + bob);
-        ctx.lineTo(bx + 22 + jiggle, by - 18 + bob);
-        ctx.lineTo(bx + 10, by - 14 + bob);
+        ctx.moveTo(bx + bodyHalf, by - 24 + bob);
+        ctx.lineTo(bx + bodyHalf + 11 + hubLvl * 2 + jiggle, by - 18 + bob);
+        ctx.lineTo(bx + bodyHalf, by - 12 + bob);
         ctx.closePath();
         ctx.fill();
         if (Math.sin(state.elapsedTime * 28) > 0) {
           ctx.fillStyle = '#fde047';
-          ctx.fillRect(bx + 22 + jiggle, by - 22 + bob, 4, 4);
-          ctx.fillRect(bx + 18 - jiggle, by - 14 + bob, 3, 3);
+          ctx.fillRect(bx + bodyHalf + 12 + jiggle, by - 22 + bob, 4, 4);
+          ctx.fillRect(bx + bodyHalf + 8 - jiggle, by - 14 + bob, 3, 3);
         }
       } else if (bot.activity === 'maintaining') {
         ctx.strokeStyle = '#34d399';
         ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.moveTo(bx + 10, by - 20 + bob);
-        ctx.lineTo(bx + 20, by - 32 + Math.sin(state.elapsedTime * 18) * 4);
+        ctx.moveTo(bx + bodyHalf, by - 20 + bob);
+        ctx.lineTo(bx + bodyHalf + 10, by - 32 + Math.sin(state.elapsedTime * 18) * 4);
         ctx.stroke();
       }
 
       // Label
-      ctx.fillStyle = '#fde68a';
+      ctx.fillStyle = hubLvl >= 4 ? '#fef08a' : '#fde68a';
       ctx.font = 'bold 10px monospace';
       ctx.textAlign = 'center';
-      ctx.fillText(bot.taskText || bot.name, bx, by - 36 + bob);
+      ctx.fillText(`[Lv.${hubLvl}] ${bot.taskText || bot.name}`, bx, by - 38 - hubLvl + bob);
       ctx.restore();
     }
   }
@@ -2412,10 +2750,12 @@ export class WorldRenderer {
   ): void {
     if (overlay.tool === 'none') return;
 
+    const activeCols = getActiveRockCols(state);
+    const activeFloors = getActiveUndergroundFloors(state);
     const toCell = (w: { x: number; y: number }): { fIdx: number; col: number } | null => {
       const col = Math.floor(w.x / WORLD.ROCK_CELL_W);
-      if (col < 0 || col >= WORLD.ROCK_COLS) return null;
-      const fIdx = UNDERGROUND_FLOORS.findIndex((f) => {
+      if (col < 0 || col >= activeCols) return null;
+      const fIdx = activeFloors.findIndex((f) => {
         const yB = WORLD.FLOOR_Y[f];
         return w.y >= yB - WORLD.FLOOR_HEIGHT && w.y <= yB;
       });
@@ -2427,7 +2767,7 @@ export class WorldRenderer {
     if (overlay.hoverWorld) {
       const hc = toCell(overlay.hoverWorld);
       if (hc) {
-        const floor = UNDERGROUND_FLOORS[hc.fIdx];
+        const floor = activeFloors[hc.fIdx];
         const yTop = WORLD.FLOOR_Y[floor] - WORLD.FLOOR_HEIGHT;
         ctx.strokeStyle = overlay.tool === 'dig' ? 'rgba(251, 191, 36, 0.85)' : 'rgba(52, 211, 153, 0.85)';
         ctx.lineWidth = 2;
@@ -2446,14 +2786,14 @@ export class WorldRenderer {
         const span = colMax - colMin + 1;
         const rx = colMin * WORLD.ROCK_CELL_W;
         const rw = span * WORLD.ROCK_CELL_W;
-        const ryTop = WORLD.FLOOR_Y[UNDERGROUND_FLOORS[fMin]] - WORLD.FLOOR_HEIGHT;
-        const ryBot = WORLD.FLOOR_Y[UNDERGROUND_FLOORS[fMax]];
+        const ryTop = WORLD.FLOOR_Y[activeFloors[fMin]] - WORLD.FLOOR_HEIGHT;
+        const ryBot = WORLD.FLOOR_Y[activeFloors[fMax]];
         const rh = ryBot - ryTop;
 
         let color = '#f59e0b';
         let label = `⛏ 框选掘进 ${span * (fMax - fMin + 1)} 块岩层`;
         if (overlay.tool === 'zone') {
-          const floor = UNDERGROUND_FLOORS[fMin];
+          const floor = activeFloors[fMin];
           const hitsElev = colMin <= WORLD.ELEVATOR_COL && colMax >= WORLD.ELEVATOR_COL;
           let allDug = true;
           for (let c = colMin; c <= colMax; c++) {

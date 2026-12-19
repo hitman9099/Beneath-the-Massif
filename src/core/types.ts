@@ -1,9 +1,9 @@
-export type UndergroundFloorId = 'B1' | 'B2' | 'B3' | 'B4' | 'B5';
+export type UndergroundFloorId = 'B1' | 'B2' | 'B3' | 'B4' | 'B5' | 'B6' | 'B7';
 export type FloorId = '0F' | UndergroundFloorId;
 
 export type Phase = 'prep' | 'window' | 'closed' | 'locked_out';
 
-export type ModalId = 'brain' | 'build' | 'workshop' | 'victory' | 'gameover' | null;
+export type ModalId = 'brain' | 'build' | 'workshop' | 'mountains' | 'victory' | 'gameover' | null;
 
 export type ResourceKey =
   | 'food'
@@ -85,7 +85,7 @@ export type B5RoomType = 'med_bay' | 'brain_cluster' | 'armory_vault';
 export type RoomType = B1RoomType | B2RoomType | B3RoomType | B4RoomType | B5RoomType;
 
 export type RockCellState = 'solid' | 'marked' | 'dug';
-export type RockOreType = 'stone' | 'scrap_vein' | 'crystal_vein';
+export type RockOreType = 'stone' | 'scrap_vein' | 'crystal_vein' | 'rare_vein';
 
 export interface RockCell {
   floor: UndergroundFloorId;
@@ -132,6 +132,7 @@ export interface RoomSlot {
   colSpan?: number;
   room: RoomType | null;
   enabled: boolean;
+  level?: number;
   fatigue?: number;
 }
 
@@ -195,7 +196,18 @@ export interface InteriorDefenseSlot {
   hp: number;
   maxHp: number;
   cooldown: number;
+  level?: number;
   fatigue: number;
+}
+
+export type MountainId = 'mt_main' | 'mt_iron' | 'mt_geo' | 'mt_glacier';
+export type MountainLinkStatus = 'undiscovered' | 'tunneling' | 'connected';
+
+export interface MountainNodeState {
+  id: MountainId;
+  status: MountainLinkStatus;
+  tunnelProgress: number;
+  tunnelLevel: number;
 }
 
 export type RaiderKind = 'rifleman' | 'breacher';
@@ -360,6 +372,9 @@ export interface ShelterState {
   bots?: ShelterBot[];
   botHubLevel?: number;
   plannedZones?: PlannedZone[];
+  mountainWidthTier?: number;
+  deepStrataTier?: number;
+  mountains?: MountainNodeState[];
   powerCapacity: number;
   powerLoad: number;
   batteryWh: number;

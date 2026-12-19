@@ -19,6 +19,7 @@ import type {
   InteriorDefenseSlot,
   LootNode,
   MonsterIntelEntry,
+  MountainNodeState,
   Resources,
   RockCell,
   RockOreType,
@@ -26,34 +27,57 @@ import type {
   ShelterBot,
   ShelterDecorState,
   SurvivorNpc,
+  UndergroundFloorId,
   WeatherKind,
   WeatherState,
   ZombieTier,
 } from './types';
 
+export function createRockCell(
+  floor: UndergroundFloorId,
+  col: number,
+  fIdx: number,
+): RockCell {
+  const maxHp = ROCK_FLOOR_HP[floor];
+  const baseScrap = ROCK_FLOOR_SCRAP[floor];
+  let oreType: RockOreType = 'stone';
+  if (col !== WORLD.ELEVATOR_COL) {
+    if ((col >= 16 || floor === 'B6' || floor === 'B7') && (fIdx * 11 + col * 3) % 7 === 0) {
+      oreType = 'rare_vein';
+    } else if ((fIdx * 17 + col * 7) % 11 === 0) {
+      oreType = 'crystal_vein';
+    } else if ((fIdx * 13 + col * 5) % 6 === 0) {
+      oreType = 'scrap_vein';
+    }
+  }
+  return {
+    floor,
+    col,
+    state: 'solid',
+    hp: maxHp,
+    maxHp,
+    yieldScrap: baseScrap,
+    oreType,
+  };
+}
+
 export function createDefaultRockGrid(): RockCell[] {
   const cells: RockCell[] = [];
   UNDERGROUND_FLOORS.forEach((floor, fIdx) => {
-    const maxHp = ROCK_FLOOR_HP[floor];
-    const baseScrap = ROCK_FLOOR_SCRAP[floor];
     for (let col = 0; col < WORLD.ROCK_COLS; col++) {
-      let oreType: RockOreType = 'stone';
-      if (col !== WORLD.ELEVATOR_COL) {
-        if ((fIdx * 17 + col * 7) % 11 === 0) oreType = 'crystal_vein';
-        else if ((fIdx * 13 + col * 5) % 6 === 0) oreType = 'scrap_vein';
-      }
-      cells.push({
-        floor,
-        col,
-        state: 'solid',
-        hp: maxHp,
-        maxHp,
-        yieldScrap: baseScrap,
-        oreType,
-      });
+      cells.push(createRockCell(floor, col, fIdx));
     }
   });
   return cells;
+}
+
+export function createDefaultMountains(): MountainNodeState[] {
+  return [
+    { id: 'mt_main', status: 'connected', tunnelProgress: 100, tunnelLevel: 1 },
+    { id: 'mt_iron', status: 'undiscovered', tunnelProgress: 0, tunnelLevel: 1 },
+    { id: 'mt_geo', status: 'undiscovered', tunnelProgress: 0, tunnelLevel: 1 },
+    { id: 'mt_glacier', status: 'undiscovered', tunnelProgress: 0, tunnelLevel: 1 },
+  ];
 }
 
 export function createDefaultBots(): ShelterBot[] {
@@ -365,7 +389,7 @@ export function createInitialState(seed = 20261219): GameState {
         active: false,
       },
       defenseFatigue: createDefaultDefenseFatigue(),
-      unlockedFloors: { B1: false, B2: false, B3: false, B4: false, B5: false },
+      unlockedFloors: { B1: false, B2: false, B3: false, B4: false, B5: false, B6: false, B7: false },
       mountainFortressMigrated: false,
       slots: createRoomSlots(),
       traps: [
@@ -378,6 +402,9 @@ export function createInitialState(seed = 20261219): GameState {
       bots: createDefaultBots(),
       botHubLevel: 1,
       plannedZones: [],
+      mountainWidthTier: 1,
+      deepStrataTier: 0,
+      mountains: createDefaultMountains(),
       powerCapacity: BASE_SHELTER_POWER_W,
       powerLoad: 0,
       batteryWh: 0,
@@ -629,6 +656,13 @@ export function deserializeState(raw: string): GameState | null {
     }
     if (!Array.isArray(shelter.plannedZones)) {
       shelter.plannedZones = [];
+    }
+    if (typeof shelter.unlockedFloors.B6 !== 'boolean') shelter.unlockedFloors.B6 = false;
+    if (typeof shelter.unlockedFloors.B7 !== 'boolean') shelter.unlockedFloors.B7 = false;
+    if (typeof shelter.mountainWidthTier !== 'number') shelter.mountainWidthTier = 1;
+    if (typeof shelter.deepStrataTier !== 'number') shelter.deepStrataTier = 0;
+    if (!Array.isArray(shelter.mountains) || shelter.mountains.length === 0) {
+      shelter.mountains = createDefaultMountains();
     }
     const baseIntel = createDefaultIntel();
     if (parsed.intel && typeof parsed.intel === 'object') {

@@ -5,6 +5,7 @@ import type {
   FloorId,
   InteriorDefenseKind,
   ModuleId,
+  MountainId,
   Resources,
   RoomType,
   SkillId,
@@ -15,6 +16,15 @@ import type {
 } from './types';
 
 export const UNDERGROUND_FLOORS: readonly UndergroundFloorId[] = ['B1', 'B2', 'B3', 'B4', 'B5'] as const;
+export const ALL_UNDERGROUND_FLOORS: readonly UndergroundFloorId[] = [
+  'B1',
+  'B2',
+  'B3',
+  'B4',
+  'B5',
+  'B6',
+  'B7',
+] as const;
 
 export const SAVE_VERSION = 1;
 export const STORAGE_KEY = 'mountain_fortress_save_v1';
@@ -49,6 +59,8 @@ export const WORLD = {
     B3: 600,
     B4: 800,
     B5: 1000,
+    B6: 1200,
+    B7: 1400,
   } satisfies Record<FloorId, number>,
   FLOOR_HEIGHT: 180,
   ZOOM_MIN: 0.42,
@@ -982,6 +994,8 @@ export const FLOOR_EXCAVATE_COST: Record<UndergroundFloorId, Partial<Resources>>
   B3: { scrap: 36, electronics: 4 },
   B4: { scrap: 52, electronics: 8, core: 1 },
   B5: { scrap: 72, electronics: 12, core: 2 },
+  B6: { scrap: 95, electronics: 16, core: 3, rarePart: 2 },
+  B7: { scrap: 130, electronics: 22, core: 5, rarePart: 4 },
 };
 
 export const ROCK_FLOOR_HP: Record<UndergroundFloorId, number> = {
@@ -990,6 +1004,8 @@ export const ROCK_FLOOR_HP: Record<UndergroundFloorId, number> = {
   B3: 155,
   B4: 195,
   B5: 240,
+  B6: 300,
+  B7: 380,
 };
 
 export const ROCK_FLOOR_SCRAP: Record<UndergroundFloorId, number> = {
@@ -998,7 +1014,129 @@ export const ROCK_FLOOR_SCRAP: Record<UndergroundFloorId, number> = {
   B3: 8,
   B4: 10,
   B5: 12,
+  B6: 16,
+  B7: 22,
 };
+
+export const ROOM_LEVEL_MULTS = [0, 1.0, 1.45, 2.0] as const;
+export const INTERIOR_DEFENSE_LEVEL_MULTS = [0, 1.0, 1.45, 2.0] as const;
+
+export const MOUNTAIN_WIDTH_TIERS = {
+  maxTier: 4,
+  cols: [0, 15, 20, 25, 30] as readonly number[],
+  names: [
+    '',
+    '山脚初始岩体 (15格)',
+    '山腹花岗岩区 (20格)',
+    '主峰矿脉核心 (25格)',
+    '全山脉完整岩体 (30格)',
+  ] as readonly string[],
+  costs: [
+    {},
+    {},
+    { scrap: 60, electronics: 12, core: 2 },
+    { scrap: 95, electronics: 18, core: 4, rarePart: 2 },
+    { scrap: 140, electronics: 26, core: 6, rarePart: 4 },
+  ] as readonly Partial<Resources>[],
+} as const;
+
+export const DEEP_STRATA_TIERS = {
+  maxTier: 2,
+  floors: [null, 'B6', 'B7'] as readonly (UndergroundFloorId | null)[],
+  names: ['', 'B6 · 地幔裂谷岩层', 'B7 · 远古地心晶层'] as readonly string[],
+  costs: [
+    {},
+    { scrap: 90, electronics: 18, core: 4, rarePart: 2 },
+    { scrap: 135, electronics: 26, core: 7, rarePart: 4 },
+  ] as readonly Partial<Resources>[],
+} as const;
+
+export interface MountainRangeDef {
+  id: MountainId;
+  name: string;
+  subtitle: string;
+  mapX: number;
+  mapY: number;
+  connectsFrom: MountainId | null;
+  tunnelCost: Partial<Resources>;
+  dailyResources: Partial<Resources>;
+  powerBonusW: number;
+  botSpeedBonus: number;
+  storageBonus: number;
+  gateArmorBonus: number;
+  desc: string;
+}
+
+export const MOUNTAIN_RANGES: Record<MountainId, MountainRangeDef> = {
+  mt_main: {
+    id: 'mt_main',
+    name: '苍狼主峰',
+    subtitle: '主堡垒母山系',
+    mapX: 18,
+    mapY: 54,
+    connectsFrom: null,
+    tunnelCost: {},
+    dailyResources: {},
+    powerBonusW: 0,
+    botSpeedBonus: 0,
+    storageBonus: 0,
+    gateArmorBonus: 0,
+    desc: '主避难所所在花岗岩主峰，支持横向拓宽至 30 列与 B1–B7 纵深岩层掘进',
+  },
+  mt_iron: {
+    id: 'mt_iron',
+    name: '铁脊矿峰',
+    subtitle: '重金属矿脉山系',
+    mapX: 50,
+    mapY: 32,
+    connectsFrom: 'mt_main',
+    tunnelCost: { scrap: 70, electronics: 14, core: 2 },
+    dailyResources: { scrap: 35, electronics: 8, rarePart: 2 },
+    powerBonusW: 0,
+    botSpeedBonus: 0.2,
+    storageBonus: 0,
+    gateArmorBonus: 0,
+    desc: '打通地下磁浮采矿通道后，每夜源源不断输送废料+35/电子+8/残骸+2，全基地机器人提速 +20%',
+  },
+  mt_geo: {
+    id: 'mt_geo',
+    name: '炽心火山系',
+    subtitle: '地热能源山系',
+    mapX: 52,
+    mapY: 76,
+    connectsFrom: 'mt_main',
+    tunnelCost: { scrap: 85, electronics: 18, core: 4, rarePart: 2 },
+    dailyResources: { water: 4 },
+    powerBonusW: 120,
+    botSpeedBonus: 0,
+    storageBonus: 0,
+    gateArmorBonus: 0,
+    desc: '打通隔热地热输电通道后，永久提供 +120W 跨山电力与 +4 净水/天',
+  },
+  mt_glacier: {
+    id: 'mt_glacier',
+    name: '凛冬冰晶峰',
+    subtitle: '极寒战略山系',
+    mapX: 84,
+    mapY: 50,
+    connectsFrom: 'mt_iron',
+    tunnelCost: { scrap: 110, electronics: 24, core: 6, rarePart: 4 },
+    dailyResources: { core: 4, gold: 60, food: 4 },
+    powerBonusW: 0,
+    botSpeedBonus: 0,
+    storageBonus: 0.5,
+    gateArmorBonus: 0.15,
+    desc: '连通深岩战略秘道后，每夜输送晶核+4/金币+60/食物+4，全基地仓储上限 +50%，外闸受击减伤 +15%',
+  },
+};
+
+export const TUNNEL_LEVEL_MULTS = [0, 1.0, 1.5, 2.2] as const;
+export const TUNNEL_UPGRADE_COSTS: readonly Partial<Resources>[] = [
+  {},
+  {},
+  { scrap: 65, electronics: 15, core: 3 },
+  { scrap: 110, electronics: 24, core: 6, rarePart: 3 },
+];
 
 export const LIGHTNING_ZOMBIE_STRIKE_CHANCE = 0.12;
 export const LIGHTNING_ZOMBIE_DMG = 240;
@@ -1079,6 +1217,26 @@ export const FLOOR_TEMPLATES: Record<UndergroundFloorId, FloorTemplateDef> = {
     floor: 'B5',
     name: 'B5 秘密科研战备模板',
     desc: '3格医疗隔离舱 + 3格智脑超算阵列 + 3格战备军火库',
+    zones: [
+      { colStart: 1, colSpan: 3, room: 'med_bay' },
+      { colStart: 7, colSpan: 3, room: 'brain_cluster' },
+      { colStart: 10, colSpan: 3, room: 'armory_vault' },
+    ],
+  },
+  B6: {
+    floor: 'B6',
+    name: 'B6 深渊裂谷产能模板',
+    desc: '地幔裂谷高能阵列：3格地热核心 + 3格辐射过滤 + 3格超级电容（享1.25x深层加成）',
+    zones: [
+      { colStart: 1, colSpan: 3, room: 'geothermal_reactor' },
+      { colStart: 7, colSpan: 3, room: 'rad_scrubber' },
+      { colStart: 10, colSpan: 3, room: 'super_capacitor' },
+    ],
+  },
+  B7: {
+    floor: 'B7',
+    name: 'B7 地心超算终极模板',
+    desc: '地心终极核心层：3格医疗隔离 + 3格智脑超算 + 3格战备军火库（享1.25x深层加成）',
     zones: [
       { colStart: 1, colSpan: 3, room: 'med_bay' },
       { colStart: 7, colSpan: 3, room: 'brain_cluster' },

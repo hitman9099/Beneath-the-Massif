@@ -9,15 +9,19 @@ import {
   LIGHTNING_SPLASH_DMG,
   LIGHTNING_ZOMBIE_DMG,
   LIGHTNING_ZOMBIE_STRIKE_CHANCE,
+  MOUNTAIN_RANGES,
+  MOUNTAIN_WIDTH_TIERS,
   ROOMS,
   ROOM_DOMAIN,
   ROOM_FATIGUE_CLOSED_PER_SEC,
   ROOM_FATIGUE_WINDOW_PER_SEC,
+  ROOM_LEVEL_MULTS,
   SURVIVOR_DAILY_FOOD,
   SURVIVOR_DAILY_WATER,
   SURVIVOR_EXTRA_FOOD,
   SURVIVOR_EXTRA_WATER,
   TIMING,
+  TUNNEL_LEVEL_MULTS,
   TURRET_POWER_W,
   WEATHER_META,
   WORLD,
@@ -32,6 +36,7 @@ import {
   createDefaultDecor,
   createDefaultDefenseFatigue,
   createDefaultInteriorDefenses,
+  createDefaultMountains,
   createDefaultRockGrid,
   createDefaultWeather,
   emptyResources,
@@ -50,6 +55,65 @@ import type {
   UndergroundFloorId,
   WeatherKind,
 } from './types';
+
+export function getRoomLevelMult(slot: Pick<RoomSlot, 'level'>): number {
+  const lvl = Math.max(1, Math.min(3, slot.level ?? 1));
+  return ROOM_LEVEL_MULTS[lvl] ?? 1.0;
+}
+
+export function getFloorDepthMult(floor: UndergroundFloorId): number {
+  return floor === 'B6' || floor === 'B7' ? 1.25 : 1.0;
+}
+
+export function getActiveRockCols(state: GameState): number {
+  const tier = Math.max(1, Math.min(MOUNTAIN_WIDTH_TIERS.maxTier, state.shelter.mountainWidthTier ?? 1));
+  return MOUNTAIN_WIDTH_TIERS.cols[tier] ?? WORLD.ROCK_COLS;
+}
+
+export function getActiveUndergroundFloors(state: GameState): UndergroundFloorId[] {
+  const floors: UndergroundFloorId[] = ['B1', 'B2', 'B3', 'B4', 'B5'];
+  const dt = state.shelter.deepStrataTier ?? 0;
+  if (dt >= 1) floors.push('B6');
+  if (dt >= 2) floors.push('B7');
+  return floors;
+}
+
+export interface MountainAggregateBonus {
+  powerBonusW: number;
+  botSpeedBonus: number;
+  storageBonus: number;
+  gateArmorBonus: number;
+  dailyResources: Partial<Record<ResourceKey, number>>;
+}
+
+export function getMountainBonusState(state: GameState): MountainAggregateBonus {
+  const dailyResources: Partial<Record<ResourceKey, number>> = {};
+  let powerBonusW = 0;
+  let botSpeedBonus = 0;
+  let storageBonus = 0;
+  let gateArmorBonus = 0;
+
+  for (const m of state.shelter.mountains ?? []) {
+    if (m.status !== 'connected') continue;
+    const def = MOUNTAIN_RANGES[m.id];
+    const tMult = TUNNEL_LEVEL_MULTS[Math.max(1, Math.min(3, m.tunnelLevel ?? 1))] ?? 1.0;
+    powerBonusW += def.powerBonusW * tMult;
+    botSpeedBonus += def.botSpeedBonus * tMult;
+    storageBonus += def.storageBonus * tMult;
+    gateArmorBonus += def.gateArmorBonus * (tMult >= 2 ? 1.35 : 1.0);
+    for (const [k, v] of Object.entries(def.dailyResources) as [ResourceKey, number][]) {
+      dailyResources[k] = (dailyResources[k] ?? 0) + (v ?? 0) * tMult;
+    }
+  }
+
+  return {
+    powerBonusW,
+    botSpeedBonus,
+    storageBonus,
+    gateArmorBonus: Math.min(0.45, gateArmorBonus),
+    dailyResources,
+  };
+}
 
 export function getSlotAreaMult(slot: Pick<RoomSlot, 'colSpan'>): number {
   const span = slot.colSpan ?? 2;
@@ -429,6 +493,10 @@ export function computeShelterMetrics(state: GameState): ShelterMetrics {
   const rescuedSurvivors = (state.survivors ?? []).filter((s) => s.rescued);
   const farmingCount = rescuedSurvivors.filter((s) => s.role === 'farming').length;
   const powerCount = rescuedSurvivors.filter((s) => s.role === 'power').length;
+  const mtBonus = getMountainBonusState(state);
+  powerCapacity += mtBonus.powerBonusW;
+  roomWater += mtBonus.dailyResources.water ?? 0;
+  roomFood += mtBonus.dailyResources.food ?? 0;
 
   for (const slot of state.shelter.slots) {
     if (!slot.room || !slot.enabled) continue;
@@ -437,21 +505,24 @@ export function computeShelterMetrics(state: GameState): ShelterMetrics {
 
     const def = ROOMS[slot.room];
     const areaMult = getSlotAreaMult(slot);
+    const lvlMult = getRoomLevelMult(slot);
+    const deepMult = getFloorDepthMult(slot.floor);
+    const roomScale = areaMult * lvlMult * deepMult;
     const farmMult = ROOM_DOMAIN[slot.room] === 'farming' ? 1 + farmingCount * 0.25 : 1;
     const powMult = def.powerW < 0 ? 1 + powerCount * 0.15 : 1;
-    if (def.powerW < 0) powerCapacity += (-def.powerW) * eff * powMult * areaMult;
+    if (def.powerW < 0) powerCapacity += (-def.powerW) * eff * powMult * roomScale;
     else powerLoad += def.powerW * eff;
 
-    if (def.vent < 0) ventCapacity += (-def.vent) * eff * areaMult;
+    if (def.vent < 0) ventCapacity += (-def.vent) * eff * roomScale;
     else ventLoad += def.vent * eff;
 
-    batteryMaxWh += def.batteryWh * eff * areaMult;
-    roomWater += (def.waterPerDay > 0 ? def.waterPerDay * farmMult * areaMult : def.waterPerDay) * eff;
-    roomFood += (def.foodPerDay > 0 ? def.foodPerDay * farmMult * areaMult : def.foodPerDay) * eff;
+    batteryMaxWh += def.batteryWh * eff * roomScale;
+    roomWater += (def.waterPerDay > 0 ? def.waterPerDay * farmMult * roomScale : def.waterPerDay) * eff;
+    roomFood += (def.foodPerDay > 0 ? def.foodPerDay * farmMult * roomScale : def.foodPerDay) * eff;
 
-    if (slot.room === 'warehouse') warehouseCount += areaMult;
-    if (slot.room === 'armory_vault') armoryVaultCount += areaMult;
-    if (slot.room === 'living_pod') livingPodCount += areaMult;
+    if (slot.room === 'warehouse') warehouseCount += roomScale;
+    if (slot.room === 'armory_vault') armoryVaultCount += roomScale;
+    if (slot.room === 'living_pod') livingPodCount += roomScale;
     if (slot.room === 'scrap_sorter') scrapSorterCount += 1;
     if (slot.room === 'workshop') hasWorkshop = true;
   }
@@ -498,7 +569,7 @@ export function computeShelterMetrics(state: GameState): ShelterMetrics {
     ventLoad,
     waterNetPerDay,
     foodNetPerDay,
-    storageCapMultiplier: 1 + warehouseCount * 0.6 + armoryVaultCount * 0.8,
+    storageCapMultiplier: 1 + warehouseCount * 0.6 + armoryVaultCount * 0.8 + mtBonus.storageBonus,
     scrapBonus: 1 + scrapSorterCount * 0.25,
     repairDiscount: hasWorkshop ? 0.3 : 0,
     netDaysWater,
@@ -663,6 +734,11 @@ export function triggerDeathRewind(state: GameState, reason: string): void {
   const preservedPlannedZones = JSON.parse(
     JSON.stringify(state.shelter.plannedZones ?? []),
   );
+  const preservedWidthTier = state.shelter.mountainWidthTier ?? 1;
+  const preservedDeepTier = state.shelter.deepStrataTier ?? 0;
+  const preservedMountains = JSON.parse(
+    JSON.stringify(state.shelter.mountains ?? createDefaultMountains()),
+  );
   const preservedRaidDay = state.raiderRaidDay ?? 0;
   const preservedVictory = JSON.parse(JSON.stringify(state.victory));
   const preservedSmoke = state.player.smokeCount;
@@ -703,6 +779,9 @@ export function triggerDeathRewind(state: GameState, reason: string): void {
   state.shelter.bots = preservedBots;
   state.shelter.botHubLevel = preservedBotHubLevel;
   state.shelter.plannedZones = preservedPlannedZones;
+  state.shelter.mountainWidthTier = preservedWidthTier;
+  state.shelter.deepStrataTier = preservedDeepTier;
+  state.shelter.mountains = preservedMountains;
   state.raiderRaidDay = preservedRaidDay;
   state.victory = preservedVictory;
   state.day = currentDay;
@@ -994,45 +1073,61 @@ export function stepSimulation(
         const eff = getFacilityEfficiency(slot.fatigue ?? 0);
         if (eff <= 0) continue;
         const def = ROOMS[slot.room];
-        const areaMult = getSlotAreaMult(slot);
+        const roomScale =
+          getSlotAreaMult(slot) * getRoomLevelMult(slot) * getFloorDepthMult(slot.floor);
         const farmMult = ROOM_DOMAIN[slot.room] === 'farming' ? 1 + farmingCount * 0.25 : 1;
         if (def.waterPerDay > 0) {
-          state.resources.water += def.waterPerDay * farmMult * areaMult * eff * dayFrac;
+          state.resources.water += def.waterPerDay * farmMult * roomScale * eff * dayFrac;
         } else if (def.waterPerDay < 0) {
           const needed = Math.abs(def.waterPerDay) * eff * dayFrac;
           if (state.resources.water >= needed * 0.1) {
             state.resources.water = Math.max(0, state.resources.water - needed);
-            state.resources.food += def.foodPerDay * farmMult * areaMult * eff * dayFrac;
+            state.resources.food += def.foodPerDay * farmMult * roomScale * eff * dayFrac;
           }
           continue;
         }
         if (def.foodPerDay > 0) {
-          state.resources.food += def.foodPerDay * farmMult * areaMult * eff * dayFrac;
+          state.resources.food += def.foodPerDay * farmMult * roomScale * eff * dayFrac;
         }
         if (slot.room === 'brain_cluster') {
           state.resources.scrap = Math.min(
             Math.round(BASE_STORAGE_CAPS.scrap * metrics.storageCapMultiplier),
-            state.resources.scrap + 12 * areaMult * eff * dayFrac,
+            state.resources.scrap + 12 * roomScale * eff * dayFrac,
           );
           state.resources.electronics = Math.min(
             Math.round(BASE_STORAGE_CAPS.electronics * metrics.storageCapMultiplier),
-            state.resources.electronics + 3 * areaMult * eff * dayFrac,
+            state.resources.electronics + 3 * roomScale * eff * dayFrac,
           );
           state.resources.core = Math.min(
             Math.round(BASE_STORAGE_CAPS.core * metrics.storageCapMultiplier),
-            state.resources.core + 1 * areaMult * eff * dayFrac,
+            state.resources.core + 1 * roomScale * eff * dayFrac,
           );
         } else if (slot.room === 'armory_vault') {
           state.resources.ammo = Math.min(
             Math.round(BASE_STORAGE_CAPS.ammo * metrics.storageCapMultiplier),
-            state.resources.ammo + 18 * areaMult * eff * dayFrac,
+            state.resources.ammo + 18 * roomScale * eff * dayFrac,
           );
         }
       }
 
+      const mtDaily = getMountainBonusState(state).dailyResources;
+      for (const [k, v] of Object.entries(mtDaily) as [ResourceKey, number][]) {
+        if ((v ?? 0) <= 0) continue;
+        const cap = Math.round(BASE_STORAGE_CAPS[k] * metrics.storageCapMultiplier);
+        state.resources[k] = Math.min(cap, state.resources[k] + v * dayFrac);
+      }
+
       const medBayPower = state.shelter.slots
         .filter((s) => s.enabled && s.room === 'med_bay')
-        .reduce((acc, s) => acc + getFacilityEfficiency(s.fatigue ?? 0) * getSlotAreaMult(s), 0);
+        .reduce(
+          (acc, s) =>
+            acc +
+            getFacilityEfficiency(s.fatigue ?? 0) *
+              getSlotAreaMult(s) *
+              getRoomLevelMult(s) *
+              getFloorDepthMult(s.floor),
+          0,
+        );
       if (medBayPower > 0 && state.player.x >= 0) {
         state.player.hp = Math.min(state.player.maxHp, state.player.hp + 5 * medBayPower * simDt);
         if (state.player.neuralShockDays > 0) {
@@ -1189,19 +1284,48 @@ function moveBotToward(
   return true;
 }
 
-const FLOOR_RANK: Record<UndergroundFloorId, number> = { B1: 1, B2: 2, B3: 3, B4: 4, B5: 5 };
+const FLOOR_RANK: Record<UndergroundFloorId, number> = {
+  B1: 1,
+  B2: 2,
+  B3: 3,
+  B4: 4,
+  B5: 5,
+  B6: 6,
+  B7: 7,
+};
 
-/** Advances autonomous engineering bots: rock excavation (Priority 1) & equipment maintenance (Priority 2). */
+/** Advances autonomous engineering bots: rock excavation (Priority 1), mountain tunnels & maintenance. */
 export function stepShelterBots(state: GameState, dt: number): void {
   if (!state.shelter.rockGrid) state.shelter.rockGrid = createDefaultRockGrid();
   if (!state.shelter.bots) state.shelter.bots = createDefaultBots();
   if (typeof state.shelter.botHubLevel !== 'number') state.shelter.botHubLevel = 1;
   if (!state.shelter.plannedZones) state.shelter.plannedZones = [];
+  if (!state.shelter.mountains) state.shelter.mountains = createDefaultMountains();
 
+  const mtBonus = getMountainBonusState(state);
   const speedMult =
-    BOT_HUB_TIERS.speedMult[Math.max(1, Math.min(4, state.shelter.botHubLevel))] ?? 1.0;
+    (BOT_HUB_TIERS.speedMult[Math.max(1, Math.min(4, state.shelter.botHubLevel))] ?? 1.0) *
+    (1 + mtBonus.botSpeedBonus);
   const claimedCells = new Set<string>();
   const claimedMaint = new Set<string>();
+
+  for (const m of state.shelter.mountains) {
+    if (m.status === 'tunneling') {
+      const rate = (8 + state.shelter.bots.length * 4) * speedMult;
+      m.tunnelProgress = Math.min(100, m.tunnelProgress + rate * dt);
+      if (m.tunnelProgress >= 100) {
+        m.status = 'connected';
+        m.tunnelProgress = 100;
+        state.audioQueue.push('gate_lock_safe');
+        pushLog(
+          state,
+          'info',
+          `🚇 跨山隧道贯通！【${MOUNTAIN_RANGES[m.id].name}】已正式接入山系通道网络，跨山补给与加成生效！`,
+        );
+        computeShelterMetrics(state);
+      }
+    }
+  }
 
   for (const bot of state.shelter.bots) {
     bot.animPhase = (bot.animPhase ?? 0) + dt * 6.5 * speedMult;
@@ -1267,6 +1391,11 @@ export function stepShelterBots(state: GameState, dt: number): void {
             addRes('gold', 15);
             popText = `💎 晶核矿 +1晶 +15金`;
             pushLog(state, 'info', `${bot.name} 在 ${cell.floor}-${cell.col + 1} 发掘出罕见晶核矿脉（+1晶核、+15金币）！`);
+          } else if (cell.oreType === 'rare_vein') {
+            addRes('rarePart', 2);
+            addRes('scrap', 15);
+            popText = `💠 珍稀残骸 +2残 +15废`;
+            pushLog(state, 'info', `${bot.name} 在 ${cell.floor}-${cell.col + 1} 深层岩脉采出稀缺高阶残骸（+2高阶残骸、+15废料）！`);
           }
           if (firstBreach) {
             pushLog(state, 'info', `${bot.name} 已率先掘通地下 ${cell.floor} 层并贯通电梯井！`);

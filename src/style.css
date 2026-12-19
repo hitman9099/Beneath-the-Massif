@@ -697,3 +697,58 @@ html, body {
 .radar-dot.z-boss { width: 8px; height: 8px; background: #ef4444; box-shadow: 0 0 7px #ef4444; z-index: 2; }
 .radar-dot.r-raider { width: 6px; height: 6px; background: #fb923c; box-shadow: 0 0 6px #ef4444; z-index: 2; }
 .radar-dot.surv-sos { width: 6px; height: 6px; background: #34d399; box-shadow: 0 0 6px #34d399; }
+
+.mountain-map {
+  position: relative;
+  height: 210px;
+  border-radius: 10px;
+  background: radial-gradient(circle at 22% 52%, rgba(56, 189, 248, 0.14), rgba(15, 23, 42, 0.96) 72%);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  overflow: hidden;
+  margin-bottom: 12px;
+}
+
+.mountain-lines {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.mt-node {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 11px;
+  text-align: center;
+  min-width: 122px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1.5px solid #475569;
+  color: #cbd5e1;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+}
+
+.mt-node.mt-connected {
+  border-color: #38bdf8;
+  color: #e0f2fe;
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.3);
+}
+
+.mt-node.mt-tunneling {
+  border-color: #f59e0b;
+  color: #fde68a;
+  box-shadow: 0 0 14px rgba(245, 158, 11, 0.35);
+}
+
+.mt-node.mt-undiscovered {
+  border-style: dashed;
+  opacity: 0.72;
+}
+
+.mt-node strong {
+  display: block;
+  font-size: 12px;
+  margin-bottom: 2px;
+}

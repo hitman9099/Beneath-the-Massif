@@ -3,12 +3,18 @@ import {
   DEFENSE_TIERS,
   GATE_ARMOR_MULT,
   INTERIOR_DEFENSES,
+  INTERIOR_DEFENSE_LEVEL_MULTS,
   WEAPONS,
   WORLD,
   ZOMBIE_TYPES,
 } from '../core/constants';
 import { nextRandom, randInt, randRange } from '../core/rng';
-import { computeIntruderAlert, getFacilityEfficiency, pushLog } from '../core/simulation';
+import {
+  computeIntruderAlert,
+  getFacilityEfficiency,
+  getMountainBonusState,
+  pushLog,
+} from '../core/simulation';
 import { createDefaultDefenseFatigue } from '../core/state';
 import type {
   CombatEvents,
@@ -86,19 +92,22 @@ export function computeGateHitDamage(
   gateLevel = 1,
   mountainMigrated = false,
   quantumShield = false,
+  glacierBonus = 0,
 ): number {
   const armorFactor = isIsolationGate
     ? DEFENSE_TIERS.isolation_gate.armorFactor[Math.max(1, Math.min(3, gateLevel))] ?? 0.65
     : DEFENSE_TIERS.outer_gate.armorFactor[Math.max(1, Math.min(4, gateLevel))] ?? 1.0;
   const rockFactor = mountainMigrated ? 0.55 : 1.0;
   const shieldFactor = quantumShield ? 0.75 : 1.0;
+  const networkFactor = Math.max(0.5, 1 - glacierBonus);
   return (
     z.damage *
     ZOMBIE_TYPES[z.tier].corrodeMult *
     GATE_ARMOR_MULT[z.tier] *
     armorFactor *
     rockFactor *
-    shieldFactor
+    shieldFactor *
+    networkFactor
   );
 }
 
@@ -1011,6 +1020,7 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
         state.shelter.outerGateLevel ?? 1,
         Boolean(state.shelter.mountainFortressMigrated),
         Boolean(state.tech.modules.quantum_shield),
+        getMountainBonusState(state).gateArmorBonus,
       );
       state.shelter.outerGateHp = Math.max(0, state.shelter.outerGateHp - dmg);
       events.gateBanged = true;
@@ -1051,6 +1061,7 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
         state.shelter.isolationGateLevel ?? 1,
         Boolean(state.shelter.mountainFortressMigrated),
         Boolean(state.tech.modules.quantum_shield),
+        getMountainBonusState(state).gateArmorBonus,
       );
       state.shelter.isolationGateHp = Math.max(0, state.shelter.isolationGateHp - dmg);
       events.gateBanged = true;
@@ -1453,13 +1464,14 @@ function stepInteriorDefenses(
     if (state.shelter.blackout || eff <= 0 || idef.cooldown > 0) continue;
 
     const def = INTERIOR_DEFENSES[idef.kind];
+    const lvlMult = INTERIOR_DEFENSE_LEVEL_MULTS[Math.max(1, Math.min(3, idef.level ?? 1))] ?? 1;
     const inRange = getSameZoneIntruders(idef.x, def.range);
     if (inRange.length === 0) continue;
 
     idef.cooldown = def.cd;
     if (idef.kind === 'auto_sentry') {
       const target = inRange[0];
-      const dmg = Math.max(1, Math.round(def.dmg * secBonus.dmgMult * orbitalMult * eff));
+      const dmg = Math.max(1, Math.round(def.dmg * lvlMult * secBonus.dmgMult * orbitalMult * eff));
       target.hp -= dmg;
       target.hurtTimer = 0.16;
       idef.fatigue = Math.min(100, (idef.fatigue ?? 0) + 1.2);
@@ -1482,7 +1494,7 @@ function stepInteriorDefenses(
       state.audioQueue.push('turret_shot');
     } else if (idef.kind === 'laser_tripwire') {
       const target = inRange[0];
-      const dmg = Math.max(1, Math.round(def.dmg * orbitalMult * eff));
+      const dmg = Math.max(1, Math.round(def.dmg * lvlMult * orbitalMult * eff));
       target.hp -= dmg;
       target.hurtTimer = 0.2;
       if (target.isZombie) {
@@ -1509,7 +1521,7 @@ function stepInteriorDefenses(
       });
       state.audioQueue.push('laser_fire');
     } else if (idef.kind === 'tesla_coil') {
-      const dmg = Math.max(1, Math.round(def.dmg * secBonus.dmgMult * orbitalMult * eff));
+      const dmg = Math.max(1, Math.round(def.dmg * lvlMult * secBonus.dmgMult * orbitalMult * eff));
       for (const target of inRange.slice(0, 3)) {
         target.hp -= dmg;
         target.hurtTimer = 0.16;
@@ -1626,6 +1638,7 @@ function stepRaiders(state: GameState, dt: number): void {
   const outerPassable = state.shelter.outerGateOpen || state.shelter.outerGateBreached;
   const rockFactor = state.shelter.mountainFortressMigrated ? 0.55 : 1.0;
   const shieldFactor = state.tech.modules.quantum_shield ? 0.75 : 1.0;
+  const glacierFactor = Math.max(0.5, 1 - getMountainBonusState(state).gateArmorBonus);
 
   for (const r of state.raiders) {
     r.fireCd = Math.max(0, r.fireCd - dt);
@@ -1766,7 +1779,7 @@ function stepRaiders(state: GameState, dt: number): void {
       r.fireCd = 1.3;
       const armorFactor =
         DEFENSE_TIERS.outer_gate.armorFactor[Math.max(1, Math.min(4, state.shelter.outerGateLevel ?? 1))] ?? 1.0;
-      const dmg = (r.kind === 'breacher' ? 28 : 9) * armorFactor * rockFactor * shieldFactor;
+      const dmg = (r.kind === 'breacher' ? 28 : 9) * armorFactor * rockFactor * shieldFactor * glacierFactor;
       state.shelter.outerGateHp = Math.max(0, state.shelter.outerGateHp - dmg);
       state.gateImpactTimer = 0.2;
       state.audioQueue.push('door_bang');
@@ -1787,7 +1800,7 @@ function stepRaiders(state: GameState, dt: number): void {
       r.fireCd = 1.3;
       const isoFactor =
         DEFENSE_TIERS.isolation_gate.armorFactor[Math.max(1, Math.min(3, state.shelter.isolationGateLevel ?? 1))] ?? 0.65;
-      const dmg = (r.kind === 'breacher' ? 26 : 8) * isoFactor * rockFactor * shieldFactor;
+      const dmg = (r.kind === 'breacher' ? 26 : 8) * isoFactor * rockFactor * shieldFactor * glacierFactor;
       state.shelter.isolationGateHp = Math.max(0, state.shelter.isolationGateHp - dmg);
       state.audioQueue.push('door_bang');
       if (state.shelter.isolationGateHp <= 0) {
