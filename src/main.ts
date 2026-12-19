@@ -1,0 +1,278 @@
+import './style.css';
+import { AssetRegistry } from './assets/manifest';
+import { SoundEngine } from './audio/soundEngine';
+import { WORLD } from './core/constants';
+import {
+  clampDt,
+  pushLog,
+  startWindowPhase,
+  stepSimulation,
+  toggleFastForward,
+} from './core/simulation';
+import { createInitialState, loadOrCreateState, saveState } from './core/state';
+import type { GameState, WeaponId } from './core/types';
+import { InputController } from './input/inputController';
+import { HudManager } from './render/hud';
+import { WorldRenderer } from './render/worldRenderer';
+import { stepCombat } from './systems/combat';
+import {
+  buildRoom,
+  buildTurret,
+  commitWindowEarly,
+  craftSupplies,
+  craftWeapon,
+  demolishRoom,
+  excavateFloor,
+  repairStructure,
+  restAtCot,
+  stepPlayerMovementAndLooting,
+  toggleIsolationGate,
+  toggleOuterGate,
+  toggleRoomEnabled,
+  unlockBlueprint,
+  unlockModule,
+  unlockSkill,
+} from './systems/shelter';
+
+declare global {
+  interface Window {
+    __stepFrame?: (dt: number) => void;
+    __getState?: () => GameState;
+  }
+}
+
+const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
+const params = new URLSearchParams(window.location.search);
+const isCaptureMode = params.has('capture');
+
+let state = loadOrCreateState(window.localStorage, window.location.search);
+const assets = new AssetRegistry();
+const sound = new SoundEngine(assets);
+const renderer = new WorldRenderer(canvas, assets);
+
+if (!isCaptureMode) {
+  void assets.preloadAll();
+}
+
+const hud = new HudManager({
+  onSkipPrep: () => {
+    if (state.phase === 'prep') {
+      startWindowPhase(state);
+      saveNow();
+    }
+  },
+  onCommitWindow: () => {
+    const res = commitWindowEarly(state);
+    if (!res.ok && res.reason) pushLog(state, 'warn', res.reason);
+    saveNow();
+  },
+  onToggleFastForward: () => {
+    toggleFastForward(state);
+  },
+  onToggleMute: () => {
+    state.muted = !state.muted;
+    sound.setMuted(state.muted);
+    saveNow();
+  },
+  onOpenModal: (modal, slotId = null) => {
+    if (modal && modal !== 'victory' && state.player.x < 0) {
+      pushLog(state, 'warn', '请先回到避难所内再操作终端');
+      return;
+    }
+    state.activeModal = modal;
+    state.activeBuildSlotId = slotId ?? null;
+  },
+  onUnlockSkill: (id) => {
+    const r = unlockSkill(state, id);
+    saveNow();
+    return r;
+  },
+  onUnlockBlueprint: (id) => {
+    const r = unlockBlueprint(state, id);
+    saveNow();
+    return r;
+  },
+  onUnlockModule: (id) => {
+    const r = unlockModule(state, id);
+    saveNow();
+    return r;
+  },
+  onExcavateFloor: (floor) => {
+    const r = excavateFloor(state, floor);
+    saveNow();
+    return r;
+  },
+  onBuildRoom: (slotId, room) => {
+    const r = buildRoom(state, slotId, room);
+    saveNow();
+    return r;
+  },
+  onDemolishRoom: (slotId) => {
+    const r = demolishRoom(state, slotId);
+    saveNow();
+    return r;
+  },
+  onToggleRoom: (slotId) => {
+    const r = toggleRoomEnabled(state, slotId);
+    saveNow();
+    return r;
+  },
+  onCraftWeapon: (id) => {
+    const r = craftWeapon(state, id);
+    saveNow();
+    return r;
+  },
+  onCraftSupplies: (kind) => {
+    const r = craftSupplies(state, kind);
+    saveNow();
+    return r;
+  },
+  onBuildTurret: () => {
+    const r = buildTurret(state);
+    saveNow();
+    return r;
+  },
+  onRepair: (target) => {
+    const r = repairStructure(state, target);
+    saveNow();
+    return r;
+  },
+  onToggleIsolationGate: () => {
+    const r = toggleIsolationGate(state);
+    saveNow();
+    return r;
+  },
+  onContinueEndless: () => {
+    state.victory.continuingEndless = true;
+    state.activeModal = null;
+    startWindowPhase(state);
+    saveNow();
+  },
+  onRestartNew: () => {
+    state = createInitialState(state.seed + 1);
+    saveNow();
+  },
+  getZoom: () => renderer.getZoom(),
+});
+
+function saveNow(): void {
+  if (!isCaptureMode) {
+    saveState(window.localStorage, state);
+  }
+}
+
+function handleQuickKey(code: string): void {
+  if (code === 'Escape') {
+    if (state.activeModal !== null && state.activeModal !== 'victory') {
+      state.activeModal = null;
+      state.activeBuildSlotId = null;
+    }
+    return;
+  }
+
+  if (code === 'KeyB') {
+    if (state.player.x >= 0) {
+      state.activeModal = state.activeModal === 'brain' ? null : 'brain';
+      state.activeBuildSlotId = null;
+    }
+    return;
+  }
+
+  const weaponMap: Record<string, WeaponId> = {
+    Digit1: 'pistol',
+    Digit2: 'crossbow',
+    Digit3: 'shotgun',
+    Digit4: 'pulse',
+  };
+  if (weaponMap[code]) {
+    const w = weaponMap[code];
+    if (state.tech.craftedWeapons[w]) {
+      state.player.weapon = w;
+      state.player.reloadTimer = 0;
+    }
+    return;
+  }
+
+  if (code === 'KeyE') {
+    if (state.activeModal !== null) return;
+    const x = state.player.x;
+    if (state.player.floor === '0F') {
+      if (Math.abs(x - WORLD.OUTER_GATE_X) <= 55 && state.phase === 'window') {
+        const res = toggleOuterGate(state);
+        if (!res.ok && res.reason) pushLog(state, 'warn', res.reason);
+        saveNow();
+      } else if (
+        state.tech.modules.turret_isolation &&
+        Math.abs(x - WORLD.ISOLATION_GATE_X) <= 55
+      ) {
+        const res = toggleIsolationGate(state);
+        if (!res.ok && res.reason) pushLog(state, 'warn', res.reason);
+        saveNow();
+      } else if (Math.abs(x - WORLD.BRAIN_X) <= 60) {
+        state.activeModal = 'brain';
+      } else if (Math.abs(x - WORLD.COT_X) <= 60) {
+        restAtCot(state, state.phase === 'closed' || state.phase === 'prep');
+      } else if (Math.abs(x - WORLD.MONITOR_X) <= 50) {
+        state.activeModal = 'workshop';
+      }
+    } else {
+      const slot = state.shelter.slots.find(
+        (s) => s.floor === state.player.floor && Math.abs(s.x - x) <= 68,
+      );
+      if (slot) {
+        state.activeBuildSlotId = slot.id;
+        state.activeModal = 'build';
+      }
+    }
+  }
+}
+
+const inputController = new InputController(
+  canvas,
+  renderer,
+  () => sound.unlock(),
+  handleQuickKey,
+);
+
+window.addEventListener('resize', () => renderer.resize());
+window.addEventListener('beforeunload', saveNow);
+
+let autosaveAcc = 0;
+let lastPhase = state.phase;
+
+function tickFrame(rawDt: number): void {
+  const dt = clampDt(rawDt);
+  const input = inputController.readInput(state);
+  stepSimulation(state, dt, input);
+  stepPlayerMovementAndLooting(state, dt, input);
+  stepCombat(state, dt, input);
+  sound.updateMix(state);
+  renderer.render(state, dt || 0.016);
+  hud.render(state);
+
+  if (state.phase !== lastPhase) {
+    lastPhase = state.phase;
+    saveNow();
+  }
+  autosaveAcc += dt;
+  if (autosaveAcc >= 5) {
+    autosaveAcc = 0;
+    saveNow();
+  }
+}
+
+if (isCaptureMode) {
+  window.__stepFrame = (dt: number) => tickFrame(dt);
+  window.__getState = () => state;
+  renderer.render(state, 0.016);
+  hud.render(state);
+} else {
+  let prevTime = performance.now();
+  const loop = (now: number) => {
+    const rawDt = (now - prevTime) / 1000;
+    prevTime = now;
+    tickFrame(rawDt);
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+}
