@@ -115,8 +115,22 @@ export class WorldRenderer {
     const bgImg = this.assets.getImage('bg_ruins_parallax');
     if (bgImg) {
       ctx.save();
-      ctx.globalAlpha = 0.45;
-      ctx.drawImage(bgImg, -2500 + this.camX * 0.25, -420, 2500, 420);
+      ctx.globalAlpha = 0.72;
+      const tileW = 1024;
+      const tileH = 384;
+      const parallaxX = this.camX * 0.22;
+      for (let i = -3; i <= 1; i++) {
+        const tx = i * tileW + parallaxX;
+        ctx.save();
+        if (Math.abs(i) % 2 === 1) {
+          ctx.translate(tx + tileW, -tileH);
+          ctx.scale(-1, 1);
+          ctx.drawImage(bgImg, 0, 0, tileW, tileH);
+        } else {
+          ctx.drawImage(bgImg, tx, -tileH, tileW, tileH);
+        }
+        ctx.restore();
+      }
       ctx.restore();
     } else {
       // Silhouette skyline ruins
@@ -356,7 +370,7 @@ export class WorldRenderer {
     // Brain Console at x = 800
     const brainImg = this.assets.getImage('sprite_brain_console');
     if (brainImg) {
-      ctx.drawImage(brainImg, WORLD.BRAIN_X - 48, -112, 96, 112);
+      ctx.drawImage(brainImg, WORLD.BRAIN_X - 56, -108, 112, 112);
     } else {
       ctx.fillStyle = '#1e293b';
       ctx.fillRect(WORLD.BRAIN_X - 42, -92, 84, 92);
@@ -370,7 +384,7 @@ export class WorldRenderer {
       ctx.stroke();
     }
     ctx.fillStyle = '#7dd3fc';
-    ctx.fillText('[E] 废料解析智脑', WORLD.BRAIN_X, -140);
+    ctx.fillText('[E] 废料解析智脑', WORLD.BRAIN_X, -124);
 
     // Cot at x = 980
     ctx.fillStyle = '#475569';
@@ -610,10 +624,11 @@ export class WorldRenderer {
 
     const img = this.assets.getImage('sprite_player');
     if (img) {
+      const size = 90;
       ctx.save();
       ctx.translate(p.x, p.y);
       ctx.scale(p.facing, 1);
-      ctx.drawImage(img, -28, -86, 56, 86);
+      ctx.drawImage(img, -size * 0.5, -size + 4, size, size);
       ctx.restore();
     } else {
       ctx.fillStyle = '#38bdf8';
@@ -629,16 +644,28 @@ export class WorldRenderer {
       ctx.fillRect(p.x - 11, p.y - 78, 22, 7);
     }
 
-    // Gun barrel along aimAngle
+    // Gun barrel + subtle tactical aim guide along aimAngle
     ctx.strokeStyle = WEAPONS[p.weapon].color;
-    ctx.lineWidth = 4;
+    ctx.lineWidth = 3.5;
     ctx.beginPath();
-    ctx.moveTo(p.x, p.y - 42);
+    ctx.moveTo(p.x + p.facing * 4, p.y - 44);
     ctx.lineTo(
       p.x + Math.cos(p.aimAngle) * 26,
-      p.y - 42 + Math.sin(p.aimAngle) * 26,
+      p.y - 44 + Math.sin(p.aimAngle) * 26,
     );
     ctx.stroke();
+
+    if (p.x < 0 || state.shelter.outerGateBreached) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(248, 113, 113, 0.22)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(p.x + Math.cos(p.aimAngle) * 26, p.y - 44 + Math.sin(p.aimAngle) * 26);
+      ctx.lineTo(p.x + Math.cos(p.aimAngle) * 180, p.y - 44 + Math.sin(p.aimAngle) * 180);
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
   private drawZombie(ctx: CanvasRenderingContext2D, state: GameState, z: Zombie): void {
@@ -652,10 +679,16 @@ export class WorldRenderer {
             ? 'sprite_zombie_runner'
             : 'sprite_zombie_heavy';
     const img = this.assets.getImage(spriteId);
-    const scale = z.tier === 'armored' ? 1.22 : z.tier === 'runner' ? 0.92 : 1.0;
+    const scale = z.tier === 'armored' ? 1.2 : z.tier === 'runner' ? 0.94 : 1.0;
 
     if (img) {
-      ctx.drawImage(img, z.x - 28 * scale, z.y - 84 * scale, 56 * scale, 84 * scale);
+      const size = 90 * scale;
+      const face = z.vx !== 0 ? (z.vx >= 0 ? 1 : -1) : (z.x <= 0 ? 1 : -1);
+      ctx.save();
+      ctx.translate(z.x, z.y);
+      ctx.scale(face, 1);
+      ctx.drawImage(img, -size * 0.5, -size + 4, size, size);
+      ctx.restore();
     } else {
       ctx.fillStyle = def.color;
       ctx.fillRect(z.x - 13 * scale, z.y - 56 * scale, 26 * scale, 56 * scale);

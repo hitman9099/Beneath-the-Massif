@@ -131,6 +131,7 @@ export class AssetRegistry {
     await Promise.allSettled(
       ASSET_MANIFEST.map(async (entry) => {
         if (entry.kind === 'image') {
+          if (this.images.has(entry.id)) return;
           const resp = await fetch(entry.path, { method: 'HEAD' }).catch(() => null);
           const ct = resp?.headers.get('content-type') ?? '';
           if (!resp || !resp.ok || !ct.startsWith('image/')) return;
@@ -144,6 +145,7 @@ export class AssetRegistry {
             img.onerror = () => resolve();
           });
         } else if (entry.kind === 'audio' && audioCtx) {
+          if (this.audio.has(entry.id)) return;
           try {
             const resp = await fetch(entry.path);
             const ct = resp.headers.get('content-type') ?? '';
