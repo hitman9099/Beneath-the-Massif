@@ -1,0 +1,152 @@
+import type { GameState, InputState } from '../core/types';
+import type { WorldRenderer } from '../render/worldRenderer';
+
+export class InputController {
+  private keys = new Set<string>();
+  private mouseDown = false;
+  private mouseClientX = 0;
+  private mouseClientY = 0;
+  private pendingReload = false;
+  private pendingShove = false;
+  private pendingSmoke = false;
+  private firstGestureDone = false;
+
+  private canvas: HTMLCanvasElement;
+  private renderer: WorldRenderer;
+  private onFirstGesture: () => void;
+  private onQuickKey: (code: string) => void;
+
+  private onKeyDownBound = (e: KeyboardEvent) => this.handleKeyDown(e);
+  private onKeyUpBound = (e: KeyboardEvent) => this.handleKeyUp(e);
+  private onMouseMoveBound = (e: MouseEvent) => {
+    this.mouseClientX = e.clientX;
+    this.mouseClientY = e.clientY;
+  };
+  private onMouseDownBound = (e: MouseEvent) => {
+    this.triggerGesture();
+    if (e.button === 0 && e.target === this.canvas) {
+      this.mouseDown = true;
+      this.mouseClientX = e.clientX;
+      this.mouseClientY = e.clientY;
+    }
+  };
+  private onMouseUpBound = (e: MouseEvent) => {
+    if (e.button === 0) this.mouseDown = false;
+  };
+  private onWheelBound = (e: WheelEvent) => {
+    if (e.target === this.canvas) {
+      e.preventDefault();
+      this.renderer.adjustZoom(e.deltaY < 0 ? 0.1 : -0.1);
+    }
+  };
+
+  constructor(
+    canvas: HTMLCanvasElement,
+    renderer: WorldRenderer,
+    onFirstGesture: () => void,
+    onQuickKey: (code: string) => void,
+  ) {
+    this.canvas = canvas;
+    this.renderer = renderer;
+    this.onFirstGesture = onFirstGesture;
+    this.onQuickKey = onQuickKey;
+
+    window.addEventListener('keydown', this.onKeyDownBound);
+    window.addEventListener('keyup', this.onKeyUpBound);
+    window.addEventListener('mousemove', this.onMouseMoveBound);
+    window.addEventListener('mousedown', this.onMouseDownBound);
+    window.addEventListener('mouseup', this.onMouseUpBound);
+    canvas.addEventListener('wheel', this.onWheelBound, { passive: false });
+  }
+
+  private triggerGesture(): void {
+    if (!this.firstGestureDone) {
+      this.firstGestureDone = true;
+      this.onFirstGesture();
+    }
+  }
+
+  private handleKeyDown(e: KeyboardEvent): void {
+    this.triggerGesture();
+    if (['Space', 'ArrowUp', 'ArrowDown'].includes(e.code)) {
+      e.preventDefault();
+    }
+    this.keys.add(e.code);
+
+    if (e.repeat) return;
+
+    if (e.code === 'KeyR') this.pendingReload = true;
+    else if (e.code === 'Space') this.pendingShove = true;
+    else if (e.code === 'KeyQ') this.pendingSmoke = true;
+    else if (
+      e.code === 'KeyE' ||
+      e.code === 'KeyB' ||
+      e.code === 'Escape' ||
+      e.code === 'Digit1' ||
+      e.code === 'Digit2' ||
+      e.code === 'Digit3' ||
+      e.code === 'Digit4'
+    ) {
+      this.onQuickKey(e.code);
+    }
+  }
+
+  private handleKeyUp(e: KeyboardEvent): void {
+    this.keys.delete(e.code);
+  }
+
+  readInput(state: GameState): InputState {
+    const reload = this.pendingReload;
+    const shove = this.pendingShove;
+    const smoke = this.pendingSmoke;
+    this.pendingReload = false;
+    this.pendingShove = false;
+    this.pendingSmoke = false;
+
+    if (state.activeModal !== null) {
+      return {
+        left: false,
+        right: false,
+        up: false,
+        down: false,
+        sprint: false,
+        interact: false,
+        fire: false,
+        reload: false,
+        shove: false,
+        smoke: false,
+        aimX: state.player.x + state.player.facing * 120,
+        aimY: state.player.y - 42,
+      };
+    }
+
+    const worldAim = this.renderer.screenToWorld(
+      this.mouseClientX || window.innerWidth * 0.5,
+      this.mouseClientY || window.innerHeight * 0.5,
+    );
+
+    return {
+      left: this.keys.has('KeyA') || this.keys.has('ArrowLeft'),
+      right: this.keys.has('KeyD') || this.keys.has('ArrowRight'),
+      up: this.keys.has('KeyW') || this.keys.has('ArrowUp'),
+      down: this.keys.has('KeyS') || this.keys.has('ArrowDown'),
+      sprint: this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'),
+      interact: this.keys.has('KeyE'),
+      fire: this.mouseDown,
+      reload,
+      shove,
+      smoke,
+      aimX: worldAim.x,
+      aimY: worldAim.y,
+    };
+  }
+
+  destroy(): void {
+    window.removeEventListener('keydown', this.onKeyDownBound);
+    window.removeEventListener('keyup', this.onKeyUpBound);
+    window.removeEventListener('mousemove', this.onMouseMoveBound);
+    window.removeEventListener('mousedown', this.onMouseDownBound);
+    window.removeEventListener('mouseup', this.onMouseUpBound);
+    this.canvas.removeEventListener('wheel', this.onWheelBound);
+  }
+}

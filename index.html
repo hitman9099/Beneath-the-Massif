@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>重生智脑：深山堡垒</title>
+  </head>
+  <body>
+    <canvas id="game-canvas"></canvas>
+
+    <div id="hud-root">
+      <header id="top-bar" class="hud-panel">
+        <div class="top-left">
+          <span class="game-title">重生智脑：深山堡垒</span>
+          <span id="hud-day" class="badge">第 1 天</span>
+          <span id="hud-phase" class="badge phase-prep">初检准备</span>
+          <span id="hud-timer" class="timer">01:00</span>
+          <span id="hud-horde-badge" class="badge badge-danger hidden">⚠ 大尸潮预警</span>
+        </div>
+        <div class="top-actions">
+          <button id="btn-skip-prep" class="btn btn-amber hidden" type="button">立即开门探索</button>
+          <button id="btn-commit-window" class="btn btn-cyan hidden" type="button">结束窗口进入守夜</button>
+          <button id="btn-ff" class="btn btn-ghost" type="button">8x 推演</button>
+          <button id="btn-open-brain" class="btn btn-cyan" type="button">智脑台 [B]</button>
+          <button id="btn-open-workshop" class="btn btn-ghost" type="button">防线/工坊</button>
+          <button id="btn-mute" class="btn btn-ghost" type="button">音效: 开</button>
+          <span id="hud-zoom" class="zoom-label">1.00x</span>
+        </div>
+      </header>
+
+      <aside id="security-monitor" class="hud-panel">
+        <div class="panel-head">
+          <span>安全监控终端</span>
+          <button id="btn-toggle-monitor" class="btn-mini" type="button">折叠</button>
+        </div>
+        <div id="monitor-body" class="monitor-grid">
+          <div class="metric-row"><span>外闸耐久</span><strong id="m-outer-gate">300 / 300</strong></div>
+          <div class="metric-row"><span>隔离闸门</span><strong id="m-iso-gate">未安装</strong></div>
+          <div class="metric-row"><span>外围陷阱</span><strong id="m-traps">0 / 2</strong></div>
+          <div class="metric-row"><span>电力负载</span><strong id="m-power">0 / 30 W</strong></div>
+          <div class="metric-row"><span>电池储能</span><strong id="m-battery">0 Wh</strong></div>
+          <div class="metric-row"><span>空气质量</span><strong id="m-air">96%</strong></div>
+          <div class="metric-row"><span>净水存量</span><strong id="m-water">4 (2.0天)</strong></div>
+          <div class="metric-row"><span>食物存量</span><strong id="m-food">4 (2.0天)</strong></div>
+          <div class="metric-row"><span>门外丧尸</span><strong id="m-zombies">0</strong></div>
+          <div class="metric-divider"></div>
+          <div class="res-chips">
+            <span>废料 <b id="r-scrap">24</b></span>
+            <span>电子 <b id="r-elec">4</b></span>
+            <span>晶核 <b id="r-core">0</b></span>
+            <span>残骸 <b id="r-rare">0</b></span>
+            <span>金币 <b id="r-gold">20</b></span>
+          </div>
+          <div id="m-goal-checklist" class="goal-list"></div>
+        </div>
+      </aside>
+
+      <section id="survivor-panel" class="hud-panel">
+        <div class="bars-row">
+          <div class="bar-box">
+            <span>生命 <b id="s-hp">100/100</b></span>
+            <div class="bar-track"><div id="bar-hp" class="bar-fill hp"></div></div>
+          </div>
+          <div class="bar-box">
+            <span>体力 <b id="s-stamina">100/100</b></span>
+            <div class="bar-track"><div id="bar-stamina" class="bar-fill stamina"></div></div>
+          </div>
+          <div class="bar-box">
+            <span>压力 <b id="s-stress">12%</b></span>
+            <div class="bar-track"><div id="bar-stress" class="bar-fill stress"></div></div>
+          </div>
+        </div>
+        <div class="combat-row">
+          <div class="weapons-strip" id="weapons-strip">
+            <span class="w-chip active" data-w="pistol">1 手枪</span>
+            <span class="w-chip locked" data-w="crossbow">2 连发弩</span>
+            <span class="w-chip locked" data-w="shotgun">3 霰弹枪</span>
+            <span class="w-chip locked" data-w="pulse">4 脉冲步枪</span>
+          </div>
+          <div class="ammo-box">
+            <span>弹匣 <b id="s-mag">12/12</b></span>
+            <span>总弹药 <b id="s-ammo">36</b></span>
+            <span>[Q]烟雾 <b id="s-smoke">0</b></span>
+          </div>
+        </div>
+        <div id="bag-strip" class="bag-strip hidden"></div>
+        <div id="shock-badge" class="shock-badge hidden">⚠ 神经震荡（压力恢复减半 · 持续 1 天）</div>
+      </section>
+
+      <section id="event-log" class="hud-panel" aria-live="polite"></section>
+
+      <div id="interaction-prompt" class="prompt-pill hidden"></div>
+
+      <div id="modal-overlay" class="modal-overlay hidden">
+        <div id="modal-card" class="modal-card"></div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
