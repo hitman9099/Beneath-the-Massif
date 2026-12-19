@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createInitialState } from '../src/core/state';
 import { enterClosedPhase } from '../src/core/simulation';
 import {
+  computeGateHitDamage,
   firePlayerWeapon,
   reloadPlayerWeapon,
   stepCombat,
@@ -220,5 +221,37 @@ describe('combat, isolation gate pierce & 4-tier zombie AI', () => {
 
     expect(iso.shelter.isolationGateHp).toBeLessThan(iso.shelter.isolationGateMaxHp);
     expect(iso.zombies.find((z) => z.id === 201)?.attackKind).toBe('slam');
+  });
+
+  it('holds the closed outer blast gate intact across a full 120s Day-1 night siege while acid/armored threats deal higher damage', () => {
+    const s = createInitialState(18);
+    enterClosedPhase(s);
+    s.shelter.turretBuilt = false;
+    s.player.x = 500;
+
+    // Simulate full 120s Day 1 closed night (2400 steps * 0.05s) without any repair or traps
+    let everBreached = false;
+    for (let i = 0; i < 2400; i++) {
+      s.elapsedTime += 0.05;
+      stepCombat(s, 0.05, noInput);
+      if (s.shelter.outerGateBreached) everBreached = true;
+    }
+
+    expect(everBreached).toBe(false);
+    expect(s.phase).toBe('closed');
+    expect(s.player.hp).toBe(s.player.maxHp);
+    expect(s.shelter.outerGateBreached).toBe(false);
+    expect(s.shelter.outerGateHp).toBeLessThan(s.shelter.outerGateMaxHp);
+    expect(s.shelter.outerGateHp).toBeGreaterThanOrEqual(s.shelter.outerGateMaxHp * 0.25);
+
+    const whiteDmg = computeGateHitDamage({
+      id: 1, tier: 'white', x: -20, y: 0, vx: 0,
+      hp: 46, maxHp: 46, speed: 58, damage: 8, attackCd: 0, corroding: false, stunnedUntil: 0,
+    });
+    const acidDmg = computeGateHitDamage({
+      id: 2, tier: 'acid', x: -20, y: 0, vx: 0,
+      hp: 125, maxHp: 125, speed: 72, damage: 18, attackCd: 0, corroding: true, stunnedUntil: 0,
+    });
+    expect(acidDmg).toBeGreaterThan(whiteDmg * 10);
   });
 });

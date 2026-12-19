@@ -1,6 +1,8 @@
 import {
   BASE_SHELTER_POWER_W,
   BASE_SHELTER_VENT,
+  ISOLATION_GATE_MAX_HP,
+  OUTER_GATE_MAX_HP,
   SAVE_VERSION,
   STORAGE_KEY,
   TIMING,
@@ -151,12 +153,12 @@ export function createInitialState(seed = 20261219): GameState {
       hurtTimer: 0,
     },
     shelter: {
-      outerGateHp: 300,
-      outerGateMaxHp: 300,
+      outerGateHp: OUTER_GATE_MAX_HP,
+      outerGateMaxHp: OUTER_GATE_MAX_HP,
       outerGateOpen: false,
       outerGateBreached: false,
-      isolationGateHp: 450,
-      isolationGateMaxHp: 450,
+      isolationGateHp: ISOLATION_GATE_MAX_HP,
+      isolationGateMaxHp: ISOLATION_GATE_MAX_HP,
       isolationGateOpen: true,
       turretBuilt: false,
       turretCooldown: 0,
@@ -277,6 +279,23 @@ export function deserializeState(raw: string): GameState | null {
     }
     if (!Array.isArray(parsed.lootNodes) || !Array.isArray(parsed.zombies) || !Array.isArray(parsed.projectiles) || !Array.isArray(parsed.smokeClouds) || !Array.isArray(parsed.logs)) {
       return null;
+    }
+    const shelter = parsed.shelter;
+    if (typeof shelter.outerGateMaxHp === 'number' && shelter.outerGateMaxHp < OUTER_GATE_MAX_HP) {
+      const ratio = Math.max(
+        0,
+        Math.min(1, (shelter.outerGateHp ?? shelter.outerGateMaxHp) / Math.max(1, shelter.outerGateMaxHp)),
+      );
+      shelter.outerGateMaxHp = OUTER_GATE_MAX_HP;
+      shelter.outerGateHp = shelter.outerGateBreached ? 0 : Math.round(OUTER_GATE_MAX_HP * ratio);
+    }
+    if (typeof shelter.isolationGateMaxHp === 'number' && shelter.isolationGateMaxHp < ISOLATION_GATE_MAX_HP) {
+      const isoRatio = Math.max(
+        0,
+        Math.min(1, (shelter.isolationGateHp ?? shelter.isolationGateMaxHp) / Math.max(1, shelter.isolationGateMaxHp)),
+      );
+      shelter.isolationGateMaxHp = ISOLATION_GATE_MAX_HP;
+      shelter.isolationGateHp = Math.round(ISOLATION_GATE_MAX_HP * isoRatio);
     }
     return {
       ...parsed,

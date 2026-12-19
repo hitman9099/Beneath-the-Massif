@@ -469,6 +469,17 @@ export const ZOMBIE_TYPES: Record<
   },
 };
 
+export const OUTER_GATE_MAX_HP = 1000;
+export const ISOLATION_GATE_MAX_HP = 1400;
+
+export const GATE_ARMOR_MULT: Record<ZombieTier, number> = {
+  white: 0.05,
+  runner: 0.04,
+  green: 0.08,
+  armored: 0.25,
+  acid: 0.32,
+};
+
 export const FLOOR_EXCAVATE_COST: Record<'B1' | 'B2', Partial<Resources>> = {
   B1: { scrap: 15 },
   B2: { scrap: 24 },

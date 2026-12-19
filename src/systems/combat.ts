@@ -1,4 +1,5 @@
 import {
+  GATE_ARMOR_MULT,
   WEAPONS,
   WORLD,
   ZOMBIE_TYPES,
@@ -13,6 +14,10 @@ import type {
   Zombie,
   ZombieTier,
 } from '../core/types';
+
+export function computeGateHitDamage(z: Zombie, isIsolationGate = false): number {
+  return z.damage * ZOMBIE_TYPES[z.tier].corrodeMult * GATE_ARMOR_MULT[z.tier] * (isIsolationGate ? 0.65 : 1);
+}
 
 function awardLoot(state: GameState, drops: Partial<Record<ResourceKey, number>>): void {
   const dest = state.player.x < 0 ? state.bag : state.resources;
@@ -568,7 +573,7 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
       z.attackKind = 'slam';
       state.gateImpactTimer = 0.22;
       state.cameraShake = Math.max(state.cameraShake ?? 0, 2.0);
-      const dmg = z.damage * ZOMBIE_TYPES[z.tier].corrodeMult;
+      const dmg = computeGateHitDamage(z, false);
       state.shelter.outerGateHp = Math.max(0, state.shelter.outerGateHp - dmg);
       events.gateBanged = true;
       state.audioQueue.push('door_bang');
@@ -594,7 +599,7 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
       z.attackKind = 'slam';
       state.gateImpactTimer = 0.22;
       state.cameraShake = Math.max(state.cameraShake ?? 0, 2.2);
-      const dmg = z.damage * ZOMBIE_TYPES[z.tier].corrodeMult * 0.7;
+      const dmg = computeGateHitDamage(z, true);
       state.shelter.isolationGateHp = Math.max(0, state.shelter.isolationGateHp - dmg);
       events.gateBanged = true;
       state.audioQueue.push('door_bang');

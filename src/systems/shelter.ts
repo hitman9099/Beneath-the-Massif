@@ -264,7 +264,7 @@ export function repairStructure(state: GameState, target: 'outer' | 'isolation' 
     state.shelter.outerGateBreached = false;
     state.shelter.outerGateHp = Math.min(
       state.shelter.outerGateMaxHp,
-      state.shelter.outerGateHp + 110,
+      state.shelter.outerGateHp + 380,
     );
     pushLog(state, 'info', `抢修防爆外闸完成，当前耐久 ${Math.round(state.shelter.outerGateHp)}/${state.shelter.outerGateMaxHp}`);
     return { ok: true };
@@ -280,7 +280,7 @@ export function repairStructure(state: GameState, target: 'outer' | 'isolation' 
     spendCost(state.resources, cost, mult);
     state.shelter.isolationGateHp = Math.min(
       state.shelter.isolationGateMaxHp,
-      state.shelter.isolationGateHp + 140,
+      state.shelter.isolationGateHp + 480,
     );
     pushLog(state, 'info', `内部隔离闸修缮完成，耐久 ${Math.round(state.shelter.isolationGateHp)}/${state.shelter.isolationGateMaxHp}`);
     return { ok: true };

@@ -103,13 +103,12 @@ describe('simulation phase, economy & rewind', () => {
     const s = createInitialState(31);
     enterClosedPhase(s);
     s.zombies.push({
-      id: 99, tier: 'green', x: -18, y: 0, vx: 0,
-      hp: 100, maxHp: 100, speed: 60, damage: 15, attackCd: 0, corroding: false, stunnedUntil: 0,
+      id: 99, tier: 'acid', x: -20, y: 0, vx: 0,
+      hp: 125, maxHp: 125, speed: 72, damage: 18, attackCd: 0, corroding: true, stunnedUntil: 0,
     });
     toggleFastForward(s, true);
     const gateBefore = s.shelter.outerGateHp;
     for (let i = 0; i < 40; i++) stepWorld(s, 0.05, idleInput);
-    // 40 * 0.05 * 8x = 16s of combat (~14 attacks * 15*1.25 = ~262 dmg -> drops gate below 40% and auto-interrupts FF)
     expect(gateBefore - s.shelter.outerGateHp).toBeGreaterThan(150);
   });
 
