@@ -253,8 +253,22 @@ export function deserializeState(raw: string): GameState | null {
     const parsed = JSON.parse(raw) as Partial<GameState>;
     if (!parsed || typeof parsed !== 'object') return null;
     if (parsed.version !== SAVE_VERSION) return null;
-    if (!parsed.player || !parsed.shelter || !parsed.tech || !parsed.resources) return null;
-    if (!Array.isArray(parsed.shelter.slots) || !Array.isArray(parsed.lootNodes)) return null;
+    if (typeof parsed.phaseDuration !== 'number' || !Number.isFinite(parsed.phaseDuration) || parsed.phaseDuration <= 0) {
+      return null;
+    }
+    if (typeof parsed.phaseTimer !== 'number' || !Number.isFinite(parsed.phaseTimer)) return null;
+    if (!parsed.player || !parsed.player.mag || typeof parsed.player.x !== 'number') return null;
+    if (!parsed.shelter || !Array.isArray(parsed.shelter.slots) || !Array.isArray(parsed.shelter.traps)) return null;
+    if (!parsed.shelter.unlockedFloors || typeof parsed.shelter.unlockedFloors.B1 !== 'boolean') return null;
+    if (!parsed.tech || !parsed.tech.skills || !parsed.tech.blueprints || !parsed.tech.modules || !parsed.tech.craftedWeapons) {
+      return null;
+    }
+    if (!parsed.resources || !parsed.bag || !parsed.victory || typeof parsed.victory.achieved !== 'boolean') {
+      return null;
+    }
+    if (!Array.isArray(parsed.lootNodes) || !Array.isArray(parsed.zombies) || !Array.isArray(parsed.projectiles) || !Array.isArray(parsed.smokeClouds) || !Array.isArray(parsed.logs)) {
+      return null;
+    }
     return {
       ...parsed,
       tracers: [],

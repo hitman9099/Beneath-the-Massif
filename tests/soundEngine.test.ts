@@ -14,6 +14,8 @@ describe('dual-bus audio mix & asset manifest', () => {
       cutoffHz: 150, externalGain: 0.2, shelterGain: 0.85, hydroGain: 0.85,
     });
     expect(computeAudioMixParams(false, 'B2', 500, true).shelterGain).toBe(0);
+    // Breached outer gate opens external filter back to 18000 Hz
+    expect(computeAudioMixParams(false, '0F', 500, false, true).cutoffHz).toBe(18000);
   });
 
   it('registers Milestone 2 sprite & sfx manifest entries cleanly', () => {

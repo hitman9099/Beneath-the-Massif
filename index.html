@@ -9,26 +9,27 @@
     <canvas id="game-canvas"></canvas>
 
     <div id="hud-root">
-      <header id="top-bar" class="hud-panel">
-        <div class="top-left">
-          <span class="game-title">重生智脑：深山堡垒</span>
-          <span id="hud-day" class="badge">第 1 天</span>
-          <span id="hud-phase" class="badge phase-prep">初检准备</span>
-          <span id="hud-timer" class="timer">01:00</span>
-          <span id="hud-horde-badge" class="badge badge-danger hidden">⚠ 大尸潮预警</span>
-        </div>
-        <div class="top-actions">
-          <button id="btn-skip-prep" class="btn btn-amber hidden" type="button">立即开门探索</button>
-          <button id="btn-commit-window" class="btn btn-cyan hidden" type="button">结束窗口进入守夜</button>
-          <button id="btn-ff" class="btn btn-ghost" type="button">8x 推演</button>
-          <button id="btn-open-brain" class="btn btn-cyan" type="button">智脑台 [B]</button>
-          <button id="btn-open-workshop" class="btn btn-ghost" type="button">防线/工坊</button>
-          <button id="btn-mute" class="btn btn-ghost" type="button">音效: 开</button>
-          <span id="hud-zoom" class="zoom-label">1.00x</span>
-        </div>
-      </header>
+      <div id="hud-upper">
+        <header id="top-bar" class="hud-panel">
+          <div class="top-left">
+            <span class="game-title">重生智脑：深山堡垒</span>
+            <span id="hud-day" class="badge">第 1 天</span>
+            <span id="hud-phase" class="badge phase-prep">初检准备</span>
+            <span id="hud-timer" class="timer">01:00</span>
+            <span id="hud-horde-badge" class="badge badge-danger hidden">⚠ 大尸潮预警</span>
+          </div>
+          <div class="top-actions">
+            <button id="btn-skip-prep" class="btn btn-amber hidden" type="button">立即开门探索</button>
+            <button id="btn-commit-window" class="btn btn-cyan hidden" type="button">结束窗口进入守夜</button>
+            <button id="btn-ff" class="btn btn-ghost" type="button">8x 推演</button>
+            <button id="btn-open-brain" class="btn btn-cyan" type="button">智脑台 [B]</button>
+            <button id="btn-open-workshop" class="btn btn-ghost" type="button">防线/工坊</button>
+            <button id="btn-mute" class="btn btn-ghost" type="button">音效: 开</button>
+            <span id="hud-zoom" class="zoom-label">1.00x</span>
+          </div>
+        </header>
 
-      <aside id="security-monitor" class="hud-panel">
+        <aside id="security-monitor" class="hud-panel">
         <div class="panel-head">
           <span>安全监控终端</span>
           <button id="btn-toggle-monitor" class="btn-mini" type="button">折叠</button>
@@ -53,9 +54,13 @@
           </div>
           <div id="m-goal-checklist" class="goal-list"></div>
         </div>
-      </aside>
+        </aside>
+      </div>
 
-      <section id="survivor-panel" class="hud-panel">
+      <div id="hud-lower">
+        <div id="interaction-prompt" class="prompt-pill hidden"></div>
+        <div id="hud-bottom-row">
+          <section id="survivor-panel" class="hud-panel">
         <div class="bars-row">
           <div class="bar-box">
             <span>生命 <b id="s-hp">100/100</b></span>
@@ -88,8 +93,8 @@
       </section>
 
       <section id="event-log" class="hud-panel" aria-live="polite"></section>
-
-      <div id="interaction-prompt" class="prompt-pill hidden"></div>
+        </div>
+      </div>
 
       <div id="modal-overlay" class="modal-overlay hidden">
         <div id="modal-card" class="modal-card"></div>

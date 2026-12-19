@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { createInitialState } from '../src/core/state';
 import { enterClosedPhase } from '../src/core/simulation';
-import { firePlayerWeapon, stepCombat, throwSmokeGrenade, triggerMeleeShove } from '../src/systems/combat';
+import {
+  firePlayerWeapon,
+  reloadPlayerWeapon,
+  stepCombat,
+  throwSmokeGrenade,
+  triggerMeleeShove,
+} from '../src/systems/combat';
 import type { InputState } from '../src/core/types';
 
 const noInput: InputState = {
@@ -42,6 +48,68 @@ describe('combat, isolation gate pierce & 4-tier zombie AI', () => {
     expect(firePlayerWeapon(s)).toBe(true);
     for (let i = 0; i < 20; i++) stepCombat(s, 0.05, noInput);
     expect(s.zombies[0].hp).toBeLessThan(100);
+  });
+
+  it('prevents muzzle-spawn gunfire and melee shove bypass when standing right at x=18 or x=378 against closed gates', () => {
+    const s = createInitialState(12);
+    enterClosedPhase(s);
+    s.tech.modules.turret_isolation = true;
+    s.shelter.outerGateOpen = false;
+    s.shelter.outerGateBreached = false;
+    s.shelter.isolationGateOpen = false;
+
+    // Zombie just outside Outer Gate at x = -22, player pressed against inside of Outer Gate at x = 18
+    s.player.x = 18;
+    s.player.aimAngle = Math.PI;
+    s.player.weapon = 'pistol';
+    s.player.mag.pistol = 12;
+    s.zombies.push({
+      id: 10, tier: 'white', x: -22, y: 0, vx: 0,
+      hp: 60, maxHp: 60, speed: 50, damage: 8, attackCd: 0, corroding: false, stunnedUntil: 0,
+    });
+    firePlayerWeapon(s);
+    triggerMeleeShove(s);
+    for (let i = 0; i < 10; i++) stepCombat(s, 0.05, { ...noInput, aimX: -100, aimY: -40 });
+    expect(s.zombies[0].hp).toBe(60);
+
+    // Zombie in breach buffer at x = 340, player pressed against Isolation Gate at x = 378 with shotgun
+    s.shelter.outerGateBreached = true;
+    s.player.x = 378;
+    s.tech.craftedWeapons.shotgun = true;
+    s.player.weapon = 'shotgun';
+    s.player.mag.shotgun = 6;
+    s.zombies[0].x = 340;
+    firePlayerWeapon(s);
+    triggerMeleeShove(s);
+    for (let i = 0; i < 10; i++) stepCombat(s, 0.05, { ...noInput, aimX: 200, aimY: -40 });
+    expect(s.zombies[0].hp).toBe(60);
+  });
+
+  it('prevents high-speed pulse projectile tunneling at dt=0.05 and consumes 2 ammo per shotgun shell', () => {
+    const s = createInitialState(13);
+    s.player.x = -300;
+    s.player.aimAngle = 0;
+    s.tech.craftedWeapons.pulse = true;
+    s.player.weapon = 'pulse';
+    s.player.mag.pulse = 24;
+    // Place zombie 35px ahead so 69px/step pulse travel crosses cleanly
+    s.zombies.push({
+      id: 11, tier: 'white', x: -230, y: 0, vx: 0,
+      hp: 60, maxHp: 60, speed: 0, damage: 8, attackCd: 0, corroding: false, stunnedUntil: 0,
+    });
+    firePlayerWeapon(s);
+    for (let i = 0; i < 5; i++) stepCombat(s, 0.05, { ...noInput, aimX: 0, aimY: -42 });
+    expect(s.zombies[0].hp).toBeLessThan(60);
+
+    // Shotgun reload consumes ammoPerShot (2) per shell
+    s.tech.craftedWeapons.shotgun = true;
+    s.player.weapon = 'shotgun';
+    s.player.mag.shotgun = 5;
+    s.resources.ammo = 10;
+    expect(reloadPlayerWeapon(s)).toBe(true);
+    for (let i = 0; i < 50; i++) stepCombat(s, 0.05, noInput);
+    expect(s.player.mag.shotgun).toBe(6);
+    expect(s.resources.ammo).toBe(8);
   });
 
   it('handles Space melee shove knockback, Q smoke stealth suppression, and 0F turret auto-fire', () => {

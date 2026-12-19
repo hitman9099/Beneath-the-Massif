@@ -131,10 +131,9 @@ export class AssetRegistry {
     await Promise.allSettled(
       ASSET_MANIFEST.map(async (entry) => {
         if (entry.kind === 'image') {
-          const ok = await fetch(entry.path, { method: 'HEAD' })
-            .then((r) => r.ok)
-            .catch(() => false);
-          if (!ok) return;
+          const resp = await fetch(entry.path, { method: 'HEAD' }).catch(() => null);
+          const ct = resp?.headers.get('content-type') ?? '';
+          if (!resp || !resp.ok || !ct.startsWith('image/')) return;
           const img = new Image();
           img.src = entry.path;
           await new Promise<void>((resolve) => {
@@ -147,7 +146,8 @@ export class AssetRegistry {
         } else if (entry.kind === 'audio' && audioCtx) {
           try {
             const resp = await fetch(entry.path);
-            if (!resp.ok) return;
+            const ct = resp.headers.get('content-type') ?? '';
+            if (!resp.ok || ct.includes('text/html')) return;
             const buf = await resp.arrayBuffer();
             const decoded = await audioCtx.decodeAudioData(buf);
             this.audio.set(entry.id, decoded);

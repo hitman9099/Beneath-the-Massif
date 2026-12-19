@@ -26,7 +26,7 @@ export function reloadPlayerWeapon(state: GameState): boolean {
   const def = WEAPONS[w];
   if (state.player.reloadTimer > 0) return false;
   if (state.player.mag[w] >= def.magSize) return false;
-  if (state.resources.ammo <= 0) return false;
+  if (state.resources.ammo < def.ammoPerShot) return false;
 
   const mult = state.tech.skills.fast_reload ? 0.65 : 1;
   state.player.reloadTimer = def.reloadTime * mult;
@@ -53,8 +53,12 @@ export function firePlayerWeapon(state: GameState): boolean {
   const stressScatter =
     state.player.stress > 60 ? ((state.player.stress - 60) / 40) * 0.12 : 0;
 
-  const originX = state.player.x + Math.cos(state.player.aimAngle) * 20;
-  const originY = state.player.y - 42 + Math.sin(state.player.aimAngle) * 14;
+  // Spawn projectile at player's torso x so barrel offset never skips past closed steel gates;
+  // draw visual tracer from barrel tip.
+  const spawnX = state.player.x;
+  const spawnY = state.player.y - 42;
+  const tracerX1 = state.player.x + Math.cos(state.player.aimAngle) * 20;
+  const tracerY1 = state.player.y - 42 + Math.sin(state.player.aimAngle) * 14;
 
   for (let i = 0; i < def.pellets; i++) {
     const jitter = (nextRandom(state) - 0.5) * (def.spreadRad + stressScatter);
@@ -63,8 +67,8 @@ export function firePlayerWeapon(state: GameState): boolean {
       id: state.nextEntityId++,
       owner: 'player',
       weapon: w,
-      x: originX,
-      y: originY,
+      x: spawnX,
+      y: spawnY,
       vx: Math.cos(angle) * def.projectileSpeed,
       vy: Math.sin(angle) * def.projectileSpeed,
       damage: def.damage,
@@ -76,23 +80,23 @@ export function firePlayerWeapon(state: GameState): boolean {
   }
 
   state.tracers.push({
-    x1: originX,
-    y1: originY,
-    x2: originX + Math.cos(state.player.aimAngle) * 44,
-    y2: originY + Math.sin(state.player.aimAngle) * 44,
+    x1: tracerX1,
+    y1: tracerY1,
+    x2: tracerX1 + Math.cos(state.player.aimAngle) * 44,
+    y2: tracerY1 + Math.sin(state.player.aimAngle) * 44,
     color: def.color,
     ttl: 0.08,
   });
 
   state.audioQueue.push(`gun_${w}`);
-  if (state.player.mag[w] === 0 && state.resources.ammo > 0) {
+  if (state.player.mag[w] === 0 && state.resources.ammo >= def.ammoPerShot) {
     reloadPlayerWeapon(state);
   }
   return true;
 }
 
 export function triggerMeleeShove(state: GameState): boolean {
-  if (state.activeModal !== null || state.player.hp <= 0) return false;
+  if (state.activeModal !== null || state.player.hp <= 0 || state.player.elevatorTarget !== null) return false;
   if (state.player.shoveCd > 0 || state.player.stamina < 12) return false;
   if (state.player.floor !== '0F') return false;
 
@@ -101,12 +105,20 @@ export function triggerMeleeShove(state: GameState): boolean {
   const heavy = state.tech.skills.heavy_shove;
   const pushDist = heavy ? 95 : 62;
   const dmg = heavy ? 24 : 16;
+  const outerPassable = state.shelter.outerGateOpen || state.shelter.outerGateBreached;
 
   for (const z of state.zombies) {
-    if (Math.abs(z.x - state.player.x) <= 78) {
+    const sameSideOuter =
+      outerPassable || (z.x < 0 && state.player.x < 0) || (z.x >= 0 && state.player.x >= 0);
+    const sameSideIso =
+      state.shelter.isolationGateOpen ||
+      (z.x <= WORLD.ISOLATION_GATE_X && state.player.x <= WORLD.ISOLATION_GATE_X) ||
+      (z.x >= WORLD.ISOLATION_GATE_X && state.player.x >= WORLD.ISOLATION_GATE_X);
+
+    if (sameSideOuter && sameSideIso && Math.abs(z.x - state.player.x) <= 78) {
       const dir = z.x >= state.player.x ? 1 : -1;
       let targetX = z.x + dir * pushDist;
-      if (!state.shelter.outerGateOpen && !state.shelter.outerGateBreached) {
+      if (!outerPassable) {
         if (z.x < 0) targetX = Math.min(-24, targetX);
         else targetX = Math.max(24, targetX);
       }
@@ -267,8 +279,9 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
       const w = state.player.weapon;
       const def = WEAPONS[w];
       const need = def.magSize - state.player.mag[w];
-      const take = Math.min(need, Math.floor(state.resources.ammo));
-      state.resources.ammo = Math.max(0, state.resources.ammo - take);
+      const affordable = Math.floor(state.resources.ammo / def.ammoPerShot);
+      const take = Math.min(need, affordable);
+      state.resources.ammo = Math.max(0, state.resources.ammo - take * def.ammoPerShot);
       state.player.mag[w] += take;
     }
   }
@@ -355,6 +368,7 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
   for (let i = state.projectiles.length - 1; i >= 0; i--) {
     const p = state.projectiles[i];
     const prevX = p.x;
+    const prevY = p.y;
     p.x += p.vx * dt;
     p.y += p.vy * dt;
     p.life -= dt;
@@ -387,12 +401,25 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
       continue;
     }
 
+    const segMinX = Math.min(prevX, p.x) - 24;
+    const segMaxX = Math.max(prevX, p.x) + 24;
+    const dx = p.x - prevX;
+    const ordered =
+      p.vx >= 0
+        ? [...state.zombies].sort((a, b) => a.x - b.x)
+        : [...state.zombies].sort((a, b) => b.x - a.x);
+
     let hit = false;
-    for (const z of state.zombies) {
-      if (Math.abs(p.x - z.x) <= 24 && p.y <= 12 && p.y >= -88) {
+    for (const z of ordered) {
+      if (z.hp <= 0) continue;
+      if (z.x >= segMinX && z.x <= segMaxX) {
+        const tHit = Math.abs(dx) < 0.001 ? 1 : Math.max(0, Math.min(1, (z.x - prevX) / dx));
+        const yAtHit = prevY + (p.y - prevY) * tHit;
+        if (yAtHit > 12 || yAtHit < -88) continue;
+
         const zDef = ZOMBIE_TYPES[z.tier];
         const armorMult = p.pierceArmor ? 1 : 1 - zDef.armor;
-        const isWeakPoint = p.y <= -52;
+        const isWeakPoint = yAtHit <= -52;
         const weakBonus =
           isWeakPoint ? WEAPONS[p.weapon].headshotMult * (state.tech.skills.weak_point ? 1.45 : 1) : 1;
         const dmg = Math.max(1, Math.round(p.damage * armorMult * weakBonus));
@@ -466,9 +493,21 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
     if (blockedByBarricade) continue;
 
     const outerPassable = state.shelter.outerGateOpen || state.shelter.outerGateBreached;
+    const wasOutside = z.x < 0;
+    const wasLeftIso = z.x <= WORLD.ISOLATION_GATE_X;
+
     let targetX =
-      state.player.x < 0 || outerPassable ? state.player.x : WORLD.OUTER_GATE_X - 18;
-    if (!state.shelter.isolationGateOpen && z.x <= WORLD.ISOLATION_GATE_X) {
+      state.player.x < 0 && outerPassable
+        ? state.player.x
+        : !wasOutside
+          ? (!state.shelter.isolationGateOpen && state.player.x > WORLD.ISOLATION_GATE_X
+              ? WORLD.ISOLATION_GATE_X - 20
+              : state.player.x)
+          : outerPassable
+            ? state.player.x
+            : WORLD.OUTER_GATE_X - 18;
+
+    if (!state.shelter.isolationGateOpen && wasLeftIso) {
       targetX = Math.min(targetX, WORLD.ISOLATION_GATE_X - 20);
     }
 
@@ -481,12 +520,16 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
       z.vx = 0;
     }
 
-    // Clamp at closed gates
-    if (!outerPassable && z.x > WORLD.OUTER_GATE_X - 20 && z.x < WORLD.OUTER_GATE_X + 20) {
+    // Clamp only forward crossings into closed gates — never teleport zombies backwards through doors
+    if (!outerPassable && wasOutside && z.x > WORLD.OUTER_GATE_X - 20) {
       z.x = WORLD.OUTER_GATE_X - 20;
+    } else if (!outerPassable && !wasOutside && z.x < WORLD.OUTER_GATE_X + 20) {
+      z.x = WORLD.OUTER_GATE_X + 20;
     }
-    if (!state.shelter.isolationGateOpen && z.x > WORLD.ISOLATION_GATE_X - 20) {
+    if (!state.shelter.isolationGateOpen && wasLeftIso && z.x > WORLD.ISOLATION_GATE_X - 20) {
       z.x = WORLD.ISOLATION_GATE_X - 20;
+    } else if (!state.shelter.isolationGateOpen && !wasLeftIso && z.x < WORLD.ISOLATION_GATE_X + 20) {
+      z.x = WORLD.ISOLATION_GATE_X + 20;
     }
 
     // Attack Outer Gate

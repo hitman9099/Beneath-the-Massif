@@ -13,8 +13,10 @@ export function computeAudioMixParams(
   playerFloor: FloorId,
   playerX: number,
   blackout: boolean,
+  outerGateBreached = false,
+  hasHydroponics = true,
 ): AudioMixParams {
-  if (outerGateOpen || playerX < 0) {
+  if (outerGateOpen || outerGateBreached || playerX < 0) {
     return {
       cutoffHz: 18000,
       externalGain: 1.0,
@@ -27,14 +29,14 @@ export function computeAudioMixParams(
       cutoffHz: 150,
       externalGain: 0.2,
       shelterGain: blackout ? 0 : 0.85,
-      hydroGain: blackout ? 0 : 0.85,
+      hydroGain: blackout || !hasHydroponics ? 0 : 0.85,
     };
   }
   return {
     cutoffHz: 320,
     externalGain: 0.42,
     shelterGain: blackout ? 0 : 0.55,
-    hydroGain: blackout ? 0 : 0.25,
+    hydroGain: blackout || !hasHydroponics ? 0 : 0.25,
   };
 }
 
@@ -84,9 +86,8 @@ export class SoundEngine {
     this.hydroGain.gain.value = 0.25;
     this.hydroGain.connect(this.masterGain);
 
-    this.startAmbientLoops();
     this.unlocked = true;
-    void this.assets.preloadAll(this.ctx);
+    void this.assets.preloadAll(this.ctx).then(() => this.startAmbientLoops());
   }
 
   private startAmbientLoops(): void {
@@ -109,19 +110,31 @@ export class SoundEngine {
     extSrc.start();
 
     // 2. Shelter generator + ventilation hum
-    const humOsc = this.ctx.createOscillator();
-    humOsc.type = 'triangle';
-    humOsc.frequency.value = 58;
-    const humSub = this.ctx.createOscillator();
-    humSub.type = 'sine';
-    humSub.frequency.value = 116;
-    const humLevel = this.ctx.createGain();
-    humLevel.gain.value = 0.055;
-    humOsc.connect(humLevel);
-    humSub.connect(humLevel);
-    humLevel.connect(this.shelterGain);
-    humOsc.start();
-    humSub.start();
+    const humLoaded = this.assets.getAudio('sfx_shelter_hum_loop');
+    if (humLoaded) {
+      const humSrc = this.ctx.createBufferSource();
+      humSrc.buffer = humLoaded;
+      humSrc.loop = true;
+      const humG = this.ctx.createGain();
+      humG.gain.value = 0.25;
+      humSrc.connect(humG);
+      humG.connect(this.shelterGain);
+      humSrc.start();
+    } else {
+      const humOsc = this.ctx.createOscillator();
+      humOsc.type = 'triangle';
+      humOsc.frequency.value = 58;
+      const humSub = this.ctx.createOscillator();
+      humSub.type = 'sine';
+      humSub.frequency.value = 116;
+      const humLevel = this.ctx.createGain();
+      humLevel.gain.value = 0.055;
+      humOsc.connect(humLevel);
+      humSub.connect(humLevel);
+      humLevel.connect(this.shelterGain);
+      humOsc.start();
+      humSub.start();
+    }
 
     // 3. Hydroponic gentle water trickle
     const hydroBuf = this.assets.getAudio('sfx_hydro_loop') ?? this.createNoiseBuffer(3, 'pink');
@@ -171,10 +184,12 @@ export class SoundEngine {
       this.setMuted(state.muted);
     }
     if (!this.ctx || !this.externalFilter || !this.externalGain || !this.shelterGain || !this.hydroGain) {
+      state.audioQueue.length = 0;
       return;
     }
 
-    const key = `${state.shelter.outerGateOpen}|${state.player.floor}|${state.player.x < 0}|${state.shelter.blackout}`;
+    const hasHydro = state.shelter.slots.some((s) => s.enabled && s.room === 'hydroponics');
+    const key = `${state.shelter.outerGateOpen}|${state.shelter.outerGateBreached}|${state.player.floor}|${state.player.x < 0}|${state.shelter.blackout}|${hasHydro}`;
     if (key !== this.lastMixKey) {
       this.lastMixKey = key;
       const mix = computeAudioMixParams(
@@ -182,6 +197,8 @@ export class SoundEngine {
         state.player.floor,
         state.player.x,
         state.shelter.blackout,
+        state.shelter.outerGateBreached,
+        hasHydro,
       );
       const t = this.ctx.currentTime;
       this.externalFilter.frequency.cancelScheduledValues(t);

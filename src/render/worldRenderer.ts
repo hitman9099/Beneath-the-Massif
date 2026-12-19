@@ -392,10 +392,11 @@ export class WorldRenderer {
         ctx.strokeStyle = 'rgba(148,163,184,0.2)';
         ctx.strokeRect(12, yTop + 10, 1176, WORLD.FLOOR_HEIGHT - 20);
         ctx.fillStyle = '#64748b';
-        ctx.font = 'bold 16px sans-serif';
+        ctx.font = 'bold 15px sans-serif';
+        ctx.textAlign = 'center';
         ctx.fillText(
-          `${floor} 未掘进岩层（在智脑解锁权限后按 [B] 或在智脑台掘进）`,
-          600,
+          `${floor} 未掘进岩层（智脑解锁后于智脑台掘进）`,
+          850,
           yTop + 95,
         );
         return;
@@ -488,12 +489,18 @@ export class WorldRenderer {
   }
 
   private drawGatesAndShaft(ctx: CanvasRenderingContext2D, state: GameState): void {
-    // Elevator Shaft x in [420, 500]
+    // Elevator Shaft x in [420, 500] drawn to lowest unlocked floor
+    const maxShaftBottom = state.shelter.unlockedFloors.B2
+      ? 400
+      : state.shelter.unlockedFloors.B1
+        ? 200
+        : 0;
+    const shaftHeight = maxShaftBottom + 180;
     ctx.fillStyle = '#090d14';
-    ctx.fillRect(WORLD.ELEVATOR_MIN_X, -180, 80, 580);
+    ctx.fillRect(WORLD.ELEVATOR_MIN_X, -180, 80, shaftHeight);
     ctx.strokeStyle = '#334155';
     ctx.lineWidth = 2;
-    ctx.strokeRect(WORLD.ELEVATOR_MIN_X, -180, 80, 580);
+    ctx.strokeRect(WORLD.ELEVATOR_MIN_X, -180, 80, shaftHeight);
 
     // Cable & Cab
     ctx.strokeStyle = '#64748b';

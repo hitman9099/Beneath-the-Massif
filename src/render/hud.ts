@@ -70,6 +70,7 @@ export class HudManager {
   private renderedLogIds = new Set<number>();
   private modalMessage = '';
   private lastModalKey = '';
+  private currentModal: GameState['activeModal'] = null;
 
   private elDay = document.getElementById('hud-day')!;
   private elPhase = document.getElementById('hud-phase')!;
@@ -143,7 +144,9 @@ export class HudManager {
 
     this.elModalOverlay.addEventListener('click', (e) => {
       if (e.target === this.elModalOverlay) {
-        this.cb.onOpenModal(null, null);
+        if (this.currentModal !== 'victory') {
+          this.cb.onOpenModal(null, null);
+        }
         return;
       }
       const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-action]');
@@ -189,7 +192,16 @@ export class HudManager {
     });
   }
 
+  resetLogs(): void {
+    this.renderedLogIds.clear();
+    this.elLog.innerHTML = '';
+    this.modalMessage = '';
+    this.lastModalKey = '';
+    this.currentModal = null;
+  }
+
   render(state: GameState): void {
+    this.currentModal = state.activeModal;
     const metrics = computeShelterMetrics(state);
 
     // Top Bar

@@ -40,6 +40,11 @@ export class InputController {
     }
   };
 
+  private onBlurBound = () => this.clearInputs();
+  private onVisibilityChangeBound = () => {
+    if (document.hidden) this.clearInputs();
+  };
+
   constructor(
     canvas: HTMLCanvasElement,
     renderer: WorldRenderer,
@@ -56,7 +61,17 @@ export class InputController {
     window.addEventListener('mousemove', this.onMouseMoveBound);
     window.addEventListener('mousedown', this.onMouseDownBound);
     window.addEventListener('mouseup', this.onMouseUpBound);
+    window.addEventListener('blur', this.onBlurBound);
+    document.addEventListener('visibilitychange', this.onVisibilityChangeBound);
     canvas.addEventListener('wheel', this.onWheelBound, { passive: false });
+  }
+
+  private clearInputs(): void {
+    this.keys.clear();
+    this.mouseDown = false;
+    this.pendingReload = false;
+    this.pendingShove = false;
+    this.pendingSmoke = false;
   }
 
   private triggerGesture(): void {
@@ -147,6 +162,8 @@ export class InputController {
     window.removeEventListener('mousemove', this.onMouseMoveBound);
     window.removeEventListener('mousedown', this.onMouseDownBound);
     window.removeEventListener('mouseup', this.onMouseUpBound);
+    window.removeEventListener('blur', this.onBlurBound);
+    document.removeEventListener('visibilitychange', this.onVisibilityChangeBound);
     this.canvas.removeEventListener('wheel', this.onWheelBound);
   }
 }

@@ -11,6 +11,7 @@ import {
 import {
   bankBagLoot,
   computeShelterMetrics,
+  ejectInteriorZombiesOnGateClose,
   enterClosedPhase,
   pushLog,
   toggleFastForward,
@@ -302,6 +303,7 @@ export function toggleOuterGate(state: GameState): ActionResult {
 
   state.shelter.outerGateOpen = !state.shelter.outerGateOpen;
   if (!state.shelter.outerGateOpen) {
+    ejectInteriorZombiesOnGateClose(state);
     state.audioQueue.push('gate_slam');
     bankBagLoot(state);
     pushLog(state, 'info', '防爆外闸已手动闭合，外部嘶吼瞬间被厚重金属门隔绝。');

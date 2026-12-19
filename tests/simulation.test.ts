@@ -10,6 +10,7 @@ import {
   toggleFastForward,
   triggerDeathRewind,
 } from '../src/core/simulation';
+import { stepWorld } from '../src/core/gameLoop';
 import type { InputState } from '../src/core/types';
 
 const idleInput: InputState = {
@@ -72,12 +73,19 @@ describe('simulation phase, economy & rewind', () => {
     expect(sBlackout.resources.food).toBeLessThan(f0);
   });
 
-  it('rewinds Closed-Phase death to same-day Window_Start, wipes bag, floors food/water >= 2, and adds neuralShockDays', () => {
+  it('rewinds Closed-Phase death to same-day Window_Start without duplicating spent resources or stripping maxStamina', () => {
     const s = createInitialState(3);
     s.day = 3;
     s.resources.water = 0;
     s.resources.food = 0;
+    s.resources.scrap = 30;
+    s.resources.core = 4;
     startWindowPhase(s);
+    // Spend scrap & core inside after Window_Start
+    s.resources.scrap = 18;
+    s.resources.core = 2;
+    s.tech.skills.stamina = true;
+    s.player.maxStamina = 140;
     s.bag.core = 5;
     enterClosedPhase(s);
     triggerDeathRewind(s, 'night_breach');
@@ -86,7 +94,23 @@ describe('simulation phase, economy & rewind', () => {
     expect(s.bag.core).toBe(0);
     expect(s.resources.water).toBeGreaterThanOrEqual(2);
     expect(s.resources.food).toBeGreaterThanOrEqual(2);
+    expect(s.resources.scrap).toBe(18);
+    expect(s.player.maxStamina).toBe(140);
     expect(s.player.neuralShockDays).toBe(1);
+  });
+
+  it('scales combat & zombie attacks at 8x during fast-forward via stepWorld', () => {
+    const s = createInitialState(31);
+    enterClosedPhase(s);
+    s.zombies.push({
+      id: 99, tier: 'green', x: -18, y: 0, vx: 0,
+      hp: 100, maxHp: 100, speed: 60, damage: 15, attackCd: 0, corroding: false, stunnedUntil: 0,
+    });
+    toggleFastForward(s, true);
+    const gateBefore = s.shelter.outerGateHp;
+    for (let i = 0; i < 40; i++) stepWorld(s, 0.05, idleInput);
+    // 40 * 0.05 * 8x = 16s of combat (~14 attacks * 15*1.25 = ~262 dmg -> drops gate below 40% and auto-interrupts FF)
+    expect(gateBefore - s.shelter.outerGateHp).toBeGreaterThan(150);
   });
 
   it('handles timeout inside (auto-slam to closed) vs outside (locked_out) and checks Day 5 victory', () => {

@@ -26,6 +26,18 @@ describe('state & persistence', () => {
     const oldSave = JSON.stringify({ ...s, version: SAVE_VERSION + 99 });
     expect(deserializeState(oldSave)).toBeNull();
 
+    // Partial/corrupted version-1 payload with missing nested fields or invalid phaseDuration must fail safely
+    const partial = JSON.stringify({
+      version: SAVE_VERSION,
+      phaseDuration: 0,
+      player: {},
+      shelter: { slots: [] },
+      tech: {},
+      resources: {},
+      lootNodes: [],
+    });
+    expect(deserializeState(partial)).toBeNull();
+
     const store = new Map<string, string>([[STORAGE_KEY, '{bad json']]);
     const loaded = loadOrCreateState(
       { getItem: (k) => store.get(k) ?? null, removeItem: vi.fn((k) => store.delete(k)) },

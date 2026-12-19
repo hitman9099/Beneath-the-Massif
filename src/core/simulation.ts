@@ -166,6 +166,16 @@ export function startWindowPhase(state: GameState): void {
   );
 }
 
+export function ejectInteriorZombiesOnGateClose(state: GameState): void {
+  if (state.shelter.outerGateBreached) return;
+  for (const z of state.zombies) {
+    if (z.x >= -18) {
+      z.x = -24;
+      z.vx = 0;
+    }
+  }
+}
+
 export function enterClosedPhase(state: GameState): void {
   const wasOpen = state.shelter.outerGateOpen;
   state.phase = 'closed';
@@ -176,6 +186,7 @@ export function enterClosedPhase(state: GameState): void {
 
   if (!state.shelter.outerGateBreached) {
     state.shelter.outerGateOpen = false;
+    ejectInteriorZombiesOnGateClose(state);
     if (wasOpen) {
       state.audioQueue.push('gate_slam');
     }
@@ -184,9 +195,11 @@ export function enterClosedPhase(state: GameState): void {
   pushLog(
     state,
     state.hordeWarning ? 'alert' : 'info',
-    state.hordeWarning
-      ? `防爆闸门已锁闭，第 ${state.day} 夜大尸潮正在逼近！`
-      : `防爆闸门已锁闭，进入第 ${state.day} 夜安全封闭期。`,
+    state.shelter.outerGateBreached
+      ? `第 ${state.day} 夜降临！外闸已破损，请依靠隔离闸与火力守住安全区！`
+      : state.hordeWarning
+        ? `防爆闸门已锁闭，第 ${state.day} 夜大尸潮正在逼近！`
+        : `防爆闸门已锁闭，进入第 ${state.day} 夜安全封闭期。`,
   );
 }
 
@@ -201,10 +214,12 @@ export function toggleFastForward(state: GameState, active?: boolean): boolean {
 
 export function triggerDeathRewind(state: GameState, reason: string): void {
   const preservedTech = JSON.parse(JSON.stringify(state.tech));
+  const preservedResources = JSON.parse(JSON.stringify(state.resources));
   const preservedSlots = JSON.parse(JSON.stringify(state.shelter.slots));
   const preservedFloors = JSON.parse(JSON.stringify(state.shelter.unlockedFloors));
   const preservedTurret = state.shelter.turretBuilt;
   const preservedVictory = JSON.parse(JSON.stringify(state.victory));
+  const preservedSmoke = state.player.smokeCount;
   const preservedLogs = state.logs.slice(-20);
   const currentDay = state.day;
 
@@ -218,6 +233,7 @@ export function triggerDeathRewind(state: GameState, reason: string): void {
   }
 
   state.tech = preservedTech;
+  state.resources = preservedResources;
   state.shelter.slots = preservedSlots;
   state.shelter.unlockedFloors = preservedFloors;
   state.shelter.turretBuilt = preservedTurret;
@@ -244,9 +260,15 @@ export function triggerDeathRewind(state: GameState, reason: string): void {
   state.player.x = WORLD.MONITOR_X;
   state.player.y = WORLD.FLOOR_Y['0F'];
   state.player.floor = '0F';
+  state.player.maxStamina = state.tech.skills.stamina ? 140 : 100;
   state.player.hp = state.player.maxHp;
   state.player.stamina = state.player.maxStamina;
   state.player.stress = 48;
+  state.player.smokeCount = preservedSmoke;
+  state.player.reloadTimer = 0;
+  state.player.fireCd = 0;
+  state.player.shoveCd = 0;
+  state.player.airlockTimer = 0;
   state.player.elevatorTarget = null;
   state.player.elevatorProgress = 0;
   state.player.neuralShockDays = 1;
@@ -273,7 +295,12 @@ function checkVictoryConditions(state: GameState, metrics: ShelterMetrics): bool
   );
 }
 
-export function stepSimulation(state: GameState, rawDt: number, input: InputState): void {
+export function stepSimulation(
+  state: GameState,
+  rawDt: number,
+  input: InputState,
+  applyFastForward = true,
+): void {
   void input;
   const realDt = clampDt(rawDt);
   if (realDt <= 0) return;
@@ -282,7 +309,7 @@ export function stepSimulation(state: GameState, rawDt: number, input: InputStat
   if (state.victory.achieved && !state.victory.continuingEndless) return;
 
   const scale =
-    state.fastForward && (state.phase === 'prep' || state.phase === 'closed')
+    applyFastForward && state.fastForward && (state.phase === 'prep' || state.phase === 'closed')
       ? TIMING.FAST_FORWARD_SCALE
       : 1;
   const simDt = realDt * scale;

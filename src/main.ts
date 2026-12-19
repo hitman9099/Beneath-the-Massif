@@ -6,15 +6,14 @@ import {
   clampDt,
   pushLog,
   startWindowPhase,
-  stepSimulation,
   toggleFastForward,
 } from './core/simulation';
+import { stepWorld } from './core/gameLoop';
 import { createInitialState, loadOrCreateState, saveState } from './core/state';
 import type { GameState, WeaponId } from './core/types';
 import { InputController } from './input/inputController';
 import { HudManager } from './render/hud';
 import { WorldRenderer } from './render/worldRenderer';
-import { stepCombat } from './systems/combat';
 import {
   buildRoom,
   buildTurret,
@@ -25,7 +24,6 @@ import {
   excavateFloor,
   repairStructure,
   restAtCot,
-  stepPlayerMovementAndLooting,
   toggleIsolationGate,
   toggleOuterGate,
   toggleRoomEnabled,
@@ -45,7 +43,30 @@ const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const params = new URLSearchParams(window.location.search);
 const isCaptureMode = params.has('capture');
 
-let state = loadOrCreateState(window.localStorage, window.location.search);
+function getSafeStorage(): Storage {
+  try {
+    return window.localStorage;
+  } catch {
+    const mem = new Map<string, string>();
+    return {
+      get length() {
+        return mem.size;
+      },
+      clear: () => mem.clear(),
+      getItem: (k: string) => mem.get(k) ?? null,
+      key: (i: number) => Array.from(mem.keys())[i] ?? null,
+      removeItem: (k: string) => {
+        mem.delete(k);
+      },
+      setItem: (k: string, v: string) => {
+        mem.set(k, v);
+      },
+    };
+  }
+}
+
+const safeStorage = getSafeStorage();
+let state = loadOrCreateState(safeStorage, window.location.search);
 const assets = new AssetRegistry();
 const sound = new SoundEngine(assets);
 const renderer = new WorldRenderer(canvas, assets);
@@ -75,6 +96,7 @@ const hud = new HudManager({
     saveNow();
   },
   onOpenModal: (modal, slotId = null) => {
+    if (state.victory.achieved && !state.victory.continuingEndless) return;
     if (modal && modal !== 'victory' && state.player.x < 0) {
       pushLog(state, 'warn', '请先回到避难所内再操作终端');
       return;
@@ -150,6 +172,8 @@ const hud = new HudManager({
   },
   onRestartNew: () => {
     state = createInitialState(state.seed + 1);
+    lastPhase = state.phase;
+    hud.resetLogs();
     saveNow();
   },
   getZoom: () => renderer.getZoom(),
@@ -157,11 +181,13 @@ const hud = new HudManager({
 
 function saveNow(): void {
   if (!isCaptureMode) {
-    saveState(window.localStorage, state);
+    saveState(safeStorage, state);
   }
 }
 
 function handleQuickKey(code: string): void {
+  if (state.victory.achieved && !state.victory.continuingEndless) return;
+
   if (code === 'Escape') {
     if (state.activeModal !== null && state.activeModal !== 'victory') {
       state.activeModal = null;
@@ -243,9 +269,7 @@ let lastPhase = state.phase;
 function tickFrame(rawDt: number): void {
   const dt = clampDt(rawDt);
   const input = inputController.readInput(state);
-  stepSimulation(state, dt, input);
-  stepPlayerMovementAndLooting(state, dt, input);
-  stepCombat(state, dt, input);
+  stepWorld(state, dt, input);
   sound.updateMix(state);
   renderer.render(state, dt || 0.016);
   hud.render(state);
