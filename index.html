@@ -56,12 +56,20 @@
             <span>金币 <b id="r-gold">20</b></span>
           </div>
           <div id="m-goal-checklist" class="goal-list"></div>
+          <div class="radar-box">
+            <div class="radar-head"><span>外围监控雷达 (-2400m..0m)</span><strong id="radar-status">安全静默</strong></div>
+            <div id="recon-radar" class="recon-radar"></div>
+          </div>
         </div>
         </aside>
       </div>
 
       <div id="safe-banner" class="safe-banner hidden">🛡 安全域已锁闭 · 外部威胁已隔绝</div>
       <div id="intruder-banner" class="intruder-banner hidden">🚨 警报：丧尸侵入安全屋！</div>
+      <div id="boss-bar" class="boss-bar hidden">
+        <div class="boss-head"><span id="boss-name">👑 深渊领主</span><strong id="boss-hp-text">950 / 950</strong></div>
+        <div class="boss-track"><div id="boss-hp-fill" class="boss-fill"></div></div>
+      </div>
 
       <div id="hud-lower">
         <div id="interaction-prompt" class="prompt-pill hidden"></div>

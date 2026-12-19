@@ -3,12 +3,16 @@ import {
   DEFENSE_TIERS,
   FLOOR_EXCAVATE_COST,
   MODULES,
+  MOUNTAIN_MIGRATION_COST,
   ROOMS,
   SKILLS,
   TIMING,
   UNDERGROUND_FLOORS,
   WEAPONS,
   WORLD,
+  ZOMBIE_INTEL_INFO,
+  ZOMBIE_TYPES,
+  getClosedDuration,
 } from '../core/constants';
 import {
   bankBagLoot,
@@ -30,7 +34,9 @@ import type {
   Resources,
   RoomType,
   SkillId,
+  SurvivorRole,
   UndergroundFloorId,
+  ZombieTier,
 } from '../core/types';
 
 function canAfford(res: Resources, cost: Partial<Resources>, mult = 1): boolean {
@@ -132,6 +138,136 @@ export function grantTestResources(state: GameState): ActionResult {
     state.resources[key] = Math.max(state.resources[key], target[key]);
   }
   pushLog(state, 'info', '🧪 测试补给协议已注入：全品类生存与建造物资已补足！');
+  return { ok: true };
+}
+
+export function analyzeMonsterIntel(state: GameState, tier: ZombieTier): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须回到避难所内操作智脑情报库' };
+  const entry = state.intel[tier];
+  if (entry.analyzed) return { ok: false, reason: '该丧尸弱点模型已解析完成' };
+  const info = ZOMBIE_INTEL_INFO[tier];
+  if (!canAfford(state.resources, info.cost)) return { ok: false, reason: '解析所需丧尸晶核不足' };
+
+  spendCost(state.resources, info.cost);
+  entry.analyzed = true;
+  pushLog(state, 'info', `智脑解析【${ZOMBIE_TYPES[tier].label}】弱点成功：全火力对该目标伤害 +18%！`);
+  return { ok: true };
+}
+
+export function rescueSurvivor(state: GameState, survivorId: string): ActionResult {
+  const npc = state.survivors.find((s) => s.id === survivorId);
+  if (!npc) return { ok: false, reason: '未找到该幸存者目标' };
+  if (npc.rescued) return { ok: false, reason: `${npc.name} 已在避难所内` };
+
+  npc.rescued = true;
+  npc.role = npc.id === 'surv-lin' ? 'farming' : npc.id === 'surv-chen' ? 'engineering' : 'security';
+  npc.floor = npc.role === 'farming' && state.shelter.unlockedFloors.B2 ? 'B2' : '0F';
+  npc.x = npc.role === 'engineering' ? 240 : npc.role === 'security' ? 140 : 720;
+  state.audioQueue.push('gate_lock_safe');
+  pushLog(state, 'info', `🏥 成功营救幸存者【${npc.name}（${npc.title}）】！现可于智脑台调整其岗位排班。`);
+  return { ok: true };
+}
+
+export function assignSurvivorRole(
+  state: GameState,
+  survivorId: string,
+  role: SurvivorRole,
+): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内调度人员岗位' };
+  const npc = state.survivors.find((s) => s.id === survivorId);
+  if (!npc || !npc.rescued) return { ok: false, reason: '该幸存者尚未入驻避难所' };
+
+  npc.role = role;
+  if (role === 'farming') {
+    npc.floor = state.shelter.unlockedFloors.B3
+      ? 'B3'
+      : state.shelter.unlockedFloors.B2
+        ? 'B2'
+        : '0F';
+    npc.x = 650;
+  } else if (role === 'engineering') {
+    npc.floor = state.shelter.unlockedFloors.B1 ? 'B1' : '0F';
+    npc.x = 310;
+  } else {
+    npc.floor = '0F';
+    npc.x = role === 'security' ? 150 : 900;
+  }
+  const roleLabel: Record<SurvivorRole, string> = {
+    idle: '休整待命',
+    farming: '生态种植',
+    engineering: '工程检修',
+    security: '防线协防',
+  };
+  pushLog(state, 'info', `调度【${npc.name}】前往 ${npc.floor} 担任：${roleLabel[role]}`);
+  return { ok: true };
+}
+
+export function migrateMountainFortress(state: GameState): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内启动深山堡垒迁移' };
+  if (state.shelter.mountainFortressMigrated) return { ok: false, reason: '已完成深山主堡垒迁移' };
+  if (!state.tech.modules.mountain_vein) {
+    return { ok: false, reason: '请先在智脑解锁【深山岩脉勘探模块】' };
+  }
+  if (!state.shelter.unlockedFloors.B3) {
+    return { ok: false, reason: '需先掘进至地下 B3 深层作为岩体基座' };
+  }
+  if (!canAfford(state.resources, MOUNTAIN_MIGRATION_COST)) {
+    return { ok: false, reason: '迁移深山堡垒所需高阶材料不足' };
+  }
+
+  spendCost(state.resources, MOUNTAIN_MIGRATION_COST);
+  state.shelter.mountainFortressMigrated = true;
+  state.shelter.outerGateMaxHp += 1000;
+  state.shelter.outerGateHp = state.shelter.outerGateMaxHp;
+  state.shelter.outerGateBreached = false;
+  state.shelter.isolationGateMaxHp += 1000;
+  state.shelter.isolationGateHp = state.shelter.isolationGateMaxHp;
+  state.audioQueue.push('gate_lock_safe');
+  pushLog(
+    state,
+    'info',
+    '🏔 基地深山主堡垒迁移完工！厚重花岗岩洞穴与复合岩闸已全面合拢，受击伤害 -45%，常规尸潮发现率大幅降低！',
+  );
+  return { ok: true };
+}
+
+export function spawnBossWaveTest(state: GameState): ActionResult {
+  state.phase = 'closed';
+  state.phaseDuration = getClosedDuration(state.day);
+  state.phaseTimer = state.phaseDuration;
+  state.hordeWarning = true;
+  state.bossSpawnedDay = state.day;
+  state.activeModal = null;
+  if (!state.shelter.outerGateBreached) {
+    state.shelter.outerGateOpen = false;
+  }
+  const makeAdhoc = (tier: ZombieTier, x: number) => {
+    const def = ZOMBIE_TYPES[tier];
+    return {
+      id: state.nextEntityId++,
+      tier,
+      x,
+      y: 0,
+      vx: 0,
+      hp: def.hp,
+      maxHp: def.hp,
+      speed: def.speed,
+      damage: def.damage,
+      attackCd: 0,
+      corroding: tier === 'acid',
+      stunnedUntil: 0,
+      aiState: 'chase' as const,
+      howlCd: tier === 'howler' ? 1.5 : undefined,
+    };
+  };
+  if (!state.zombies.some((z) => z.tier === 'boss' && z.hp > 0)) {
+    state.zombies.push(makeAdhoc('boss', -520));
+  }
+  state.zombies.push(makeAdhoc('howler', -620));
+  state.zombies.push(makeAdhoc('runner', -420));
+  state.zombies.push(makeAdhoc('runner', -480));
+  state.audioQueue.push('alarm');
+  pushLog(state, 'alert', '⚔ 已触发测试领主尸潮：【深渊领主】与【嘶吼者】正在冲击防线！');
   return { ok: true };
 }
 

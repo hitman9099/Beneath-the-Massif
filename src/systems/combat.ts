@@ -16,15 +16,29 @@ import type {
   ZombieTier,
 } from '../core/types';
 
+export function getIntelDamageMult(state: GameState, tier: ZombieTier): number {
+  return state.intel?.[tier]?.analyzed ? 1.18 : 1.0;
+}
+
+function getSecurityDefenseBonuses(state: GameState): { cdRate: number; dmgMult: number } {
+  const secCount = (state.survivors ?? []).filter((s) => s.rescued && s.role === 'security').length;
+  return {
+    cdRate: 1 + secCount * 0.22,
+    dmgMult: 1 + secCount * 0.12,
+  };
+}
+
 export function computeGateHitDamage(
   z: Zombie,
   isIsolationGate = false,
   gateLevel = 1,
+  mountainMigrated = false,
 ): number {
   const armorFactor = isIsolationGate
     ? DEFENSE_TIERS.isolation_gate.armorFactor[Math.max(1, Math.min(3, gateLevel))] ?? 0.65
     : DEFENSE_TIERS.outer_gate.armorFactor[Math.max(1, Math.min(4, gateLevel))] ?? 1.0;
-  return z.damage * ZOMBIE_TYPES[z.tier].corrodeMult * GATE_ARMOR_MULT[z.tier] * armorFactor;
+  const rockFactor = mountainMigrated ? 0.55 : 1.0;
+  return z.damage * ZOMBIE_TYPES[z.tier].corrodeMult * GATE_ARMOR_MULT[z.tier] * armorFactor * rockFactor;
 }
 
 function awardLoot(state: GameState, drops: Partial<Record<ResourceKey, number>>): void {
@@ -179,24 +193,27 @@ function pickTierForZoneOrWave(state: GameState, x: number, isClosedWave: boolea
   const r = nextRandom(state);
   if (isClosedWave) {
     if (state.day >= 5) {
-      if (r < 0.22) return 'armored';
-      if (r < 0.44) return 'acid';
-      if (r < 0.7) return 'runner';
+      if (r < 0.18) return 'armored';
+      if (r < 0.36) return 'acid';
+      if (r < 0.52) return 'howler';
+      if (r < 0.76) return 'runner';
       return 'green';
     }
     if (state.day >= 3) {
       if (r < 0.14 && state.day >= 4) return 'acid';
-      if (r < 0.42) return 'runner';
-      if (r < 0.78) return 'green';
+      if (r < 0.26) return 'howler';
+      if (r < 0.5) return 'runner';
+      if (r < 0.8) return 'green';
       return 'white';
     }
     return r < 0.3 ? 'green' : 'white';
   }
 
   if (x < -1600) {
-    if (r < 0.25) return 'armored';
-    if (r < 0.5) return 'acid';
-    if (r < 0.78) return 'runner';
+    if (r < 0.2) return 'armored';
+    if (r < 0.4) return 'acid';
+    if (r < 0.58) return 'howler';
+    if (r < 0.82) return 'runner';
     return 'green';
   }
   if (x < -800) {
@@ -231,6 +248,7 @@ function createZombie(state: GameState, tier: ZombieTier, x: number): Zombie {
     gateHitsDone: 0,
     wanderTargetX: x - 180,
     wanderTimer: 0,
+    howlCd: tier === 'howler' ? 2.5 : undefined,
   };
 }
 
@@ -264,7 +282,15 @@ function spawnWaveTick(state: GameState, dt: number): void {
 
   // Closed night siege / roaming outside
   const intervalBase = state.hordeWarning ? 1.55 : 3.4;
-  state.spawnTimer = Math.max(0.95, intervalBase - (state.day - 1) * 0.14);
+  const stealthMult =
+    state.shelter.mountainFortressMigrated && !state.hordeWarning ? 1.65 : 1.0;
+  state.spawnTimer = Math.max(0.95, (intervalBase - (state.day - 1) * 0.14) * stealthMult);
+  if (state.hordeWarning && state.day >= 3 && (state.bossSpawnedDay ?? 0) < state.day) {
+    state.bossSpawnedDay = state.day;
+    state.zombies.push(createZombie(state, 'boss', -760));
+    state.audioQueue.push('alarm');
+    pushLog(state, 'alert', `⚠ 警告：第 ${state.day} 夜领主级尸潮爆发，【深渊领主】正在逼近防线！`);
+  }
   const maxCap = state.hordeWarning ? 16 + state.day * 2 : 6 + state.day;
   if (state.zombies.length < maxCap) {
     const sx = randRange(state, -980, -480);
@@ -360,8 +386,10 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
   // Spawning
   spawnWaveTick(state, dt);
 
+  const secBonus = getSecurityDefenseBonuses(state);
+
   // 0F Auto-Turret at x = 90 (upgradable Lv.1-3)
-  state.shelter.turretCooldown = Math.max(0, state.shelter.turretCooldown - dt);
+  state.shelter.turretCooldown = Math.max(0, state.shelter.turretCooldown - dt * secBonus.cdRate);
   const turretLvl = Math.max(state.shelter.turretLevel ?? 0, state.shelter.turretBuilt ? 1 : 0);
   if (
     turretLvl >= 1 &&
@@ -397,7 +425,7 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
         y: muzzleY,
         vx: Math.cos(angle) * 1150,
         vy: Math.sin(angle) * 1150,
-        damage: tDef.dmg[turretLvl] ?? 24,
+        damage: Math.round((tDef.dmg[turretLvl] ?? 24) * secBonus.dmgMult),
         pierceArmor: Boolean(tDef.pierceArmor[turretLvl]),
         pierceIsolation: false,
         knockback: 18,
@@ -487,7 +515,8 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
           droneLvl > 0 && state.shelter.drone?.active && state.shelter.drone.scannedIds.includes(z.id)
             ? 1 + (DEFENSE_TIERS.drone.scanBonus[droneLvl] ?? 0.2)
             : 1;
-        const dmg = Math.max(1, Math.round(p.damage * armorMult * weakBonus * scanMult));
+        const intelMult = getIntelDamageMult(state, z.tier);
+        const dmg = Math.max(1, Math.round(p.damage * armorMult * weakBonus * scanMult * intelMult));
         z.hp -= dmg;
         z.hurtTimer = 0.16;
         z.x += Math.sign(p.vx || 1) * p.knockback * 0.25;
@@ -513,13 +542,38 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
     const z = state.zombies[i];
     if (z.hp <= 0) {
       events.zombieKilled = true;
-      const drops: Partial<Record<ResourceKey, number>> = {
-        scrap: randInt(state, 2, 4),
-        core: z.tier === 'white' ? (nextRandom(state) < 0.35 ? 1 : 0) : z.tier === 'green' || z.tier === 'runner' ? 1 : 2,
-        rarePart: z.tier === 'armored' || z.tier === 'acid' ? 1 : 0,
-        gold: z.tier === 'white' ? 2 : 5,
-        ammo: nextRandom(state) < 0.28 ? 2 : 0,
-      };
+      if (state.intel?.[z.tier]) {
+        state.intel[z.tier].kills += 1;
+      }
+      const drops: Partial<Record<ResourceKey, number>> =
+        z.tier === 'boss'
+          ? { scrap: 80, electronics: 16, core: 12, rarePart: 6, gold: 120, ammo: 24 }
+          : z.tier === 'howler'
+            ? { scrap: 8, core: 2, gold: 12, ammo: 2 }
+            : {
+                scrap: randInt(state, 2, 4),
+                core:
+                  z.tier === 'white'
+                    ? nextRandom(state) < 0.35
+                      ? 1
+                      : 0
+                    : z.tier === 'green' || z.tier === 'runner'
+                      ? 1
+                      : 2,
+                rarePart: z.tier === 'armored' || z.tier === 'acid' ? 1 : 0,
+                gold: z.tier === 'white' ? 2 : 5,
+                ammo: nextRandom(state) < 0.28 ? 2 : 0,
+              };
+      if (z.tier === 'boss') {
+        pushLog(state, 'info', '👑 击杀【深渊领主】！获得晶核+12、高阶残骸+6、废料+80、金币+120！');
+        state.floatingTexts.push({
+          x: z.x,
+          y: -110,
+          text: '👑 领主陨落！',
+          color: '#fde047',
+          ttl: 2.2,
+        });
+      }
       awardLoot(state, drops);
       state.zombies.splice(i, 1);
     }
@@ -532,6 +586,39 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
     z.hurtTimer = Math.max(0, (z.hurtTimer ?? 0) - dt);
     z.animPhase = (z.animPhase ?? 0) + (Math.abs(z.vx) > 5 ? (z.speed / 58) * 7.5 : 2.0) * dt;
     if (z.stunnedUntil > state.elapsedTime) continue;
+
+    if (z.tier === 'howler' && z.x < 0 && z.hp > 0) {
+      z.howlCd = (z.howlCd ?? 4.0) - dt;
+      if (z.howlCd <= 0) {
+        z.howlCd = 7.5;
+        z.attackAnimTimer = 0.56;
+        z.attackKind = 'slam';
+        state.sonicPulses!.push({
+          x: z.x,
+          y: -46,
+          radius: 14,
+          maxRadius: 150,
+          ttl: 0.42,
+        });
+        for (const oz of state.zombies) {
+          if (oz.aiState === 'wander' && Math.abs(oz.x - z.x) <= 500) {
+            oz.aiState = 'chase';
+            oz.gateHitsDone = 0;
+          }
+        }
+        if (state.zombies.length < 22) {
+          state.zombies.push(createZombie(state, 'runner', Math.min(-60, z.x + 55)));
+        }
+        state.audioQueue.push('zombie_attack');
+        state.floatingTexts.push({
+          x: z.x,
+          y: -86,
+          text: '🔊 嘶吼唤潮',
+          color: '#c084fc',
+          ttl: 1.0,
+        });
+      }
+    }
 
     const inSmoke = state.smokeClouds.some((c) => Math.abs(c.x - z.x) <= c.radius);
     const inShock =
@@ -656,7 +743,12 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
       z.attackKind = 'slam';
       state.gateImpactTimer = 0.22;
       state.cameraShake = Math.max(state.cameraShake ?? 0, 2.0);
-      const dmg = computeGateHitDamage(z, false, state.shelter.outerGateLevel ?? 1);
+      const dmg = computeGateHitDamage(
+        z,
+        false,
+        state.shelter.outerGateLevel ?? 1,
+        Boolean(state.shelter.mountainFortressMigrated),
+      );
       state.shelter.outerGateHp = Math.max(0, state.shelter.outerGateHp - dmg);
       events.gateBanged = true;
       state.audioQueue.push('door_bang');
@@ -690,7 +782,12 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
       z.attackKind = 'slam';
       state.gateImpactTimer = 0.22;
       state.cameraShake = Math.max(state.cameraShake ?? 0, 2.2);
-      const dmg = computeGateHitDamage(z, true, state.shelter.isolationGateLevel ?? 1);
+      const dmg = computeGateHitDamage(
+        z,
+        true,
+        state.shelter.isolationGateLevel ?? 1,
+        Boolean(state.shelter.mountainFortressMigrated),
+      );
       state.shelter.isolationGateHp = Math.max(0, state.shelter.isolationGateHp - dmg);
       events.gateBanged = true;
       state.audioQueue.push('door_bang');
@@ -765,13 +862,17 @@ function getScanBonusMult(state: GameState, zombieId: number): number {
 
 function stepRooftopLaser(state: GameState, dt: number): void {
   const level = state.shelter.rooftopLaserLevel ?? 0;
-  state.shelter.rooftopLaserCooldown = Math.max(0, (state.shelter.rooftopLaserCooldown ?? 0) - dt);
+  const secBonus = getSecurityDefenseBonuses(state);
+  state.shelter.rooftopLaserCooldown = Math.max(
+    0,
+    (state.shelter.rooftopLaserCooldown ?? 0) - dt * secBonus.cdRate,
+  );
   if (level <= 0 || state.shelter.blackout) return;
 
   const def = DEFENSE_TIERS.rooftop_laser;
   const range = def.range[level] ?? 820;
   const tierScore = (t: ZombieTier): number =>
-    t === 'armored' ? 4 : t === 'acid' ? 3 : t === 'runner' ? 2 : t === 'green' ? 1 : 0;
+    t === 'boss' ? 6 : t === 'howler' ? 5 : t === 'armored' ? 4 : t === 'acid' ? 3 : t === 'runner' ? 2 : t === 'green' ? 1 : 0;
 
   const candidates = state.zombies
     .filter((z) => z.hp > 0 && z.x >= -range && z.x <= 60)
@@ -793,7 +894,10 @@ function stepRooftopLaser(state: GameState, dt: number): void {
 
   const targets = candidates.slice(0, pierceCount);
   for (const t of targets) {
-    const dmg = Math.max(1, Math.round(baseDmg * getScanBonusMult(state, t.id)));
+    const dmg = Math.max(
+      1,
+      Math.round(baseDmg * getScanBonusMult(state, t.id) * getIntelDamageMult(state, t.tier) * secBonus.dmgMult),
+    );
     t.hp -= dmg;
     t.hurtTimer = 0.2;
     state.laserBeams!.push({
@@ -832,8 +936,9 @@ function stepDrone(state: GameState, dt: number): void {
     return;
   }
 
+  const secBonus = getSecurityDefenseBonuses(state);
   drone.active = true;
-  drone.fireCd = Math.max(0, drone.fireCd - dt);
+  drone.fireCd = Math.max(0, drone.fireCd - dt * secBonus.cdRate);
   const def = DEFENSE_TIERS.drone;
   const patrolRange = def.patrolRange[level] ?? 900;
 
@@ -874,7 +979,7 @@ function stepDrone(state: GameState, dt: number): void {
       y: drone.y + 8,
       vx: Math.cos(angle) * 1350,
       vy: Math.sin(angle) * 1350,
-      damage: def.dmg[level] ?? 22,
+      damage: Math.round((def.dmg[level] ?? 22) * secBonus.dmgMult),
       pierceArmor: level >= 3,
       pierceIsolation: false,
       knockback: 14,
@@ -894,7 +999,11 @@ function stepDrone(state: GameState, dt: number): void {
 
 function stepShockGrid(state: GameState, dt: number): void {
   const level = state.shelter.shockGridLevel ?? 0;
-  state.shelter.shockGridCooldown = Math.max(0, (state.shelter.shockGridCooldown ?? 0) - dt);
+  const secBonus = getSecurityDefenseBonuses(state);
+  state.shelter.shockGridCooldown = Math.max(
+    0,
+    (state.shelter.shockGridCooldown ?? 0) - dt * secBonus.cdRate,
+  );
   if (level <= 0 || state.shelter.blackout) return;
   if (state.shelter.shockGridCooldown > 0) return;
 
@@ -907,7 +1016,10 @@ function stepShockGrid(state: GameState, dt: number): void {
   const knockback = def.knockback[level] ?? 0;
 
   for (const z of trapped.slice(0, 4)) {
-    const dmg = Math.max(1, Math.round(baseDmg * getScanBonusMult(state, z.id)));
+    const dmg = Math.max(
+      1,
+      Math.round(baseDmg * getScanBonusMult(state, z.id) * getIntelDamageMult(state, z.tier) * secBonus.dmgMult),
+    );
     z.hp -= dmg;
     z.hurtTimer = 0.16;
     if (knockback > 0) {

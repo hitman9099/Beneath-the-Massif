@@ -6,6 +6,8 @@ import {
   ROOMS,
   SURVIVOR_DAILY_FOOD,
   SURVIVOR_DAILY_WATER,
+  SURVIVOR_EXTRA_FOOD,
+  SURVIVOR_EXTRA_WATER,
   TIMING,
   TURRET_POWER_W,
   WORLD,
@@ -139,10 +141,14 @@ export function computeShelterMetrics(state: GameState): ShelterMetrics {
     state.shelter.batteryWh = batteryMaxWh;
   }
 
-  const poweredWater = state.shelter.blackout ? 0 : roomWater;
-  const poweredFood = state.shelter.blackout ? 0 : roomFood;
-  const waterNetPerDay = poweredWater - SURVIVOR_DAILY_WATER;
-  const foodNetPerDay = poweredFood - SURVIVOR_DAILY_FOOD;
+  const rescuedSurvivors = (state.survivors ?? []).filter((s) => s.rescued);
+  const farmingCount = rescuedSurvivors.filter((s) => s.role === 'farming').length;
+  const poweredWater = state.shelter.blackout ? 0 : roomWater + farmingCount * 1.5;
+  const poweredFood = state.shelter.blackout ? 0 : roomFood + farmingCount * 2.5;
+  const dailyWater = SURVIVOR_DAILY_WATER + rescuedSurvivors.length * SURVIVOR_EXTRA_WATER;
+  const dailyFood = SURVIVOR_DAILY_FOOD + rescuedSurvivors.length * SURVIVOR_EXTRA_FOOD;
+  const waterNetPerDay = poweredWater - dailyWater;
+  const foodNetPerDay = poweredFood - dailyFood;
 
   const netDaysWater =
     waterNetPerDay >= 0 ? Infinity : state.resources.water / Math.abs(waterNetPerDay);
@@ -288,6 +294,10 @@ export function triggerDeathRewind(state: GameState, reason: string): void {
   const preservedResources = JSON.parse(JSON.stringify(state.resources));
   const preservedSlots = JSON.parse(JSON.stringify(state.shelter.slots));
   const preservedFloors = JSON.parse(JSON.stringify(state.shelter.unlockedFloors));
+  const preservedMigrated = Boolean(state.shelter.mountainFortressMigrated);
+  const preservedIntel = JSON.parse(JSON.stringify(state.intel));
+  const preservedSurvivors = JSON.parse(JSON.stringify(state.survivors));
+  const preservedBossDay = state.bossSpawnedDay;
   const preservedTurret = state.shelter.turretBuilt;
   const preservedOuterGateLvl = state.shelter.outerGateLevel;
   const preservedOuterGateMaxHp = state.shelter.outerGateMaxHp;
@@ -315,6 +325,10 @@ export function triggerDeathRewind(state: GameState, reason: string): void {
   state.resources = preservedResources;
   state.shelter.slots = preservedSlots;
   state.shelter.unlockedFloors = preservedFloors;
+  state.shelter.mountainFortressMigrated = preservedMigrated;
+  state.intel = preservedIntel;
+  state.survivors = preservedSurvivors;
+  state.bossSpawnedDay = preservedBossDay;
   state.shelter.turretBuilt = preservedTurret;
   state.shelter.outerGateLevel = preservedOuterGateLvl;
   state.shelter.outerGateMaxHp = preservedOuterGateMaxHp;
@@ -442,10 +456,44 @@ export function stepSimulation(
   // Continuous nightly economy during Closed Phase
   if (state.phase === 'closed') {
     const dayFrac = simDt / state.phaseDuration;
-    state.resources.food = Math.max(0, state.resources.food - SURVIVOR_DAILY_FOOD * dayFrac);
-    state.resources.water = Math.max(0, state.resources.water - SURVIVOR_DAILY_WATER * dayFrac);
+    const rescuedSurvivors = (state.survivors ?? []).filter((s) => s.rescued);
+    const farmingCount = rescuedSurvivors.filter((s) => s.role === 'farming').length;
+    const engCount = rescuedSurvivors.filter((s) => s.role === 'engineering').length;
+
+    state.resources.food = Math.max(
+      0,
+      state.resources.food - (SURVIVOR_DAILY_FOOD + rescuedSurvivors.length * SURVIVOR_EXTRA_FOOD) * dayFrac,
+    );
+    state.resources.water = Math.max(
+      0,
+      state.resources.water - (SURVIVOR_DAILY_WATER + rescuedSurvivors.length * SURVIVOR_EXTRA_WATER) * dayFrac,
+    );
+
+    if (engCount > 0) {
+      if (!state.shelter.outerGateBreached && state.shelter.outerGateHp < state.shelter.outerGateMaxHp) {
+        state.shelter.outerGateHp = Math.min(
+          state.shelter.outerGateMaxHp,
+          state.shelter.outerGateHp + 6 * engCount * simDt,
+        );
+      }
+      if (state.shelter.isolationGateHp < state.shelter.isolationGateMaxHp) {
+        state.shelter.isolationGateHp = Math.min(
+          state.shelter.isolationGateMaxHp,
+          state.shelter.isolationGateHp + 5 * engCount * simDt,
+        );
+      }
+      for (const trap of state.shelter.traps) {
+        if (trap.kind && trap.hp > 0 && trap.hp < trap.maxHp) {
+          trap.hp = Math.min(trap.maxHp, trap.hp + 3 * engCount * simDt);
+        }
+      }
+    }
 
     if (!state.shelter.blackout) {
+      if (farmingCount > 0) {
+        state.resources.food += farmingCount * 2.5 * dayFrac;
+        state.resources.water += farmingCount * 1.5 * dayFrac;
+      }
       for (const slot of state.shelter.slots) {
         if (!slot.room || !slot.enabled) continue;
         const def = ROOMS[slot.room];

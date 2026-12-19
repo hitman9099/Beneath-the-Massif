@@ -16,6 +16,8 @@ import { InputController } from './input/inputController';
 import { HudManager } from './render/hud';
 import { WorldRenderer } from './render/worldRenderer';
 import {
+  analyzeMonsterIntel,
+  assignSurvivorRole,
   buildRoom,
   buildTurret,
   commitWindowEarly,
@@ -24,8 +26,11 @@ import {
   demolishRoom,
   excavateFloor,
   grantTestResources,
+  migrateMountainFortress,
   repairStructure,
+  rescueSurvivor,
   restAtCot,
+  spawnBossWaveTest,
   toggleIsolationGate,
   toggleOuterGate,
   toggleRoomEnabled,
@@ -139,6 +144,26 @@ const hud = new HudManager({
     saveNow();
     return r;
   },
+  onAnalyzeIntel: (tier) => {
+    const r = analyzeMonsterIntel(state, tier);
+    saveNow();
+    return r;
+  },
+  onAssignSurvivor: (survivorId, role) => {
+    const r = assignSurvivorRole(state, survivorId, role);
+    saveNow();
+    return r;
+  },
+  onMigrateMountain: () => {
+    const r = migrateMountainFortress(state);
+    saveNow();
+    return r;
+  },
+  onSpawnBossTest: () => {
+    const r = spawnBossWaveTest(state);
+    saveNow();
+    return r;
+  },
   onBuildRoom: (slotId, room) => {
     const r = buildRoom(state, slotId, room);
     saveNow();
@@ -248,6 +273,17 @@ function handleQuickKey(code: string): void {
     if (state.activeModal !== null) return;
     const x = state.player.x;
     if (state.player.floor === '0F') {
+      if (x < 0 && state.phase === 'window') {
+        const surv = (state.survivors ?? []).find(
+          (s) => !s.rescued && Math.abs(s.fieldX - x) <= 72,
+        );
+        if (surv) {
+          const res = rescueSurvivor(state, surv.id);
+          if (!res.ok && res.reason) pushLog(state, 'warn', res.reason);
+          saveNow();
+          return;
+        }
+      }
       if (Math.abs(x - WORLD.OUTER_GATE_X) <= 55 && state.phase === 'window') {
         const res = toggleOuterGate(state);
         if (!res.ok && res.reason) pushLog(state, 'warn', res.reason);

@@ -276,6 +276,39 @@ export class WorldRenderer {
       ctx.font = 'bold 14px monospace';
       ctx.fillText('▶ 深山花岗岩脉通道已勘探', 1220, 315);
     }
+
+    // Deep Mountain Fortress massive camouflaged granite carapace once migrated
+    if (state.shelter.mountainFortressMigrated) {
+      ctx.save();
+      ctx.fillStyle = '#1b222d';
+      ctx.beginPath();
+      ctx.moveTo(-48, 0);
+      ctx.lineTo(-22, -236);
+      ctx.lineTo(180, -296);
+      ctx.lineTo(740, -328);
+      ctx.lineTo(1360, -280);
+      ctx.lineTo(1540, 0);
+      ctx.lineTo(1228, 0);
+      ctx.lineTo(1226, -198);
+      ctx.lineTo(-10, -198);
+      ctx.lineTo(-10, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-22, -236);
+      ctx.lineTo(180, -296);
+      ctx.lineTo(740, -328);
+      ctx.lineTo(1360, -280);
+      ctx.stroke();
+
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = 'bold 13px monospace';
+      ctx.fillText('🏔 深山花岗岩主堡垒（隐蔽岩层掩体 · 抗爆减伤 45%）', 420, -234);
+      ctx.restore();
+    }
   }
 
   private drawExteriorRuins(ctx: CanvasRenderingContext2D, state: GameState): void {
@@ -1172,6 +1205,9 @@ export class WorldRenderer {
       }
     }
 
+    // Survivors (field SOS or inside shelter stations)
+    this.drawSurvivors(ctx, state);
+
     // Zombies
     for (const z of state.zombies) {
       this.drawZombie(ctx, state, z);
@@ -1263,10 +1299,105 @@ export class WorldRenderer {
     }
   }
 
+  private drawSurvivors(ctx: CanvasRenderingContext2D, state: GameState): void {
+    for (const s of state.survivors ?? []) {
+      if (!s.rescued) {
+        if (state.phase !== 'window') continue;
+        const sx = s.fieldX;
+        const pulse = 0.5 + 0.5 * Math.sin(state.elapsedTime * 5);
+        ctx.save();
+        ctx.strokeStyle = `rgba(52, 211, 153, ${0.4 + pulse * 0.5})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(sx, -28, 22 + pulse * 8, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = '#065f46';
+        ctx.fillRect(sx - 9, -46, 18, 26);
+        ctx.fillStyle = '#fde68a';
+        ctx.beginPath();
+        ctx.arc(sx, -54, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(sx - 8, -20, 6, 20);
+        ctx.fillRect(sx + 2, -20, 6, 20);
+
+        ctx.fillStyle = '#34d399';
+        ctx.font = 'bold 11px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(`🆘 ${s.name} [按E救援]`, sx, -70);
+        ctx.restore();
+      } else {
+        const sy = WORLD.FLOOR_Y[s.floor] ?? 0;
+        const sx = s.x + Math.sin(state.elapsedTime * 1.4 + s.name.length) * 10;
+        const roleColors = {
+          farming: '#4ade80',
+          engineering: '#fbbf24',
+          security: '#38bdf8',
+          idle: '#94a3b8',
+        } as const;
+        const roleTags = {
+          farming: '种植',
+          engineering: '维修',
+          security: '警戒',
+          idle: '休整',
+        } as const;
+        ctx.save();
+        ctx.fillStyle = roleColors[s.role];
+        ctx.fillRect(sx - 7, sy - 42, 14, 24);
+        ctx.fillStyle = '#fde68a';
+        ctx.beginPath();
+        ctx.arc(sx, sy - 50, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(sx - 6, sy - 18, 5, 18);
+        ctx.fillRect(sx + 1, sy - 18, 5, 18);
+        ctx.fillStyle = roleColors[s.role];
+        ctx.font = 'bold 10px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(`${s.name}[${roleTags[s.role]}]`, sx, sy - 64);
+        ctx.restore();
+      }
+    }
+  }
+
   private drawZombie(ctx: CanvasRenderingContext2D, state: GameState, z: Zombie): void {
+    if (z.tier === 'boss') {
+      const pulse = 0.5 + 0.5 * Math.sin(state.elapsedTime * 6);
+      const g = ctx.createRadialGradient(z.x, -56, 12, z.x, -56, 78);
+      g.addColorStop(0, `rgba(239, 68, 68, ${0.34 + pulse * 0.16})`);
+      g.addColorStop(1, 'rgba(239, 68, 68, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(z.x, -56, 78, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (z.tier === 'howler') {
+      const g = ctx.createRadialGradient(z.x, -48, 4, z.x, -48, 42);
+      g.addColorStop(0, 'rgba(192, 132, 252, 0.34)');
+      g.addColorStop(1, 'rgba(192, 132, 252, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(z.x, -48, 42, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
     const zImg = this.assets.getImage(getZombieSpriteId(z.tier));
     if (!zImg || !drawPuppetZombie(ctx, state, z, zImg, this.puppetCache)) {
       drawArticulatedZombie(ctx, state, z);
+    }
+
+    if (z.tier === 'boss') {
+      ctx.fillStyle = '#fef08a';
+      ctx.font = 'bold 11px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('👑 深渊领主', z.x, -126);
+      ctx.textAlign = 'left';
+    } else if (z.tier === 'howler') {
+      ctx.fillStyle = '#e879f9';
+      ctx.font = 'bold 10px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('🔊 嘶吼者', z.x, -86);
+      ctx.textAlign = 'left';
     }
   }
 

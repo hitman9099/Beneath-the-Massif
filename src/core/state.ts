@@ -9,8 +9,60 @@ import {
   UNDERGROUND_FLOORS,
   WEAPONS,
   WORLD,
+  ZOMBIE_TIERS,
 } from './constants';
-import type { GameState, LootNode, Resources, RoomSlot } from './types';
+import type {
+  GameState,
+  LootNode,
+  MonsterIntelEntry,
+  Resources,
+  RoomSlot,
+  SurvivorNpc,
+  ZombieTier,
+} from './types';
+
+export function createDefaultIntel(): Record<ZombieTier, MonsterIntelEntry> {
+  const intel = {} as Record<ZombieTier, MonsterIntelEntry>;
+  for (const tier of ZOMBIE_TIERS) {
+    intel[tier] = { kills: 0, analyzed: false };
+  }
+  return intel;
+}
+
+export function createDefaultSurvivors(): SurvivorNpc[] {
+  return [
+    {
+      id: 'surv-lin',
+      name: '林薇',
+      title: '生物农艺师',
+      role: 'idle',
+      rescued: false,
+      fieldX: -560,
+      floor: '0F',
+      x: 720,
+    },
+    {
+      id: 'surv-chen',
+      name: '陈工',
+      title: '机械工程师',
+      role: 'idle',
+      rescued: false,
+      fieldX: -1240,
+      floor: '0F',
+      x: 280,
+    },
+    {
+      id: 'surv-zhao',
+      name: '赵队',
+      title: '防卫侦察兵',
+      role: 'idle',
+      rescued: false,
+      fieldX: -1840,
+      floor: '0F',
+      x: 130,
+    },
+  ];
+}
 
 export function emptyResources(): Resources {
   return {
@@ -181,6 +233,7 @@ export function createInitialState(seed = 20261219): GameState {
         active: false,
       },
       unlockedFloors: { B1: false, B2: false, B3: false, B4: false, B5: false },
+      mountainFortressMigrated: false,
       slots: createRoomSlots(),
       traps: [
         { id: 'trap-1', x: WORLD.TRAP_XS[0], hp: 0, maxHp: 120, kind: null },
@@ -226,6 +279,9 @@ export function createInitialState(seed = 20261219): GameState {
         pulse: false,
       },
     },
+    intel: createDefaultIntel(),
+    survivors: createDefaultSurvivors(),
+    bossSpawnedDay: 0,
     zombies: [],
     projectiles: [],
     lootNodes: createDefaultLootNodes(),
@@ -368,8 +424,30 @@ export function deserializeState(raw: string): GameState | null {
         }
       });
     }
+    if (typeof shelter.mountainFortressMigrated !== 'boolean') {
+      shelter.mountainFortressMigrated = false;
+    }
+    const baseIntel = createDefaultIntel();
+    if (parsed.intel && typeof parsed.intel === 'object') {
+      for (const tier of ZOMBIE_TIERS) {
+        const entry = parsed.intel[tier];
+        if (entry) {
+          baseIntel[tier] = {
+            kills: typeof entry.kills === 'number' ? entry.kills : 0,
+            analyzed: Boolean(entry.analyzed),
+          };
+        }
+      }
+    }
+    const survivors =
+      Array.isArray(parsed.survivors) && parsed.survivors.length > 0
+        ? parsed.survivors
+        : createDefaultSurvivors();
     return {
       ...parsed,
+      intel: baseIntel,
+      survivors,
+      bossSpawnedDay: typeof parsed.bossSpawnedDay === 'number' ? parsed.bossSpawnedDay : 0,
       bgmMuted: Boolean(parsed.bgmMuted),
       gameOverReason: parsed.gameOverReason ?? '',
       intruderAlarmCooldown: parsed.intruderAlarmCooldown ?? 0,

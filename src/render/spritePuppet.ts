@@ -886,7 +886,7 @@ export function drawPuppetPlayer(
 export function getZombieSpriteId(tier: ZombieTier): PuppetSpriteId {
   if (tier === 'white') return 'sprite_zombie_white';
   if (tier === 'green') return 'sprite_zombie_green';
-  if (tier === 'runner') return 'sprite_zombie_runner';
+  if (tier === 'runner' || tier === 'howler') return 'sprite_zombie_runner';
   return 'sprite_zombie_heavy';
 }
 
@@ -902,7 +902,7 @@ export function drawPuppetZombie(
   if (!parts) return false;
 
   const spec = PUPPET_SPECS[spriteId];
-  const tierScale = spec.tierScale;
+  const tierScale = spec.tierScale * (z.tier === 'boss' ? 1.48 : z.tier === 'howler' ? 1.04 : 1.0);
   const displayScale = (90 * tierScale) / 512;
   const face: 1 | -1 = z.vx !== 0 ? (z.vx >= 0 ? 1 : -1) : (z.x <= 0 ? 1 : -1);
   const stunned = state.elapsedTime < z.stunnedUntil;

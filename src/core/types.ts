@@ -90,7 +90,25 @@ export interface RoomSlot {
   enabled: boolean;
 }
 
-export type ZombieTier = 'white' | 'green' | 'runner' | 'armored' | 'acid';
+export type ZombieTier = 'white' | 'green' | 'runner' | 'armored' | 'acid' | 'howler' | 'boss';
+
+export interface MonsterIntelEntry {
+  kills: number;
+  analyzed: boolean;
+}
+
+export type SurvivorRole = 'idle' | 'farming' | 'engineering' | 'security';
+
+export interface SurvivorNpc {
+  id: string;
+  name: string;
+  title: string;
+  role: SurvivorRole;
+  rescued: boolean;
+  fieldX: number;
+  floor: FloorId;
+  x: number;
+}
 
 export interface Zombie {
   id: number;
@@ -113,6 +131,7 @@ export interface Zombie {
   gateHitsDone?: number;
   wanderTargetX?: number;
   wanderTimer?: number;
+  howlCd?: number;
 }
 
 export interface Projectile {
@@ -229,6 +248,7 @@ export interface ShelterState {
   droneLevel: number;
   drone: DroneState;
   unlockedFloors: Record<UndergroundFloorId, boolean>;
+  mountainFortressMigrated?: boolean;
   slots: RoomSlot[];
   traps: TrapSlot[];
   powerCapacity: number;
@@ -317,6 +337,9 @@ export interface GameState {
   player: PlayerState;
   shelter: ShelterState;
   tech: TechState;
+  intel: Record<ZombieTier, MonsterIntelEntry>;
+  survivors: SurvivorNpc[];
+  bossSpawnedDay: number;
   zombies: Zombie[];
   projectiles: Projectile[];
   lootNodes: LootNode[];

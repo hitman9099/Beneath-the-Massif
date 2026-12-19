@@ -78,7 +78,16 @@ export const BASE_SHELTER_POWER_W = 30;
 export const BASE_SHELTER_VENT = 30;
 export const SURVIVOR_DAILY_FOOD = 2;
 export const SURVIVOR_DAILY_WATER = 2;
+export const SURVIVOR_EXTRA_FOOD = 1;
+export const SURVIVOR_EXTRA_WATER = 1;
 export const TURRET_POWER_W = 10;
+
+export const MOUNTAIN_MIGRATION_COST: Partial<Resources> = {
+  scrap: 150,
+  electronics: 30,
+  core: 10,
+  rarePart: 5,
+};
 
 export const BASE_STORAGE_CAPS: Resources = {
   food: 120,
@@ -609,6 +618,49 @@ export const ZOMBIE_TYPES: Record<
     corrodeMult: 2.8,
     color: '#a3e635',
   },
+  howler: {
+    tier: 'howler',
+    label: '嘶吼者',
+    hp: 115,
+    speed: 68,
+    damage: 14,
+    armor: 0.08,
+    corrodeMult: 1.0,
+    color: '#c084fc',
+  },
+  boss: {
+    tier: 'boss',
+    label: '深渊领主',
+    hp: 950,
+    speed: 44,
+    damage: 34,
+    armor: 0.35,
+    corrodeMult: 2.2,
+    color: '#ef4444',
+  },
+};
+
+export const ZOMBIE_TIERS: readonly ZombieTier[] = [
+  'white',
+  'green',
+  'runner',
+  'armored',
+  'acid',
+  'howler',
+  'boss',
+] as const;
+
+export const ZOMBIE_INTEL_INFO: Record<
+  ZombieTier,
+  { weakness: string; cost: Partial<Resources> }
+> = {
+  white: { weakness: '颅骨脆弱，常规点射即可快速清除', cost: { core: 2 } },
+  green: { weakness: '胸腔角质增厚，集中打击可打断撞门', cost: { core: 2 } },
+  runner: { weakness: '膝关节脆弱，震荡网与击退可瞬间截停', cost: { core: 2 } },
+  armored: { weakness: '关节缝隙怕脉冲穿甲与激光直射', cost: { core: 2 } },
+  acid: { weakness: '胃囊强酸最怕优先点杀与隔离门阻断', cost: { core: 2 } },
+  howler: { weakness: '声带共鸣囊暴露，必须优先击杀以防唤潮', cost: { core: 2 } },
+  boss: { weakness: '脊背核心节点过载时易伤，解析后火力增伤 +18%', cost: { core: 4 } },
 };
 
 export const OUTER_GATE_MAX_HP = 1000;
@@ -620,6 +672,8 @@ export const GATE_ARMOR_MULT: Record<ZombieTier, number> = {
   green: 0.08,
   armored: 0.25,
   acid: 0.32,
+  howler: 0.08,
+  boss: 0.42,
 };
 
 export const DEFENSE_TIERS = {

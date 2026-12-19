@@ -3,11 +3,15 @@ import {
   DEFENSE_TIERS,
   FLOOR_EXCAVATE_COST,
   MODULES,
+  MOUNTAIN_MIGRATION_COST,
   ROOMS,
   SKILLS,
   UNDERGROUND_FLOORS,
   WEAPONS,
   WORLD,
+  ZOMBIE_INTEL_INFO,
+  ZOMBIE_TIERS,
+  ZOMBIE_TYPES,
 } from '../core/constants';
 import { computeIntruderAlert, computeShelterMetrics } from '../core/simulation';
 import type {
@@ -19,8 +23,10 @@ import type {
   Resources,
   RoomType,
   SkillId,
+  SurvivorRole,
   UndergroundFloorId,
   WeaponId,
+  ZombieTier,
 } from '../core/types';
 
 export interface HudCallbacks {
@@ -35,6 +41,10 @@ export interface HudCallbacks {
   onUnlockModule: (id: ModuleId) => ActionResult;
   onExcavateFloor: (floor: UndergroundFloorId) => ActionResult;
   onGrantTestResources: () => ActionResult;
+  onAnalyzeIntel: (tier: ZombieTier) => ActionResult;
+  onAssignSurvivor: (survivorId: string, role: SurvivorRole) => ActionResult;
+  onMigrateMountain: () => ActionResult;
+  onSpawnBossTest: () => ActionResult;
   onBuildRoom: (slotId: string, room: RoomType) => ActionResult;
   onDemolishRoom: (slotId: string) => ActionResult;
   onToggleRoom: (slotId: string) => ActionResult;
@@ -78,6 +88,7 @@ export class HudManager {
   private renderedLogIds = new Set<number>();
   private modalMessage = '';
   private lastModalKey = '';
+  private lastRadarKey = '';
   private currentModal: GameState['activeModal'] = null;
 
   private elDay = document.getElementById('hud-day')!;
@@ -114,6 +125,12 @@ export class HudManager {
   private elRare = document.getElementById('r-rare')!;
   private elGold = document.getElementById('r-gold')!;
   private elGoalList = document.getElementById('m-goal-checklist')!;
+  private elRadarStatus = document.getElementById('radar-status')!;
+  private elReconRadar = document.getElementById('recon-radar')!;
+  private elBossBar = document.getElementById('boss-bar')!;
+  private elBossName = document.getElementById('boss-name')!;
+  private elBossHpText = document.getElementById('boss-hp-text')!;
+  private elBossHpFill = document.getElementById('boss-hp-fill') as HTMLElement;
 
   private elHpText = document.getElementById('s-hp')!;
   private elStamText = document.getElementById('s-stamina')!;
@@ -177,6 +194,18 @@ export class HudManager {
       else if (action === 'unlock-mod') res = this.cb.onUnlockModule(arg as ModuleId);
       else if (action === 'excavate') res = this.cb.onExcavateFloor(arg as UndergroundFloorId);
       else if (action === 'grant-test') res = this.cb.onGrantTestResources();
+      else if (action === 'analyze-intel') res = this.cb.onAnalyzeIntel(arg as ZombieTier);
+      else if (action === 'assign-role') {
+        const [survivorId, role] = arg.split(':');
+        res = this.cb.onAssignSurvivor(survivorId, role as SurvivorRole);
+      } else if (action === 'migrate-mountain') res = this.cb.onMigrateMountain();
+      else if (action === 'spawn-boss-test') {
+        res = this.cb.onSpawnBossTest();
+        if (res.ok) {
+          this.lastModalKey = '';
+          return;
+        }
+      }
       else if (action === 'open-brain') {
         this.modalMessage = '';
         this.cb.onOpenModal('brain', null);
@@ -255,7 +284,7 @@ export class HudManager {
         this.elSafePill.textContent = '⚠ 补给耗尽 · 需外出';
         this.elSafePill.className = 'badge safe-pill safe-warn';
       } else {
-        this.elSafePill.textContent = '🛡 安全域';
+        this.elSafePill.textContent = state.shelter.mountainFortressMigrated ? '🏔 深山主堡垒' : '🛡 安全域';
         this.elSafePill.className = 'badge safe-pill safe-ok';
       }
     } else if (state.shelter.blackout || state.shelter.outerGateBreached) {
@@ -281,6 +310,14 @@ export class HudManager {
     if (bannerActive) {
       this.elSafeBanner.textContent =
         state.safeBannerText || '🛡 安全域已锁闭 · 外部威胁已隔绝';
+    }
+
+    const boss = state.zombies.find((z) => z.tier === 'boss' && z.hp > 0);
+    this.elBossBar.classList.toggle('hidden', !boss);
+    if (boss) {
+      this.elBossName.textContent = '👑 深渊领主（Boss 尸潮）';
+      this.elBossHpText.textContent = `${Math.max(0, Math.round(boss.hp))} / ${boss.maxHp}`;
+      this.elBossHpFill.style.width = `${Math.max(0, Math.min(100, (boss.hp / boss.maxHp) * 100))}%`;
     }
 
     this.elHordeBadge.classList.toggle('hidden', !state.hordeWarning);
@@ -344,6 +381,37 @@ export class HudManager {
         : '○';
     this.elGoalList.textContent = `目标进度：${cDay5} 第5天尸潮  ${cVein} 岩脉勘探  ${cSelf} 水粮电自洽`;
 
+    const extZombies = state.zombies.filter((z) => z.hp > 0 && z.x < 0);
+    const fieldSurvs =
+      state.phase === 'window' ? (state.survivors ?? []).filter((s) => !s.rescued) : [];
+    this.elRadarStatus.textContent = extZombies.some((z) => z.tier === 'boss')
+      ? '👑 领主逼近!'
+      : extZombies.length > 0
+        ? `外围 ${extZombies.length} 目标`
+        : '安全静默';
+    const radarDots: string[] = [];
+    for (const z of extZombies) {
+      const pct = Math.max(2, Math.min(93, ((z.x - WORLD.EXTERIOR_MIN_X) / Math.abs(WORLD.EXTERIOR_MIN_X)) * 93));
+      const cls =
+        z.tier === 'boss'
+          ? 'z-boss'
+          : z.tier === 'howler'
+            ? 'z-howler'
+            : z.tier === 'armored' || z.tier === 'acid' || z.tier === 'runner'
+              ? 'z-spec'
+              : 'z-std';
+      radarDots.push(`<span class="radar-dot ${cls}" style="left:${pct.toFixed(1)}%"></span>`);
+    }
+    for (const s of fieldSurvs) {
+      const pct = Math.max(2, Math.min(93, ((s.fieldX - WORLD.EXTERIOR_MIN_X) / Math.abs(WORLD.EXTERIOR_MIN_X)) * 93));
+      radarDots.push(`<span class="radar-dot surv-sos" style="left:${pct.toFixed(1)}%"></span>`);
+    }
+    const radarKey = radarDots.join('');
+    if (radarKey !== this.lastRadarKey) {
+      this.lastRadarKey = radarKey;
+      this.elReconRadar.innerHTML = radarKey;
+    }
+
     // Survivor Panel
     this.elHpText.textContent = `${Math.round(state.player.hp)}/${state.player.maxHp}`;
     this.elStamText.textContent = `${Math.round(state.player.stamina)}/${state.player.maxStamina}`;
@@ -404,6 +472,12 @@ export class HudManager {
     const x = state.player.x;
     if (state.player.floor === '0F') {
       if (x < 0) {
+        if (state.phase === 'window') {
+          const surv = (state.survivors ?? []).find(
+            (s) => !s.rescued && Math.abs(s.fieldX - x) <= 72,
+          );
+          if (surv) return `按 [E] 救援幸存者：${surv.name}（${surv.title}）`;
+        }
         const node = state.lootNodes.find((n) => !n.lootedThisWindow && Math.abs(n.x - x) <= 68);
         if (node) return `按住 [E] 搜刮：${node.label}`;
         return null;
@@ -453,7 +527,9 @@ export class HudManager {
       state.tech.modules.b5_excavation,
     ].map((v) => (v ? '1' : '0')).join('');
     const slotsKey = state.shelter.slots.map((s) => `${s.room ?? '-'}:${s.enabled ? 1 : 0}`).join(',');
-    const modalKey = `${state.activeModal}:${state.gameOverReason ?? ''}:${state.activeBuildSlotId ?? ''}:${this.modalMessage}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${Math.floor(state.resources.gold)}:${Math.floor(state.resources.ammo)}:${floorsKey}:${excModsKey}:${slotsKey}:${state.shelter.turretBuilt}:${state.shelter.turretLevel}:${state.shelter.outerGateLevel}:${state.shelter.isolationGateLevel}:${state.shelter.shockGridLevel}:${state.shelter.rooftopLaserLevel}:${state.shelter.droneLevel}:${state.tech.modules.aerial_defense}:${state.tech.modules.turret_isolation}:${state.shelter.isolationGateOpen}`;
+    const intelKey = ZOMBIE_TIERS.map((t) => `${state.intel?.[t]?.kills ?? 0}:${state.intel?.[t]?.analyzed ? 1 : 0}`).join(',');
+    const survKey = (state.survivors ?? []).map((s) => `${s.rescued ? 1 : 0}:${s.role}`).join(',');
+    const modalKey = `${state.activeModal}:${state.gameOverReason ?? ''}:${state.activeBuildSlotId ?? ''}:${this.modalMessage}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${Math.floor(state.resources.gold)}:${Math.floor(state.resources.ammo)}:${floorsKey}:${excModsKey}:${slotsKey}:${intelKey}:${survKey}:${Boolean(state.shelter.mountainFortressMigrated)}:${state.shelter.turretBuilt}:${state.shelter.turretLevel}:${state.shelter.outerGateLevel}:${state.shelter.isolationGateLevel}:${state.shelter.shockGridLevel}:${state.shelter.rooftopLaserLevel}:${state.shelter.droneLevel}:${state.tech.modules.aerial_defense}:${state.tech.modules.turret_isolation}:${state.tech.modules.mountain_vein}:${state.shelter.isolationGateOpen}`;
     if (modalKey === this.lastModalKey) return;
     this.lastModalKey = modalKey;
 
@@ -536,10 +612,61 @@ export class HudManager {
       </div>`;
     }).join('');
 
+    const migrated = Boolean(state.shelter.mountainFortressMigrated);
+    const migReady = state.tech.modules.mountain_vein && state.shelter.unlockedFloors.B3;
+    const migrateCard = `
+      <div class="card-item" style="margin-top:8px;border-color:${migrated ? '#34d399' : '#38bdf8'};">
+        <div>
+          <strong>🏔 深山主堡垒终极迁移 ${migrated ? '（已迁移完工）' : ''}</strong>
+          <p>将核心设施迁入深山花岗岩洞穴：两道闸门耐久上限各 +1000 并满血，外部受击伤害 -45%，常规尸潮发现率大幅降低。</p>
+        </div>
+        <div class="card-cost">${migrated ? '已生效（永久安全掩体）' : migReady ? formatCost(MOUNTAIN_MIGRATION_COST) : '前置：需解锁【深山岩脉勘探】且打通 B3 层'}</div>
+        <button class="btn ${migrated ? 'btn-ghost' : 'btn-amber'}" data-action="migrate-mountain" ${migrated ? 'disabled' : ''}>${migrated ? '已迁入深山堡垒' : '启动深山主堡垒迁移'}</button>
+      </div>`;
+
+    const intelHtml = ZOMBIE_TIERS.map((tier) => {
+      const def = ZOMBIE_TYPES[tier];
+      const info = ZOMBIE_INTEL_INFO[tier];
+      const entry = state.intel?.[tier] ?? { kills: 0, analyzed: false };
+      return `<div class="card-item">
+        <div><strong>${def.label} <span style="color:#94a3b8;">(击杀 ${entry.kills})</span></strong><p>${info.weakness}</p></div>
+        <div class="card-cost">${entry.analyzed ? '已解析 (+18% 伤害)' : formatCost(info.cost)}</div>
+        <button class="btn ${entry.analyzed ? 'btn-ghost' : 'btn-cyan'}" data-action="analyze-intel" data-arg="${tier}" ${entry.analyzed ? 'disabled' : ''}>${entry.analyzed ? '弱点已掌控' : '投入晶核解析'}</button>
+      </div>`;
+    }).join('');
+
+    const roleMeta: { role: SurvivorRole; label: string }[] = [
+      { role: 'idle', label: '休整' },
+      { role: 'farming', label: '种植' },
+      { role: 'engineering', label: '维修' },
+      { role: 'security', label: '协防' },
+    ];
+    const survivorsHtml = (state.survivors ?? [])
+      .map((s) => {
+        if (!s.rescued) {
+          return `<div class="card-item">
+            <div><strong>🆘 ${s.name}（${s.title}）</strong><p>迷失于废墟路边 ${Math.abs(s.fieldX)}m 处，请在探索窗口期外出靠近按 [E] 救援。</p></div>
+            <div class="card-cost">待救援 · 入驻后消耗 +1粮/+1水/天</div>
+            <button class="btn btn-ghost" disabled>尚在废土等待救援</button>
+          </div>`;
+        }
+        const roleBtns = roleMeta
+          .map(
+            (rm) => `<button class="btn ${s.role === rm.role ? 'btn-cyan' : 'btn-ghost'}" data-action="assign-role" data-arg="${s.id}:${rm.role}">${rm.label}</button>`,
+          )
+          .join('');
+        return `<div class="card-item">
+          <div><strong>${s.name}（${s.title} · 所在 ${s.floor}）</strong><p>种植:+2.5粮/+1.5水 · 维修:自动修闸 · 协防:防线提速+22%/增伤+12%</p></div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">${roleBtns}</div>
+        </div>`;
+      })
+      .join('');
+
     return `
       <div class="modal-head">
         <h2>废料解析智脑台</h2>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-danger" data-action="spawn-boss-test">⚔ 领主尸潮测试</button>
           <button class="btn btn-amber" data-action="grant-test">🧪 测试补给（补满全资源）</button>
           <button class="btn" data-action="close-modal">关闭 [Esc]</button>
         </div>
@@ -552,7 +679,9 @@ export class HudManager {
       </div>
       <div class="modal-section"><h3>一、战斗技能线（废料 + 晶核）</h3><div class="cards-grid">${skillsHtml}</div></div>
       <div class="modal-section"><h3>二、武器蓝图线（高阶残骸 + 金币）</h3><div class="cards-grid">${bpHtml}</div></div>
-      <div class="modal-section"><h3>三、避难所权限模块</h3><div class="cards-grid">${modHtml}</div></div>
+      <div class="modal-section"><h3>三、避难所权限模块与深山迁移</h3><div class="cards-grid">${modHtml}</div>${migrateCard}</div>
+      <div class="modal-section"><h3>四、怪物情报数据库（全火力增伤 +18%）</h3><div class="cards-grid">${intelHtml}</div></div>
+      <div class="modal-section"><h3>五、幸存者救援与岗位排班</h3><div class="cards-grid">${survivorsHtml}</div></div>
     `;
   }
 

@@ -885,6 +885,28 @@ function getZombiePalette(tier: ZombieTier): ZombiePalette {
         scale: 1.22,
         bulk: 1.38,
       };
+    case 'howler':
+      return {
+        skin: '#6b21a8',
+        skinDark: '#3b0764',
+        clothes: '#312e81',
+        clothesDark: '#1e1b4b',
+        pants: '#1e293b',
+        eye: '#e879f9',
+        scale: 1.02,
+        bulk: 0.98,
+      };
+    case 'boss':
+      return {
+        skin: '#7f1d1d',
+        skinDark: '#450a0a',
+        clothes: '#1f2937',
+        clothesDark: '#0f172a',
+        pants: '#0f172a',
+        eye: '#fbbf24',
+        scale: 1.48,
+        bulk: 1.55,
+      };
     case 'acid':
       return {
         skin: '#4d7c0f',

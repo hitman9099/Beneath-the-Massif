@@ -567,3 +567,78 @@ html, body {
   color: #ef4444;
   text-shadow: 0 0 26px rgba(239, 68, 68, 0.65);
 }
+
+.boss-bar {
+  position: fixed;
+  top: 118px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(460px, 86vw);
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: rgba(15, 10, 16, 0.9);
+  border: 1.5px solid rgba(239, 68, 68, 0.85);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.65), 0 0 20px rgba(239, 68, 68, 0.35);
+  pointer-events: none;
+  z-index: 24;
+}
+
+.boss-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 13px;
+  font-weight: 700;
+  color: #fef08a;
+  margin-bottom: 5px;
+}
+
+.boss-track {
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(127, 29, 29, 0.55);
+  overflow: hidden;
+}
+
+.boss-fill {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #dc2626, #f59e0b);
+  transition: width 0.1s linear;
+}
+
+.radar-box {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.radar-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  color: var(--text-dim);
+  margin-bottom: 4px;
+}
+
+.recon-radar {
+  position: relative;
+  height: 16px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, rgba(15, 23, 42, 0.95) 0%, rgba(15, 23, 42, 0.95) 95%, rgba(16, 185, 129, 0.35) 95%, rgba(16, 185, 129, 0.5) 100%);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  overflow: hidden;
+}
+
+.radar-dot {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+}
+
+.radar-dot.z-std { width: 4px; height: 4px; background: #94a3b8; }
+.radar-dot.z-spec { width: 5px; height: 5px; background: #facc15; }
+.radar-dot.z-howler { width: 6px; height: 6px; background: #c084fc; box-shadow: 0 0 5px #c084fc; }
+.radar-dot.z-boss { width: 8px; height: 8px; background: #ef4444; box-shadow: 0 0 7px #ef4444; z-index: 2; }
+.radar-dot.surv-sos { width: 6px; height: 6px; background: #34d399; box-shadow: 0 0 6px #34d399; }
