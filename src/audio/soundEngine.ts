@@ -1,0 +1,303 @@
+import type { AssetRegistry } from '../assets/manifest';
+import type { FloorId, GameState } from '../core/types';
+
+export interface AudioMixParams {
+  cutoffHz: number;
+  externalGain: number;
+  shelterGain: number;
+  hydroGain: number;
+}
+
+export function computeAudioMixParams(
+  outerGateOpen: boolean,
+  playerFloor: FloorId,
+  playerX: number,
+  blackout: boolean,
+): AudioMixParams {
+  if (outerGateOpen || playerX < 0) {
+    return {
+      cutoffHz: 18000,
+      externalGain: 1.0,
+      shelterGain: blackout ? 0 : 0.15,
+      hydroGain: 0.0,
+    };
+  }
+  if (playerFloor === 'B1' || playerFloor === 'B2') {
+    return {
+      cutoffHz: 150,
+      externalGain: 0.2,
+      shelterGain: blackout ? 0 : 0.85,
+      hydroGain: blackout ? 0 : 0.85,
+    };
+  }
+  return {
+    cutoffHz: 320,
+    externalGain: 0.42,
+    shelterGain: blackout ? 0 : 0.55,
+    hydroGain: blackout ? 0 : 0.25,
+  };
+}
+
+export class SoundEngine {
+  private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private externalFilter: BiquadFilterNode | null = null;
+  private externalGain: GainNode | null = null;
+  private shelterGain: GainNode | null = null;
+  private hydroGain: GainNode | null = null;
+  private unlocked = false;
+  private muted = false;
+  private lastMixKey = '';
+  private assets: AssetRegistry;
+
+  constructor(assets: AssetRegistry) {
+    this.assets = assets;
+  }
+
+  unlock(): void {
+    if (this.unlocked || typeof window === 'undefined') return;
+    const AudioCtor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtor) return;
+
+    this.ctx = new AudioCtor();
+    void this.ctx.resume();
+
+    this.masterGain = this.ctx.createGain();
+    this.masterGain.gain.value = this.muted ? 0 : 0.65;
+    this.masterGain.connect(this.ctx.destination);
+
+    this.externalFilter = this.ctx.createBiquadFilter();
+    this.externalFilter.type = 'lowpass';
+    this.externalFilter.frequency.value = 320;
+    this.externalFilter.Q.value = 0.7;
+
+    this.externalGain = this.ctx.createGain();
+    this.externalGain.gain.value = 0.42;
+    this.externalFilter.connect(this.externalGain);
+    this.externalGain.connect(this.masterGain);
+
+    this.shelterGain = this.ctx.createGain();
+    this.shelterGain.gain.value = 0.55;
+    this.shelterGain.connect(this.masterGain);
+
+    this.hydroGain = this.ctx.createGain();
+    this.hydroGain.gain.value = 0.25;
+    this.hydroGain.connect(this.masterGain);
+
+    this.startAmbientLoops();
+    this.unlocked = true;
+    void this.assets.preloadAll(this.ctx);
+  }
+
+  private startAmbientLoops(): void {
+    if (!this.ctx || !this.externalFilter || !this.shelterGain || !this.hydroGain) return;
+
+    // 1. External wind + distant horde rumble loop
+    const extBuf = this.assets.getAudio('sfx_horde_loop') ?? this.createNoiseBuffer(4, 'brown');
+    const extSrc = this.ctx.createBufferSource();
+    extSrc.buffer = extBuf;
+    extSrc.loop = true;
+    const extTone = this.ctx.createBiquadFilter();
+    extTone.type = 'bandpass';
+    extTone.frequency.value = 260;
+    extTone.Q.value = 0.45;
+    const extLevel = this.ctx.createGain();
+    extLevel.gain.value = 0.28;
+    extSrc.connect(extTone);
+    extTone.connect(extLevel);
+    extLevel.connect(this.externalFilter);
+    extSrc.start();
+
+    // 2. Shelter generator + ventilation hum
+    const humOsc = this.ctx.createOscillator();
+    humOsc.type = 'triangle';
+    humOsc.frequency.value = 58;
+    const humSub = this.ctx.createOscillator();
+    humSub.type = 'sine';
+    humSub.frequency.value = 116;
+    const humLevel = this.ctx.createGain();
+    humLevel.gain.value = 0.055;
+    humOsc.connect(humLevel);
+    humSub.connect(humLevel);
+    humLevel.connect(this.shelterGain);
+    humOsc.start();
+    humSub.start();
+
+    // 3. Hydroponic gentle water trickle
+    const hydroBuf = this.assets.getAudio('sfx_hydro_loop') ?? this.createNoiseBuffer(3, 'pink');
+    const hydroSrc = this.ctx.createBufferSource();
+    hydroSrc.buffer = hydroBuf;
+    hydroSrc.loop = true;
+    const hydroBp = this.ctx.createBiquadFilter();
+    hydroBp.type = 'bandpass';
+    hydroBp.frequency.value = 950;
+    hydroBp.Q.value = 1.4;
+    const hydroLevel = this.ctx.createGain();
+    hydroLevel.gain.value = 0.07;
+    hydroSrc.connect(hydroBp);
+    hydroBp.connect(hydroLevel);
+    hydroLevel.connect(this.hydroGain);
+    hydroSrc.start();
+  }
+
+  private createNoiseBuffer(seconds: number, color: 'brown' | 'pink'): AudioBuffer {
+    const ctx = this.ctx!;
+    const len = Math.floor(ctx.sampleRate * seconds);
+    const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < len; i++) {
+      const white = Math.random() * 2 - 1;
+      if (color === 'brown') {
+        last = (last + 0.03 * white) / 1.03;
+        data[i] = last * 3.0;
+      } else {
+        last = 0.88 * last + 0.12 * white;
+        data[i] = last * 1.6;
+      }
+    }
+    return buffer;
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    if (this.ctx && this.masterGain) {
+      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.65, this.ctx.currentTime, 0.05);
+    }
+  }
+
+  updateMix(state: GameState): void {
+    if (this.muted !== state.muted) {
+      this.setMuted(state.muted);
+    }
+    if (!this.ctx || !this.externalFilter || !this.externalGain || !this.shelterGain || !this.hydroGain) {
+      return;
+    }
+
+    const key = `${state.shelter.outerGateOpen}|${state.player.floor}|${state.player.x < 0}|${state.shelter.blackout}`;
+    if (key !== this.lastMixKey) {
+      this.lastMixKey = key;
+      const mix = computeAudioMixParams(
+        state.shelter.outerGateOpen,
+        state.player.floor,
+        state.player.x,
+        state.shelter.blackout,
+      );
+      const t = this.ctx.currentTime;
+      this.externalFilter.frequency.cancelScheduledValues(t);
+      this.externalFilter.frequency.setValueAtTime(this.externalFilter.frequency.value, t);
+      this.externalFilter.frequency.linearRampToValueAtTime(mix.cutoffHz, t + 0.45);
+
+      this.externalGain.gain.cancelScheduledValues(t);
+      this.externalGain.gain.setValueAtTime(this.externalGain.gain.value, t);
+      this.externalGain.gain.linearRampToValueAtTime(mix.externalGain, t + 0.45);
+
+      this.shelterGain.gain.cancelScheduledValues(t);
+      this.shelterGain.gain.setValueAtTime(this.shelterGain.gain.value, t);
+      this.shelterGain.gain.linearRampToValueAtTime(mix.shelterGain, t + 0.45);
+
+      this.hydroGain.gain.cancelScheduledValues(t);
+      this.hydroGain.gain.setValueAtTime(this.hydroGain.gain.value, t);
+      this.hydroGain.gain.linearRampToValueAtTime(mix.hydroGain, t + 0.45);
+    }
+
+    while (state.audioQueue.length > 0) {
+      const id = state.audioQueue.shift();
+      if (id) this.playSfx(id);
+    }
+  }
+
+  playSfx(id: string): void {
+    if (!this.ctx || !this.masterGain || !this.externalFilter || this.muted) return;
+    if (this.ctx.state === 'suspended') void this.ctx.resume();
+
+    const bufferKey = id.startsWith('gun_') ? `sfx_${id}` : `sfx_${id}`;
+    const loaded = this.assets.getAudio(bufferKey);
+    const routeToExternal = id === 'door_bang' || id === 'turret_shot';
+    const dest: AudioNode = routeToExternal ? this.externalFilter : this.masterGain;
+
+    if (loaded) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = loaded;
+      src.connect(dest);
+      src.start();
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    if (id === 'gate_slam') {
+      this.synthTone(95, 28, 0.55, 0.35, 'sawtooth', dest, now);
+      this.synthNoiseBurst(0.22, 420, 0.28, dest, now);
+    } else if (id === 'door_bang') {
+      this.synthTone(110, 42, 0.2, 0.22, 'triangle', dest, now);
+      this.synthNoiseBurst(0.1, 600, 0.14, dest, now);
+    } else if (id === 'gun_pistol' || id === 'turret_shot') {
+      this.synthNoiseBurst(0.09, 1400, 0.22, dest, now);
+      this.synthTone(240, 75, 0.08, 0.14, 'square', dest, now);
+    } else if (id === 'gun_crossbow') {
+      this.synthTone(420, 140, 0.07, 0.12, 'triangle', dest, now);
+    } else if (id === 'gun_shotgun') {
+      this.synthNoiseBurst(0.18, 950, 0.34, dest, now);
+      this.synthTone(140, 45, 0.16, 0.24, 'sawtooth', dest, now);
+    } else if (id === 'gun_pulse') {
+      this.synthTone(880, 220, 0.11, 0.18, 'sine', dest, now);
+      this.synthNoiseBurst(0.07, 2600, 0.12, dest, now);
+    } else if (id === 'alarm' || id === 'blackout') {
+      this.synthTone(520, 380, 0.45, 0.2, 'sawtooth', dest, now);
+    } else if (id === 'window_open') {
+      this.synthTone(220, 440, 0.3, 0.14, 'sine', dest, now);
+    } else if (id === 'shove') {
+      this.synthNoiseBurst(0.08, 500, 0.16, dest, now);
+    } else if (id === 'smoke') {
+      this.synthNoiseBurst(0.4, 1800, 0.15, dest, now);
+    } else if (id === 'reload') {
+      this.synthTone(620, 880, 0.05, 0.08, 'square', dest, now);
+    }
+  }
+
+  private synthTone(
+    startHz: number,
+    endHz: number,
+    duration: number,
+    gainPeak: number,
+    type: OscillatorType,
+    dest: AudioNode,
+    t: number,
+  ): void {
+    const ctx = this.ctx!;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(startHz, t);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, endHz), t + duration);
+    g.gain.setValueAtTime(gainPeak, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + duration);
+    osc.connect(g);
+    g.connect(dest);
+    osc.start(t);
+    osc.stop(t + duration);
+  }
+
+  private synthNoiseBurst(
+    duration: number,
+    cutoffHz: number,
+    gainPeak: number,
+    dest: AudioNode,
+    t: number,
+  ): void {
+    const ctx = this.ctx!;
+    const src = ctx.createBufferSource();
+    src.buffer = this.createNoiseBuffer(Math.max(0.1, duration), 'pink');
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = cutoffHz;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(gainPeak, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + duration);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(dest);
+    src.start(t);
+    src.stop(t + duration);
+  }
+}
