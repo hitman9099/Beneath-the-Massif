@@ -1,4 +1,5 @@
-export type FloorId = '0F' | 'B1' | 'B2';
+export type UndergroundFloorId = 'B1' | 'B2' | 'B3' | 'B4' | 'B5';
+export type FloorId = '0F' | UndergroundFloorId;
 
 export type Phase = 'prep' | 'window' | 'closed' | 'locked_out';
 
@@ -32,6 +33,9 @@ export type ModuleId =
   | 'b1_excavation'
   | 'turret_isolation'
   | 'b2_excavation'
+  | 'b3_excavation'
+  | 'b4_excavation'
+  | 'b5_excavation'
   | 'aerial_defense'
   | 'mountain_vein';
 
@@ -73,11 +77,14 @@ export interface SonicPulseEffect {
 
 export type B1RoomType = 'warehouse' | 'water_purifier' | 'scrap_sorter' | 'workshop';
 export type B2RoomType = 'hydroponics' | 'mushroom' | 'generator' | 'battery' | 'air_filter';
-export type RoomType = B1RoomType | B2RoomType;
+export type B3RoomType = 'living_pod' | 'lounge' | 'aquaculture';
+export type B4RoomType = 'geothermal_reactor' | 'super_capacitor' | 'rad_scrubber';
+export type B5RoomType = 'med_bay' | 'brain_cluster' | 'armory_vault';
+export type RoomType = B1RoomType | B2RoomType | B3RoomType | B4RoomType | B5RoomType;
 
 export interface RoomSlot {
   id: string;
-  floor: 'B1' | 'B2';
+  floor: UndergroundFloorId;
   x: number;
   room: RoomType | null;
   enabled: boolean;
@@ -221,7 +228,7 @@ export interface ShelterState {
   rooftopLaserAngle: number;
   droneLevel: number;
   drone: DroneState;
-  unlockedFloors: Record<'B1' | 'B2', boolean>;
+  unlockedFloors: Record<UndergroundFloorId, boolean>;
   slots: RoomSlot[];
   traps: TrapSlot[];
   powerCapacity: number;

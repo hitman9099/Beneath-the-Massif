@@ -102,6 +102,8 @@ export function computeShelterMetrics(state: GameState): ShelterMetrics {
   let roomWater = 0;
   let roomFood = 0;
   let warehouseCount = 0;
+  let armoryVaultCount = 0;
+  let livingPodCount = 0;
   let scrapSorterCount = 0;
   let hasWorkshop = false;
 
@@ -119,9 +121,14 @@ export function computeShelterMetrics(state: GameState): ShelterMetrics {
     roomFood += def.foodPerDay;
 
     if (slot.room === 'warehouse') warehouseCount += 1;
+    if (slot.room === 'armory_vault') armoryVaultCount += 1;
+    if (slot.room === 'living_pod') livingPodCount += 1;
     if (slot.room === 'scrap_sorter') scrapSorterCount += 1;
     if (slot.room === 'workshop') hasWorkshop = true;
   }
+
+  state.player.maxHp = 100 + livingPodCount * 15;
+  state.player.hp = Math.min(state.player.hp, state.player.maxHp);
 
   state.shelter.powerCapacity = powerCapacity;
   state.shelter.powerLoad = powerLoad;
@@ -154,7 +161,7 @@ export function computeShelterMetrics(state: GameState): ShelterMetrics {
     ventLoad,
     waterNetPerDay,
     foodNetPerDay,
-    storageCapMultiplier: 1 + warehouseCount * 0.6,
+    storageCapMultiplier: 1 + warehouseCount * 0.6 + armoryVaultCount * 0.8,
     scrapBonus: 1 + scrapSorterCount * 0.25,
     repairDiscount: hasWorkshop ? 0.3 : 0,
     netDaysWater,
@@ -455,6 +462,33 @@ export function stepSimulation(
         if (def.foodPerDay > 0) {
           state.resources.food += def.foodPerDay * dayFrac;
         }
+        if (slot.room === 'brain_cluster') {
+          state.resources.scrap = Math.min(
+            Math.round(BASE_STORAGE_CAPS.scrap * metrics.storageCapMultiplier),
+            state.resources.scrap + 12 * dayFrac,
+          );
+          state.resources.electronics = Math.min(
+            Math.round(BASE_STORAGE_CAPS.electronics * metrics.storageCapMultiplier),
+            state.resources.electronics + 3 * dayFrac,
+          );
+          state.resources.core = Math.min(
+            Math.round(BASE_STORAGE_CAPS.core * metrics.storageCapMultiplier),
+            state.resources.core + 1 * dayFrac,
+          );
+        } else if (slot.room === 'armory_vault') {
+          state.resources.ammo = Math.min(
+            Math.round(BASE_STORAGE_CAPS.ammo * metrics.storageCapMultiplier),
+            state.resources.ammo + 18 * dayFrac,
+          );
+        }
+      }
+
+      const medBayCount = state.shelter.slots.filter((s) => s.enabled && s.room === 'med_bay').length;
+      if (medBayCount > 0 && state.player.x >= 0) {
+        state.player.hp = Math.min(state.player.maxHp, state.player.hp + 5 * medBayCount * simDt);
+        if (state.player.neuralShockDays > 0) {
+          state.player.neuralShockDays = 0;
+        }
       }
     }
 
@@ -475,15 +509,24 @@ export function stepSimulation(
     const shock = state.player.neuralShockDays > 0 ? 1.4 : 1.0;
     state.player.stress = Math.min(100, state.player.stress + 1.5 * urgency * shock * simDt);
   } else {
-    const hydroComfort =
-      !state.shelter.blackout &&
-      state.shelter.slots.some((s) => s.enabled && s.room === 'hydroponics')
-        ? 1.4
-        : 1.0;
+    const hasHydro = !state.shelter.blackout && state.shelter.slots.some((s) => s.enabled && s.room === 'hydroponics');
+    const livingPodCnt = state.shelter.blackout
+      ? 0
+      : state.shelter.slots.filter((s) => s.enabled && s.room === 'living_pod').length;
+    const loungeCnt = state.shelter.blackout
+      ? 0
+      : state.shelter.slots.filter((s) => s.enabled && s.room === 'lounge').length;
+    const comfortMult = 1 + (hasHydro ? 0.4 : 0) + livingPodCnt * 0.45 + loungeCnt * 0.65;
     if (state.shelter.blackout || state.shelter.airQuality < 60) {
       state.player.stress = Math.min(100, state.player.stress + 1.2 * simDt);
     } else {
-      const recovery = (state.player.floor === 'B1' || state.player.floor === 'B2' ? 3.2 : 1.8) * hydroComfort;
+      const floorRecovery =
+        state.player.floor === 'B3' || state.player.floor === 'B4' || state.player.floor === 'B5'
+          ? 4.0
+          : state.player.floor === 'B1' || state.player.floor === 'B2'
+            ? 3.2
+            : 1.8;
+      const recovery = floorRecovery * comfortMult;
       const shockDiv = state.player.neuralShockDays > 0 ? 0.5 : 1.0;
       state.player.stress = Math.max(0, state.player.stress - recovery * shockDiv * simDt);
     }

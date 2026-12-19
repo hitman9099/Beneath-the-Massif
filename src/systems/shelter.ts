@@ -6,6 +6,7 @@ import {
   ROOMS,
   SKILLS,
   TIMING,
+  UNDERGROUND_FLOORS,
   WEAPONS,
   WORLD,
 } from '../core/constants';
@@ -29,6 +30,7 @@ import type {
   Resources,
   RoomType,
   SkillId,
+  UndergroundFloorId,
 } from '../core/types';
 
 function canAfford(res: Resources, cost: Partial<Resources>, mult = 1): boolean {
@@ -102,16 +104,49 @@ export function unlockModule(state: GameState, id: ModuleId): ActionResult {
   return { ok: true };
 }
 
-export function excavateFloor(state: GameState, floor: 'B1' | 'B2'): ActionResult {
+const FLOOR_EXCAVATE_META: Record<
+  UndergroundFloorId,
+  { reqModule: ModuleId; prevFloor: UndergroundFloorId | null }
+> = {
+  B1: { reqModule: 'b1_excavation', prevFloor: null },
+  B2: { reqModule: 'b2_excavation', prevFloor: 'B1' },
+  B3: { reqModule: 'b3_excavation', prevFloor: 'B2' },
+  B4: { reqModule: 'b4_excavation', prevFloor: 'B3' },
+  B5: { reqModule: 'b5_excavation', prevFloor: 'B4' },
+};
+
+const FLOOR_ORDER: readonly FloorId[] = ['0F', ...UNDERGROUND_FLOORS];
+
+export function grantTestResources(state: GameState): ActionResult {
+  const target: Resources = {
+    food: 80,
+    water: 80,
+    scrap: 1800,
+    electronics: 500,
+    core: 150,
+    rarePart: 100,
+    gold: 1500,
+    ammo: 500,
+  };
+  for (const key of Object.keys(target) as ResourceKey[]) {
+    state.resources[key] = Math.max(state.resources[key], target[key]);
+  }
+  pushLog(state, 'info', '🧪 测试补给协议已注入：全品类生存与建造物资已补足！');
+  return { ok: true };
+}
+
+export function excavateFloor(state: GameState, floor: UndergroundFloorId): ActionResult {
   if (state.player.x < 0) return { ok: false, reason: '必须在避难所内操作' };
   if (state.shelter.unlockedFloors[floor]) return { ok: false, reason: `${floor} 层已掘进完成` };
-  const reqModule: ModuleId = floor === 'B1' ? 'b1_excavation' : 'b2_excavation';
-  if (!state.tech.modules[reqModule]) return { ok: false, reason: `请先在智脑解析【${MODULES[reqModule].name}】` };
-  if (floor === 'B2' && !state.shelter.unlockedFloors.B1) {
-    return { ok: false, reason: '需先打通 B1 层再向下掘进 B2 层' };
+  const meta = FLOOR_EXCAVATE_META[floor];
+  if (!state.tech.modules[meta.reqModule]) {
+    return { ok: false, reason: `请先在智脑解析【${MODULES[meta.reqModule].name}】` };
+  }
+  if (meta.prevFloor && !state.shelter.unlockedFloors[meta.prevFloor]) {
+    return { ok: false, reason: `需先打通 ${meta.prevFloor} 层再向下掘进 ${floor} 层` };
   }
   const cost = FLOOR_EXCAVATE_COST[floor];
-  if (!canAfford(state.resources, cost)) return { ok: false, reason: '掘进所需废料不足' };
+  if (!canAfford(state.resources, cost)) return { ok: false, reason: '掘进所需废料或材料不足' };
 
   spendCost(state.resources, cost);
   state.shelter.unlockedFloors[floor] = true;
@@ -475,15 +510,18 @@ export function restAtCot(state: GameState, startFastForward = false): ActionRes
   return { ok: true };
 }
 
-function getNextFloor(current: FloorId, dir: 'up' | 'down', unlocked: Record<'B1' | 'B2', boolean>): FloorId | null {
-  if (dir === 'down') {
-    if (current === '0F' && unlocked.B1) return 'B1';
-    if (current === 'B1' && unlocked.B2) return 'B2';
-  } else {
-    if (current === 'B2') return 'B1';
-    if (current === 'B1') return '0F';
-  }
-  return null;
+function getNextFloor(
+  current: FloorId,
+  dir: 'up' | 'down',
+  unlocked: Record<UndergroundFloorId, boolean>,
+): FloorId | null {
+  const idx = FLOOR_ORDER.indexOf(current);
+  if (idx < 0) return null;
+  const nextIdx = dir === 'down' ? idx + 1 : idx - 1;
+  if (nextIdx < 0 || nextIdx >= FLOOR_ORDER.length) return null;
+  const target = FLOOR_ORDER[nextIdx];
+  if (target !== '0F' && !unlocked[target]) return null;
+  return target;
 }
 
 export function stepPlayerMovementAndLooting(

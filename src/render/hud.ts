@@ -5,6 +5,7 @@ import {
   MODULES,
   ROOMS,
   SKILLS,
+  UNDERGROUND_FLOORS,
   WEAPONS,
   WORLD,
 } from '../core/constants';
@@ -18,6 +19,7 @@ import type {
   Resources,
   RoomType,
   SkillId,
+  UndergroundFloorId,
   WeaponId,
 } from '../core/types';
 
@@ -31,7 +33,8 @@ export interface HudCallbacks {
   onUnlockSkill: (id: SkillId) => ActionResult;
   onUnlockBlueprint: (id: BlueprintId) => ActionResult;
   onUnlockModule: (id: ModuleId) => ActionResult;
-  onExcavateFloor: (floor: 'B1' | 'B2') => ActionResult;
+  onExcavateFloor: (floor: UndergroundFloorId) => ActionResult;
+  onGrantTestResources: () => ActionResult;
   onBuildRoom: (slotId: string, room: RoomType) => ActionResult;
   onDemolishRoom: (slotId: string) => ActionResult;
   onToggleRoom: (slotId: string) => ActionResult;
@@ -172,7 +175,13 @@ export class HudManager {
       } else if (action === 'unlock-skill') res = this.cb.onUnlockSkill(arg as SkillId);
       else if (action === 'unlock-bp') res = this.cb.onUnlockBlueprint(arg as BlueprintId);
       else if (action === 'unlock-mod') res = this.cb.onUnlockModule(arg as ModuleId);
-      else if (action === 'excavate') res = this.cb.onExcavateFloor(arg as 'B1' | 'B2');
+      else if (action === 'excavate') res = this.cb.onExcavateFloor(arg as UndergroundFloorId);
+      else if (action === 'grant-test') res = this.cb.onGrantTestResources();
+      else if (action === 'open-brain') {
+        this.modalMessage = '';
+        this.cb.onOpenModal('brain', null);
+        return;
+      }
       else if (action === 'open-slot') {
         this.modalMessage = '';
         this.cb.onOpenModal('build', arg);
@@ -407,7 +416,7 @@ export class HudManager {
       if (state.tech.modules.turret_isolation && Math.abs(x - WORLD.ISOLATION_GATE_X) <= 55) {
         return state.shelter.isolationGateOpen ? '按 [E] 闭合内部密封隔离闸' : '按 [E] 开启内部隔离闸';
       }
-      if (x >= WORLD.ELEVATOR_MIN_X && x <= WORLD.ELEVATOR_MAX_X && (state.shelter.unlockedFloors.B1 || state.shelter.unlockedFloors.B2)) {
+      if (x >= WORLD.ELEVATOR_MIN_X && x <= WORLD.ELEVATOR_MAX_X && UNDERGROUND_FLOORS.some((f) => state.shelter.unlockedFloors[f])) {
         return '在电梯井内：按 [W/S] 上下地下楼层';
       }
       if (Math.abs(x - WORLD.BRAIN_X) <= 60) return '按 [E] 或 [B] 打开废料解析智脑台';
@@ -435,7 +444,16 @@ export class HudManager {
       return;
     }
 
-    const modalKey = `${state.activeModal}:${state.gameOverReason ?? ''}:${state.activeBuildSlotId ?? ''}:${this.modalMessage}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${state.shelter.unlockedFloors.B1}:${state.shelter.unlockedFloors.B2}:${state.shelter.turretBuilt}:${state.shelter.turretLevel}:${state.shelter.outerGateLevel}:${state.shelter.isolationGateLevel}:${state.shelter.shockGridLevel}:${state.shelter.rooftopLaserLevel}:${state.shelter.droneLevel}:${state.tech.modules.aerial_defense}:${state.tech.modules.turret_isolation}:${state.shelter.isolationGateOpen}`;
+    const floorsKey = UNDERGROUND_FLOORS.map((f) => (state.shelter.unlockedFloors[f] ? '1' : '0')).join('');
+    const excModsKey = [
+      state.tech.modules.b1_excavation,
+      state.tech.modules.b2_excavation,
+      state.tech.modules.b3_excavation,
+      state.tech.modules.b4_excavation,
+      state.tech.modules.b5_excavation,
+    ].map((v) => (v ? '1' : '0')).join('');
+    const slotsKey = state.shelter.slots.map((s) => `${s.room ?? '-'}:${s.enabled ? 1 : 0}`).join(',');
+    const modalKey = `${state.activeModal}:${state.gameOverReason ?? ''}:${state.activeBuildSlotId ?? ''}:${this.modalMessage}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${Math.floor(state.resources.gold)}:${Math.floor(state.resources.ammo)}:${floorsKey}:${excModsKey}:${slotsKey}:${state.shelter.turretBuilt}:${state.shelter.turretLevel}:${state.shelter.outerGateLevel}:${state.shelter.isolationGateLevel}:${state.shelter.shockGridLevel}:${state.shelter.rooftopLaserLevel}:${state.shelter.droneLevel}:${state.tech.modules.aerial_defense}:${state.tech.modules.turret_isolation}:${state.shelter.isolationGateOpen}`;
     if (modalKey === this.lastModalKey) return;
     this.lastModalKey = modalKey;
 
@@ -488,31 +506,49 @@ export class HudManager {
       })
       .join('');
 
-    const b1Btn = state.shelter.unlockedFloors.B1
-      ? `<button class="btn" disabled>B1 层已贯通</button>`
-      : `<button class="btn btn-amber" data-action="excavate" data-arg="B1">掘进 B1 层 (${formatCost(FLOOR_EXCAVATE_COST.B1)})</button>`;
-    const b2Btn = state.shelter.unlockedFloors.B2
-      ? `<button class="btn" disabled>B2 层已贯通</button>`
-      : `<button class="btn btn-amber" data-action="excavate" data-arg="B2">掘进 B2 层 (${formatCost(FLOOR_EXCAVATE_COST.B2)})</button>`;
+    const floorLabels: Record<UndergroundFloorId, string> = {
+      B1: 'B1 生产仓储',
+      B2: 'B2 生存能源',
+      B3: 'B3 生活休息',
+      B4: 'B4 核心机房',
+      B5: 'B5 医疗科研',
+    };
 
-    const slotsQuick = state.shelter.slots
-      .map((slot) => {
-        const floorOpen = state.shelter.unlockedFloors[slot.floor];
-        const label = slot.room ? `${slot.id} ${ROOMS[slot.room].name}` : `${slot.id} 空槽`;
-        return `<button class="btn ${slot.room ? 'btn-cyan' : 'btn-ghost'}" data-action="open-slot" data-arg="${slot.id}" ${floorOpen ? '' : 'disabled'}>${label}</button>`;
-      })
-      .join('');
+    const excavateBtns = UNDERGROUND_FLOORS.map((floor) => {
+      if (state.shelter.unlockedFloors[floor]) {
+        return `<button class="btn" disabled>${floorLabels[floor]} · 已贯通</button>`;
+      }
+      return `<button class="btn btn-amber" data-action="excavate" data-arg="${floor}">掘进 ${floorLabels[floor]} (${formatCost(FLOOR_EXCAVATE_COST[floor])})</button>`;
+    }).join('');
+
+    const slotsByFloorHtml = UNDERGROUND_FLOORS.map((floor) => {
+      const floorOpen = state.shelter.unlockedFloors[floor];
+      const rowBtns = state.shelter.slots
+        .filter((s) => s.floor === floor)
+        .map((slot) => {
+          const label = slot.room ? `${slot.id} ${ROOMS[slot.room].name}` : `${slot.id} 空槽`;
+          return `<button class="btn ${slot.room ? 'btn-cyan' : 'btn-ghost'}" data-action="open-slot" data-arg="${slot.id}" ${floorOpen ? '' : 'disabled'}>${label}</button>`;
+        })
+        .join('');
+      return `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:5px;">
+        <span style="min-width:96px;font-size:11px;color:${floorOpen ? '#38bdf8' : '#64748b'};font-weight:700;">${floorLabels[floor]}</span>
+        ${rowBtns}
+      </div>`;
+    }).join('');
 
     return `
       <div class="modal-head">
         <h2>废料解析智脑台</h2>
-        <button class="btn" data-action="close-modal">关闭 [Esc]</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-amber" data-action="grant-test">🧪 测试补给（补满全资源）</button>
+          <button class="btn" data-action="close-modal">关闭 [Esc]</button>
+        </div>
       </div>
       <div class="modal-msg">${this.modalMessage}</div>
       <div class="modal-section">
-        <h3>地下层掘进与房间总览</h3>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">${b1Btn}${b2Btn}</div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">${slotsQuick}</div>
+        <h3>地下层掘进与房间总览（B1 – B5）</h3>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">${excavateBtns}</div>
+        <div>${slotsByFloorHtml}</div>
       </div>
       <div class="modal-section"><h3>一、战斗技能线（废料 + 晶核）</h3><div class="cards-grid">${skillsHtml}</div></div>
       <div class="modal-section"><h3>二、武器蓝图线（高阶残骸 + 金币）</h3><div class="cards-grid">${bpHtml}</div></div>
@@ -541,7 +577,7 @@ export class HudManager {
         .map(
           (r) => `<div class="card-item">
             <div><strong>${r.name}</strong><p>${r.desc}</p></div>
-            <div class="card-cost">${formatCost(r.cost)} · 功耗 ${r.powerW}W</div>
+            <div class="card-cost">${formatCost(r.cost)} · 功耗 ${r.powerW}W · 通风 ${r.vent}</div>
             <button class="btn btn-amber" data-action="build-room" data-arg="${slot.id}:${r.id}">建造于 ${slot.id}</button>
           </div>`,
         )
@@ -552,6 +588,7 @@ export class HudManager {
       <div class="modal-head">
         <h2>地下设施建造 · ${slot.id} (${slot.floor})</h2>
         <div style="display:flex;gap:8px;">
+          <button class="btn btn-cyan" data-action="open-brain">返回智脑台</button>
           <button class="btn" data-action="close-modal">关闭 [Esc]</button>
         </div>
       </div>

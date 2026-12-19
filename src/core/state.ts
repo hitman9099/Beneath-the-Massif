@@ -6,6 +6,7 @@ import {
   SAVE_VERSION,
   STORAGE_KEY,
   TIMING,
+  UNDERGROUND_FLOORS,
   WEAPONS,
   WORLD,
 } from './constants';
@@ -85,11 +86,10 @@ export function createDefaultLootNodes(): LootNode[] {
 
 function createRoomSlots(): RoomSlot[] {
   const slots: RoomSlot[] = [];
-  WORLD.SLOT_XS.forEach((x, idx) => {
-    slots.push({ id: `B1-${idx + 1}`, floor: 'B1', x, room: null, enabled: true });
-  });
-  WORLD.SLOT_XS.forEach((x, idx) => {
-    slots.push({ id: `B2-${idx + 1}`, floor: 'B2', x, room: null, enabled: true });
+  UNDERGROUND_FLOORS.forEach((floor) => {
+    WORLD.SLOT_XS.forEach((x, idx) => {
+      slots.push({ id: `${floor}-${idx + 1}`, floor, x, room: null, enabled: true });
+    });
   });
   return slots;
 }
@@ -109,14 +109,14 @@ export function createInitialState(seed = 20261219): GameState {
     activeModal: null,
     activeBuildSlotId: null,
     resources: {
-      food: 4,
-      water: 4,
-      scrap: 24,
-      electronics: 4,
-      core: 0,
-      rarePart: 0,
-      gold: 20,
-      ammo: 36,
+      food: 40,
+      water: 40,
+      scrap: 1200,
+      electronics: 320,
+      core: 80,
+      rarePart: 40,
+      gold: 600,
+      ammo: 300,
     },
     bag: emptyResources(),
     player: {
@@ -180,7 +180,7 @@ export function createInitialState(seed = 20261219): GameState {
         scannedIds: [],
         active: false,
       },
-      unlockedFloors: { B1: false, B2: false },
+      unlockedFloors: { B1: false, B2: false, B3: false, B4: false, B5: false },
       slots: createRoomSlots(),
       traps: [
         { id: 'trap-1', x: WORLD.TRAP_XS[0], hp: 0, maxHp: 120, kind: null },
@@ -213,6 +213,9 @@ export function createInitialState(seed = 20261219): GameState {
         b1_excavation: false,
         turret_isolation: false,
         b2_excavation: false,
+        b3_excavation: false,
+        b4_excavation: false,
+        b5_excavation: false,
         aerial_defense: false,
         mountain_vein: false,
       },
@@ -348,6 +351,22 @@ export function deserializeState(raw: string): GameState | null {
     }
     if (parsed.tech?.modules && typeof parsed.tech.modules.aerial_defense !== 'boolean') {
       parsed.tech.modules.aerial_defense = false;
+    }
+    if (parsed.tech?.modules) {
+      if (typeof parsed.tech.modules.b3_excavation !== 'boolean') parsed.tech.modules.b3_excavation = false;
+      if (typeof parsed.tech.modules.b4_excavation !== 'boolean') parsed.tech.modules.b4_excavation = false;
+      if (typeof parsed.tech.modules.b5_excavation !== 'boolean') parsed.tech.modules.b5_excavation = false;
+    }
+    for (const floor of UNDERGROUND_FLOORS) {
+      if (typeof shelter.unlockedFloors[floor] !== 'boolean') {
+        shelter.unlockedFloors[floor] = false;
+      }
+      WORLD.SLOT_XS.forEach((x, idx) => {
+        const slotId = `${floor}-${idx + 1}`;
+        if (!shelter.slots.some((s) => s.id === slotId)) {
+          shelter.slots.push({ id: slotId, floor, x, room: null, enabled: true });
+        }
+      });
     }
     return {
       ...parsed,

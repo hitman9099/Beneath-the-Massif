@@ -1,7 +1,7 @@
 import type { AssetRegistry } from '../assets/manifest';
-import { ROOMS, WEAPONS, WORLD } from '../core/constants';
+import { ROOMS, UNDERGROUND_FLOORS, WEAPONS, WORLD } from '../core/constants';
 import { computeIntruderAlert } from '../core/simulation';
-import type { GameState, RoomSlot, Zombie } from '../core/types';
+import type { GameState, RoomSlot, UndergroundFloorId, Zombie } from '../core/types';
 import {
   drawArticulatedPlayer,
   drawArticulatedZombie,
@@ -94,16 +94,28 @@ export class WorldRenderer {
     };
   }
 
+  private getDeepestFloorY(state: GameState): number {
+    for (let i = UNDERGROUND_FLOORS.length - 1; i >= 0; i--) {
+      const f = UNDERGROUND_FLOORS[i];
+      if (state.shelter.unlockedFloors[f]) {
+        return WORLD.FLOOR_Y[f];
+      }
+    }
+    return 0;
+  }
+
   render(state: GameState, dt: number): void {
     const ctx = this.ctx;
     const smooth = Math.min(1, dt * 8);
     this.zoom += (this.targetZoom - this.zoom) * smooth;
 
-    const overviewBlend = Math.max(0, Math.min(1, (0.85 - this.zoom) / 0.3));
+    const deepestY = this.getDeepestFloorY(state);
+    const overviewCamY = deepestY <= 400 ? 95 : Math.min(440, deepestY * 0.42);
+    const overviewBlend = Math.max(0, Math.min(1, (0.85 - this.zoom) / 0.35));
     const goalCamX =
       state.player.x * (1 - overviewBlend) + 320 * overviewBlend;
     const goalCamY =
-      (state.player.y - 55) * (1 - overviewBlend) + 95 * overviewBlend;
+      (state.player.y - 55) * (1 - overviewBlend) + overviewCamY * overviewBlend;
     this.camX += (goalCamX - this.camX) * Math.min(1, dt * 6.5);
     this.camY += (goalCamY - this.camY) * Math.min(1, dt * 6.5);
 
@@ -206,12 +218,12 @@ export class WorldRenderer {
 
   private drawEarthAndRockStrata(ctx: CanvasRenderingContext2D, state: GameState): void {
     // Ground & deep mountain granite mass
-    const earthGrad = ctx.createLinearGradient(0, 0, 0, 520);
+    const earthGrad = ctx.createLinearGradient(0, 0, 0, 1250);
     earthGrad.addColorStop(0, '#1e1b18');
-    earthGrad.addColorStop(0.35, '#191614');
-    earthGrad.addColorStop(1, '#0c0d10');
+    earthGrad.addColorStop(0.25, '#191614');
+    earthGrad.addColorStop(1, '#090b0f');
     ctx.fillStyle = earthGrad;
-    ctx.fillRect(-2900, 0, 4600, 620);
+    ctx.fillRect(-2900, 0, 4600, 1480);
 
     // Asphalt exterior road
     ctx.fillStyle = '#272b33';
@@ -233,20 +245,25 @@ export class WorldRenderer {
     ctx.closePath();
     ctx.fill();
 
-    // Thick concrete outer shell around shelter with steel armor ribs
+    // Thick concrete outer shell around shelter down to B5 granite bedrock
     ctx.fillStyle = '#334155';
     ctx.fillRect(-10, -196, 1232, 16); // 0F roof
-    ctx.fillRect(1200, -196, 26, 624); // right wall
-    ctx.fillRect(-10, 0, 1232, 20); // 0F/B1 slab
-    ctx.fillRect(-10, 200, 1232, 20); // B1/B2 slab
-    ctx.fillRect(-10, 400, 1232, 28); // B2 foundation
+    ctx.fillRect(1200, -196, 26, 1224); // right concrete wall down to B5
+    for (const slabY of [0, 200, 400, 600, 800]) {
+      ctx.fillRect(-10, slabY, 1232, 20);
+    }
+    ctx.fillRect(-10, 1000, 1232, 28); // B5 deep foundation slab
 
     // Structural reinforcement plates & steel studs along bunker shell
     ctx.fillStyle = '#475569';
     for (let sx = 12; sx < 1200; sx += 72) {
       ctx.fillRect(sx, -192, 10, 8);
       ctx.fillRect(sx, 4, 10, 8);
-      if (state.shelter.unlockedFloors.B1) ctx.fillRect(sx, 204, 10, 8);
+      for (const floor of UNDERGROUND_FLOORS) {
+        if (state.shelter.unlockedFloors[floor]) {
+          ctx.fillRect(sx, WORLD.FLOOR_Y[floor] + 4, 10, 8);
+        }
+      }
     }
 
     if (state.tech.modules.mountain_vein) {
@@ -461,8 +478,16 @@ export class WorldRenderer {
     ctx.fillStyle = '#fed7aa';
     ctx.fillText('[E] 休息 / 推演快进', WORLD.COT_X, -52);
 
-    // B1 and B2 floors
-    (['B1', 'B2'] as const).forEach((floor) => {
+    const floorThemes: Record<UndergroundFloorId, { bg: string; glow: string; title: string }> = {
+      B1: { bg: '#161b24', glow: 'rgba(56,189,248,0.08)', title: 'B1 · 生产与仓储层' },
+      B2: { bg: '#161e19', glow: 'rgba(74,222,128,0.1)', title: 'B2 · 生存供给层' },
+      B3: { bg: '#1f1916', glow: 'rgba(251,191,36,0.14)', title: 'B3 · 生活休息层' },
+      B4: { bg: '#181826', glow: 'rgba(99,102,241,0.11)', title: 'B4 · 核心能源机房' },
+      B5: { bg: '#141e26', glow: 'rgba(56,189,248,0.11)', title: 'B5 · 深层医疗科研层' },
+    };
+
+    // B1 - B5 underground floors
+    UNDERGROUND_FLOORS.forEach((floor) => {
       const yBottom = WORLD.FLOOR_Y[floor];
       const yTop = yBottom - WORLD.FLOOR_HEIGHT;
       const unlocked = state.shelter.unlockedFloors[floor];
@@ -483,17 +508,22 @@ export class WorldRenderer {
         return;
       }
 
-      // Cozy warm underground interior
-      ctx.fillStyle = blackout ? '#180c10' : floor === 'B2' ? '#1c1814' : '#161b24';
+      // Cozy warm / specialized underground interior
+      ctx.fillStyle = blackout ? '#180c10' : floorThemes[floor].bg;
       ctx.fillRect(0, yTop, 1200, WORLD.FLOOR_HEIGHT);
 
       if (!blackout) {
         const warmGlow = ctx.createLinearGradient(0, yTop, 0, yBottom);
-        warmGlow.addColorStop(0, floor === 'B2' ? 'rgba(251,191,36,0.12)' : 'rgba(56,189,248,0.08)');
+        warmGlow.addColorStop(0, floorThemes[floor].glow);
         warmGlow.addColorStop(1, 'rgba(0,0,0,0)');
         ctx.fillStyle = warmGlow;
         ctx.fillRect(0, yTop, 1200, WORLD.FLOOR_HEIGHT);
       }
+
+      ctx.fillStyle = blackout ? '#94a3b8' : '#cbd5e1';
+      ctx.font = 'bold 12px monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(floorThemes[floor].title, 18, yTop + 18);
 
       state.shelter.slots
         .filter((s) => s.floor === floor)
@@ -555,6 +585,86 @@ export class WorldRenderer {
       ctx.fillRect(x - 48, yBottom - 44, 96, 24);
       ctx.fillStyle = active ? '#fb923c' : '#475569';
       ctx.fillRect(x - 30, yBottom - 96, 60, 26);
+    } else if (slot.room === 'living_pod') {
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(x - 50, yBottom - 76, 100, 54);
+      ctx.fillStyle = active ? '#fbbf24' : '#475569';
+      ctx.fillRect(x - 42, yBottom - 68, 52, 22);
+      ctx.fillStyle = active ? '#fef3c7' : '#64748b';
+      ctx.fillRect(x - 42, yBottom - 40, 84, 10);
+    } else if (slot.room === 'lounge') {
+      ctx.fillStyle = active ? '#9a3412' : '#334155';
+      ctx.fillRect(x - 48, yBottom - 54, 62, 32);
+      ctx.fillStyle = active ? '#fdba74' : '#475569';
+      ctx.fillRect(x + 20, yBottom - 84, 24, 62);
+      if (active) {
+        ctx.fillStyle = 'rgba(251, 146, 60, 0.28)';
+        ctx.fillRect(x - 54, yBottom - 102, 108, 80);
+      }
+    } else if (slot.room === 'aquaculture') {
+      ctx.fillStyle = active ? 'rgba(6, 182, 212, 0.35)' : 'rgba(51, 65, 85, 0.45)';
+      ctx.fillRect(x - 48, yBottom - 104, 96, 82);
+      ctx.fillStyle = active ? '#22c55e' : '#334155';
+      ctx.fillRect(x - 40, yBottom - 114, 80, 12);
+      if (active) {
+        ctx.fillStyle = '#a5f3fc';
+        ctx.fillRect(x - 24, yBottom - 78, 8, 8);
+        ctx.fillRect(x + 12, yBottom - 64, 10, 6);
+      }
+    } else if (slot.room === 'geothermal_reactor') {
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(x - 48, yBottom - 112, 36, 90);
+      ctx.fillRect(x + 12, yBottom - 112, 36, 90);
+      ctx.fillStyle = active ? '#f97316' : '#334155';
+      ctx.fillRect(x - 16, yBottom - 98, 32, 76);
+      if (active) {
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(x - 8, yBottom - 84, 16, 48);
+      }
+    } else if (slot.room === 'super_capacitor') {
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(x - 50, yBottom - 108, 100, 16);
+      for (const ox of [-38, -14, 10, 34]) {
+        ctx.fillStyle = active ? '#06b6d4' : '#334155';
+        ctx.fillRect(x + ox - 8, yBottom - 92, 16, 70);
+      }
+    } else if (slot.room === 'rad_scrubber') {
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(x - 44, yBottom - 108, 88, 86);
+      ctx.fillStyle = active ? '#34d399' : '#475569';
+      ctx.beginPath();
+      ctx.arc(x - 18, yBottom - 65, 16, 0, Math.PI * 2);
+      ctx.arc(x + 18, yBottom - 65, 16, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (slot.room === 'med_bay') {
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(x - 46, yBottom - 50, 92, 26);
+      ctx.fillStyle = active ? '#e2e8f0' : '#475569';
+      ctx.fillRect(x - 30, yBottom - 104, 60, 44);
+      ctx.fillStyle = active ? '#ef4444' : '#7f1d1d';
+      ctx.fillRect(x - 4, yBottom - 96, 8, 28);
+      ctx.fillRect(x - 14, yBottom - 86, 28, 8);
+    } else if (slot.room === 'brain_cluster') {
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(x - 48, yBottom - 112, 34, 90);
+      ctx.fillRect(x + 14, yBottom - 112, 34, 90);
+      ctx.fillStyle = active ? '#38bdf8' : '#334155';
+      ctx.fillRect(x - 12, yBottom - 96, 24, 52);
+      if (active) {
+        ctx.fillStyle = '#7dd3fc';
+        for (let r = 0; r < 4; r++) {
+          ctx.fillRect(x - 42, yBottom - 102 + r * 18, 22, 5);
+          ctx.fillRect(x + 20, yBottom - 102 + r * 18, 22, 5);
+        }
+      }
+    } else if (slot.room === 'armory_vault') {
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(x - 50, yBottom - 108, 100, 86);
+      ctx.fillStyle = active ? '#eab308' : '#475569';
+      ctx.fillRect(x - 40, yBottom - 54, 34, 30);
+      ctx.fillRect(x + 6, yBottom - 54, 34, 30);
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(x - 36, yBottom - 98, 72, 12);
     } else {
       ctx.fillStyle = active ? '#38bdf8' : '#334155';
       ctx.fillRect(x - 38, yBottom - 80, 76, 60);
@@ -935,11 +1045,7 @@ export class WorldRenderer {
 
   private drawGatesAndShaft(ctx: CanvasRenderingContext2D, state: GameState): void {
     // Elevator Shaft x in [420, 500] drawn to lowest unlocked floor
-    const maxShaftBottom = state.shelter.unlockedFloors.B2
-      ? 400
-      : state.shelter.unlockedFloors.B1
-        ? 200
-        : 0;
+    const maxShaftBottom = this.getDeepestFloorY(state);
     const shaftHeight = maxShaftBottom + 180;
     ctx.fillStyle = '#090d14';
     ctx.fillRect(WORLD.ELEVATOR_MIN_X, -180, 80, shaftHeight);

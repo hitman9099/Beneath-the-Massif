@@ -12,7 +12,11 @@ describe('state & persistence', () => {
     expect(a.phase).toBe('prep');
     expect(a.player.x).toBe(WORLD.BRAIN_X);
     expect(a.player.floor).toBe('0F');
-    expect(a.shelter.slots).toHaveLength(8);
+    expect(a.shelter.slots).toHaveLength(20);
+    expect(a.resources.scrap).toBeGreaterThanOrEqual(500);
+    expect(a.resources.food).toBeGreaterThanOrEqual(20);
+    expect(a.resources.electronics).toBeGreaterThanOrEqual(100);
+    expect(a.resources.core).toBeGreaterThanOrEqual(40);
     expect(nextRandom(a)).toBe(nextRandom(b));
   });
 

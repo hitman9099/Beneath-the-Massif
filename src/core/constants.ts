@@ -5,9 +5,12 @@ import type {
   Resources,
   RoomType,
   SkillId,
+  UndergroundFloorId,
   WeaponId,
   ZombieTier,
 } from './types';
+
+export const UNDERGROUND_FLOORS: readonly UndergroundFloorId[] = ['B1', 'B2', 'B3', 'B4', 'B5'] as const;
 
 export const SAVE_VERSION = 1;
 export const STORAGE_KEY = 'mountain_fortress_save_v1';
@@ -35,9 +38,12 @@ export const WORLD = {
     '0F': 0,
     B1: 200,
     B2: 400,
+    B3: 600,
+    B4: 800,
+    B5: 1000,
   } satisfies Record<FloorId, number>,
   FLOOR_HEIGHT: 180,
-  ZOOM_MIN: 0.55,
+  ZOOM_MIN: 0.42,
   ZOOM_MAX: 1.35,
   ZOOM_DEFAULT: 1.0,
 } as const;
@@ -75,14 +81,14 @@ export const SURVIVOR_DAILY_WATER = 2;
 export const TURRET_POWER_W = 10;
 
 export const BASE_STORAGE_CAPS: Resources = {
-  food: 30,
-  water: 30,
-  scrap: 240,
-  electronics: 80,
-  core: 99,
-  rarePart: 99,
+  food: 120,
+  water: 120,
+  scrap: 2400,
+  electronics: 800,
+  core: 300,
+  rarePart: 200,
   gold: 9999,
-  ammo: 240,
+  ammo: 800,
 };
 
 export interface WeaponDef {
@@ -273,8 +279,26 @@ export const MODULES: Record<
   b2_excavation: {
     id: 'b2_excavation',
     name: 'B2 生存能源层权限',
-    desc: '解锁挖掘 B2 深层（水培/发电/储能/空气过滤）',
+    desc: '解锁挖掘 B2 生存层（水培/发电/储能/空气过滤）',
     cost: { scrap: 34, electronics: 6 },
+  },
+  b3_excavation: {
+    id: 'b3_excavation',
+    name: 'B3 生活休息层掘进权限',
+    desc: '解锁挖掘 B3 生活休息层（休眠舱/休闲室/生态养殖，需先掘进 B2）',
+    cost: { scrap: 46, electronics: 10, core: 2 },
+  },
+  b4_excavation: {
+    id: 'b4_excavation',
+    name: 'B4 核心能源机房权限',
+    desc: '解锁挖掘 B4 核心机房（地热反应堆/超容阵列/防辐射新风，需先掘进 B3）',
+    cost: { scrap: 64, electronics: 14, core: 3 },
+  },
+  b5_excavation: {
+    id: 'b5_excavation',
+    name: 'B5 深层医疗科研权限',
+    desc: '解锁挖掘 B5 最深层堡垒（医疗隔离舱/智脑阵列/战备军械库，需先掘进 B4）',
+    cost: { scrap: 84, electronics: 18, core: 4, rarePart: 2 },
   },
   aerial_defense: {
     id: 'aerial_defense',
@@ -292,7 +316,7 @@ export const MODULES: Record<
 
 export interface RoomDef {
   id: RoomType;
-  floor: 'B1' | 'B2';
+  floor: UndergroundFloorId;
   name: string;
   desc: string;
   cost: Partial<Resources>;
@@ -408,6 +432,114 @@ export const ROOMS: Record<RoomType, RoomDef> = {
     cost: { scrap: 20, electronics: 5 },
     powerW: 12,
     vent: -60,
+    waterPerDay: 0,
+    foodPerDay: 0,
+    batteryWh: 0,
+  },
+  living_pod: {
+    id: 'living_pod',
+    floor: 'B3',
+    name: '独立休眠舱',
+    desc: '每周期稳定恢复精神压力，生命上限 +15',
+    cost: { scrap: 26, electronics: 6 },
+    powerW: 8,
+    vent: 4,
+    waterPerDay: 0,
+    foodPerDay: 0,
+    batteryWh: 0,
+  },
+  lounge: {
+    id: 'lounge',
+    floor: 'B3',
+    name: '恒温休闲室',
+    desc: '柔光恒温生活空间，持续舒缓高压紧张情绪',
+    cost: { scrap: 24, electronics: 5 },
+    powerW: 6,
+    vent: 4,
+    waterPerDay: 0,
+    foodPerDay: 0,
+    batteryWh: 0,
+  },
+  aquaculture: {
+    id: 'aquaculture',
+    floor: 'B3',
+    name: '生态循环养殖箱',
+    desc: '封闭鱼菜共生系统，每周期产出 +3 食物 与 +1 净水',
+    cost: { scrap: 32, electronics: 8, rarePart: 1 },
+    powerW: 14,
+    vent: 6,
+    waterPerDay: 1,
+    foodPerDay: 3,
+    batteryWh: 0,
+  },
+  geothermal_reactor: {
+    id: 'geothermal_reactor',
+    floor: 'B4',
+    name: '地热核心机组',
+    desc: '深层地热涡轮持续供给 +140W 超充电力',
+    cost: { scrap: 48, electronics: 12, core: 2 },
+    powerW: -140,
+    vent: 10,
+    waterPerDay: 0,
+    foodPerDay: 0,
+    batteryWh: 0,
+  },
+  super_capacitor: {
+    id: 'super_capacitor',
+    floor: 'B4',
+    name: '超容能源阵列',
+    desc: '扩充 +360 Wh 高密储能电容，极大提升供电冗余',
+    cost: { scrap: 36, electronics: 12, core: 1 },
+    powerW: 4,
+    vent: 4,
+    waterPerDay: 0,
+    foodPerDay: 0,
+    batteryWh: 360,
+  },
+  rad_scrubber: {
+    id: 'rad_scrubber',
+    floor: 'B4',
+    name: '防辐射空气净化塔',
+    desc: '深层正压滤清塔，提供 +120 通风容量',
+    cost: { scrap: 34, electronics: 10 },
+    powerW: 16,
+    vent: -120,
+    waterPerDay: 0,
+    foodPerDay: 0,
+    batteryWh: 0,
+  },
+  med_bay: {
+    id: 'med_bay',
+    floor: 'B5',
+    name: '深层医疗隔离舱',
+    desc: '封闭期自动治疗伤势（+5 HP/s）并清除神经震荡状态',
+    cost: { scrap: 42, electronics: 14, core: 2 },
+    powerW: 16,
+    vent: 6,
+    waterPerDay: 0,
+    foodPerDay: 0,
+    batteryWh: 0,
+  },
+  brain_cluster: {
+    id: 'brain_cluster',
+    floor: 'B5',
+    name: '高级智脑算力阵列',
+    desc: '自动剖析残骸数据流，每日析出 +12 废料、+3 电子、+1 晶核',
+    cost: { scrap: 50, electronics: 16, core: 3, rarePart: 1 },
+    powerW: 22,
+    vent: 10,
+    waterPerDay: 0,
+    foodPerDay: 0,
+    batteryWh: 0,
+  },
+  armory_vault: {
+    id: 'armory_vault',
+    floor: 'B5',
+    name: '战备重型军械库',
+    desc: '全物资上限 +80%，每日自动压装 +18 发战备弹药',
+    cost: { scrap: 44, electronics: 10, rarePart: 1 },
+    powerW: 12,
+    vent: 4,
     waterPerDay: 0,
     foodPerDay: 0,
     batteryWh: 0,
@@ -609,7 +741,10 @@ export const DEFENSE_TIERS = {
   },
 } as const;
 
-export const FLOOR_EXCAVATE_COST: Record<'B1' | 'B2', Partial<Resources>> = {
+export const FLOOR_EXCAVATE_COST: Record<UndergroundFloorId, Partial<Resources>> = {
   B1: { scrap: 15 },
   B2: { scrap: 24 },
+  B3: { scrap: 36, electronics: 4 },
+  B4: { scrap: 52, electronics: 8, core: 1 },
+  B5: { scrap: 72, electronics: 12, core: 2 },
 };

@@ -23,6 +23,7 @@ import {
   craftWeapon,
   demolishRoom,
   excavateFloor,
+  grantTestResources,
   repairStructure,
   restAtCot,
   toggleIsolationGate,
@@ -130,6 +131,11 @@ const hud = new HudManager({
   },
   onExcavateFloor: (floor) => {
     const r = excavateFloor(state, floor);
+    saveNow();
+    return r;
+  },
+  onGrantTestResources: () => {
+    const r = grantTestResources(state);
     saveNow();
     return r;
   },

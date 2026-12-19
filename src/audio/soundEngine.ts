@@ -25,6 +25,14 @@ export function computeAudioMixParams(
       hydroGain: 0.0,
     };
   }
+  if (playerFloor === 'B3' || playerFloor === 'B4' || playerFloor === 'B5') {
+    return {
+      cutoffHz: 110,
+      externalGain: 0.12,
+      shelterGain: blackout ? 0 : 0.9,
+      hydroGain: blackout || !hasHydroponics ? 0 : 0.85,
+    };
+  }
   if (playerFloor === 'B1' || playerFloor === 'B2') {
     return {
       cutoffHz: 150,
