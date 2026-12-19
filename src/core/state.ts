@@ -258,6 +258,8 @@ export function createInitialState(seed = 20261219): GameState {
     safeBannerText: '',
     gateImpactTimer: 0,
     cameraShake: 0,
+    gameOverReason: '',
+    intruderAlarmCooldown: 0,
   };
   return state;
 }
@@ -350,6 +352,8 @@ export function deserializeState(raw: string): GameState | null {
     return {
       ...parsed,
       bgmMuted: Boolean(parsed.bgmMuted),
+      gameOverReason: parsed.gameOverReason ?? '',
+      intruderAlarmCooldown: parsed.intruderAlarmCooldown ?? 0,
       tracers: [],
       laserBeams: [],
       sonicPulses: [],

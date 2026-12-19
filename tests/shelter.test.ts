@@ -87,14 +87,14 @@ describe('shelter tech, B1/B2 rooms, gates & elevator', () => {
     expect(toggleOuterGate(s).ok).toBe(true);
     expect(s.shelter.outerGateOpen).toBe(true);
     expect(toggleOuterGate(s).ok).toBe(true);
-    // Lure a zombie just inside 0F while gate is open, then seal the gate -> should be swept outside
+    // Lure a zombie inside 0F while gate is open, then seal the gate -> zombie stays trapped inside!
     s.zombies.push({
       id: 77, tier: 'runner', x: 80, y: 0, vx: 0,
       hp: 50, maxHp: 50, speed: 120, damage: 10, attackCd: 0, corroding: false, stunnedUntil: 0,
     });
     commitWindowEarly(s);
     expect(s.phase).toBe('closed');
-    expect(s.zombies[0].x).toBeLessThan(0);
+    expect(s.zombies[0].x).toBeGreaterThanOrEqual(20);
 
     s.player.x = 460;
     s.player.floor = '0F';

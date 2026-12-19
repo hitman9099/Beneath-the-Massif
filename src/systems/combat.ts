@@ -6,7 +6,7 @@ import {
   ZOMBIE_TYPES,
 } from '../core/constants';
 import { nextRandom, randInt, randRange } from '../core/rng';
-import { pushLog, triggerDeathRewind } from '../core/simulation';
+import { computeIntruderAlert, pushLog } from '../core/simulation';
 import type {
   CombatEvents,
   GameState,
@@ -227,6 +227,10 @@ function createZombie(state: GameState, tier: ZombieTier, x: number): Zombie {
     attackKind: 'slam',
     hurtTimer: 0,
     animPhase: nextRandom(state) * Math.PI * 2,
+    aiState: 'chase',
+    gateHitsDone: 0,
+    wanderTargetX: x - 180,
+    wanderTimer: 0,
   };
 }
 
@@ -258,10 +262,10 @@ function spawnWaveTick(state: GameState, dt: number): void {
     return;
   }
 
-  // Closed night siege
-  const intervalBase = state.hordeWarning ? 1.55 : 2.9;
-  state.spawnTimer = Math.max(0.85, intervalBase - (state.day - 1) * 0.14);
-  const maxCap = (state.hordeWarning ? 16 : 10) + state.day * 3;
+  // Closed night siege / roaming outside
+  const intervalBase = state.hordeWarning ? 1.55 : 3.4;
+  state.spawnTimer = Math.max(0.95, intervalBase - (state.day - 1) * 0.14);
+  const maxCap = state.hordeWarning ? 16 + state.day * 2 : 6 + state.day;
   if (state.zombies.length < maxCap) {
     const sx = randRange(state, -980, -480);
     const tier = pickTierForZoneOrWave(state, sx, true);
@@ -281,6 +285,13 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
 
   if (state.activeModal !== null || state.player.hp <= 0) return events;
   if (state.victory.achieved && !state.victory.continuingEndless) return events;
+
+  // Periodic red intruder strobe SFX whenever zombies are inside 0F
+  state.intruderAlarmCooldown = Math.max(0, (state.intruderAlarmCooldown ?? 0) - dt);
+  if (computeIntruderAlert(state).level === 'intruder' && state.intruderAlarmCooldown <= 0) {
+    state.intruderAlarmCooldown = 2.6;
+    state.audioQueue.push('alarm');
+  }
 
   // Update aim angle
   if (input.aimX !== 0 || input.aimY !== 0) {
@@ -564,6 +575,36 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
     const wasLeftIso = z.x <= WORLD.ISOLATION_GATE_X;
     const crowdSlot = (z.id % 4) * 7;
 
+    // Re-aggro wandering zombies if outer gate opens, player ventures out, horde strikes, or zombie takes damage
+    if (
+      z.aiState === 'wander' &&
+      (outerPassable || !wasOutside || state.player.x < 0 || state.hordeWarning || (z.hurtTimer ?? 0) > 0)
+    ) {
+      z.aiState = 'chase';
+      z.gateHitsDone = 0;
+    }
+
+    // Wandering outside after losing interest in sealed safe gate
+    if (z.aiState === 'wander' && wasOutside && !outerPassable && state.player.x >= 0) {
+      z.wanderTimer = (z.wanderTimer ?? 0) - dt;
+      if (z.wanderTimer <= 0 || z.wanderTargetX === undefined || Math.abs(z.wanderTargetX - z.x) <= 16) {
+        z.wanderTargetX = -150 - randRange(state, 40, 760);
+        z.wanderTimer = 3.5 + nextRandom(state) * 4.0;
+      }
+      const wDir = z.wanderTargetX > z.x ? 1 : -1;
+      const wDist = Math.abs(z.wanderTargetX - z.x);
+      if (wDist > 16) {
+        z.vx = wDir * z.speed * 0.38 * speedMult * trapSlow;
+        z.x += z.vx * dt;
+      } else {
+        z.vx = 0;
+      }
+      if (z.x > WORLD.OUTER_GATE_X - 90) {
+        z.x = Math.min(z.x, WORLD.OUTER_GATE_X - 90);
+      }
+      continue;
+    }
+
     let targetX =
       state.player.x < 0 && outerPassable
         ? state.player.x
@@ -620,6 +661,14 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
       events.gateBanged = true;
       state.audioQueue.push('door_bang');
       state.audioQueue.push('zombie_attack');
+      z.gateHitsDone = (z.gateHitsDone ?? 0) + 1;
+      const maxSiegeHits =
+        state.hordeWarning || z.tier === 'acid' || z.tier === 'armored' ? 14 : 3 + (z.id % 3);
+      if (z.gateHitsDone >= maxSiegeHits && state.shelter.outerGateHp > 0 && state.player.x >= 0) {
+        z.aiState = 'wander';
+        z.wanderTargetX = -180 - randRange(state, 80, 560);
+        z.wanderTimer = 5.0;
+      }
       if (state.shelter.outerGateHp <= 0) {
         state.shelter.outerGateBreached = true;
         events.gateBreached = true;
@@ -687,10 +736,13 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
         ttl: 0.7,
       });
       if (state.player.hp <= 0) {
-        triggerDeathRewind(
-          state,
-          state.phase === 'locked_out' ? '窗口超时被围杀' : '战斗重伤阵亡',
-        );
+        state.player.hp = 0;
+        state.fastForward = false;
+        state.activeModal = 'gameover';
+        state.gameOverReason =
+          state.phase === 'locked_out' ? '探索窗口超时，被门外尸潮围杀' : '被丧尸撕咬重伤阵亡';
+        state.audioQueue.push('alarm');
+        pushLog(state, 'alert', `GAME OVER：${state.gameOverReason}`);
         return events;
       }
     }

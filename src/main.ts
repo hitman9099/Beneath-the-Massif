@@ -7,6 +7,7 @@ import {
   pushLog,
   startWindowPhase,
   toggleFastForward,
+  triggerDeathRewind,
 } from './core/simulation';
 import { stepWorld } from './core/gameLoop';
 import { createInitialState, loadOrCreateState, saveState } from './core/state';
@@ -183,6 +184,10 @@ const hud = new HudManager({
     startWindowPhase(state);
     saveNow();
   },
+  onContinueRebirth: () => {
+    triggerDeathRewind(state, state.gameOverReason || '被丧尸撕咬重伤阵亡');
+    saveNow();
+  },
   onRestartNew: () => {
     state = createInitialState(state.seed + 1);
     lastPhase = state.phase;
@@ -200,6 +205,7 @@ function saveNow(): void {
 
 function handleQuickKey(code: string): void {
   if (state.victory.achieved && !state.victory.continuingEndless) return;
+  if (state.activeModal === 'gameover') return;
 
   if (code === 'Escape') {
     if (state.activeModal !== null && state.activeModal !== 'victory') {

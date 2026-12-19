@@ -20,6 +20,49 @@ import type {
   ShelterMetrics,
 } from './types';
 
+export interface IntruderAlertState {
+  level: 'none' | 'warn' | 'intruder';
+  insideCount: number;
+  gateOpen: boolean;
+  wallStrobe: boolean;
+  message: string;
+}
+
+export function computeIntruderAlert(state: GameState): IntruderAlertState {
+  const insideCount = state.zombies.filter((z) => z.hp > 0 && z.x >= 0).length;
+  const gateOpen = state.shelter.outerGateOpen || state.shelter.outerGateBreached;
+  if (insideCount > 0) {
+    return {
+      level: 'intruder',
+      insideCount,
+      gateOpen,
+      wallStrobe: true,
+      message: `🚨 警报！已有 ${insideCount} 只丧尸侵入安全屋内，请立即清除！`,
+    };
+  }
+  if (gateOpen) {
+    const nearDoor = state.zombies.some((z) => z.hp > 0 && z.x >= -220 && z.x < 0);
+    return {
+      level: 'warn',
+      insideCount: 0,
+      gateOpen: true,
+      wallStrobe: true,
+      message: nearDoor
+        ? '⚠ 警告：防爆外闸未关闭，门外丧尸正在逼近侵入！'
+        : state.player.x >= 0
+          ? '⚠ 提示：防爆外闸未关闭，请注意防御丧尸侵入！'
+          : '',
+    };
+  }
+  return {
+    level: 'none',
+    insideCount: 0,
+    gateOpen: false,
+    wallStrobe: false,
+    message: '',
+  };
+}
+
 export function pushLog(
   state: GameState,
   level: 'info' | 'warn' | 'alert',
@@ -177,9 +220,10 @@ export function startWindowPhase(state: GameState): void {
 
 export function ejectInteriorZombiesOnGateClose(state: GameState): void {
   if (state.shelter.outerGateBreached) return;
+  // Never erase or expel zombies already inside 0F; only separate zombies literally overlapping the door slab.
   for (const z of state.zombies) {
-    if (z.x >= -18) {
-      z.x = -24;
+    if (Math.abs(z.x) < 18) {
+      z.x = z.x < 0 ? -22 : 22;
       z.vx = 0;
     }
   }
@@ -193,26 +237,33 @@ export function enterClosedPhase(state: GameState): void {
   state.fastForward = false;
   state.hordeWarning = state.day === 3 || state.day === 5 || (state.day > 5 && state.day % 2 === 1);
 
+  const insideCount = state.zombies.filter((z) => z.hp > 0 && z.x >= 0).length;
   if (!state.shelter.outerGateBreached) {
     state.shelter.outerGateOpen = false;
     ejectInteriorZombiesOnGateClose(state);
-    state.safeBannerTimer = 3.2;
-    state.safeBannerText = '🛡 安全域已锁闭 · 外界威胁已隔绝（恒温供氧与防线在线）';
+    if (insideCount === 0) {
+      state.safeBannerTimer = 3.2;
+      state.safeBannerText = '🛡 安全域已锁闭 · 外界威胁已隔绝（恒温供氧与防线在线）';
+    } else {
+      state.safeBannerTimer = 0;
+    }
     state.cameraShake = Math.max(state.cameraShake ?? 0, 5.0);
     if (wasOpen) {
       state.audioQueue.push('gate_slam');
-      state.audioQueue.push('gate_lock_safe');
+      if (insideCount === 0) state.audioQueue.push('gate_lock_safe');
     }
   }
   bankBagLoot(state);
   pushLog(
     state,
-    state.hordeWarning ? 'alert' : 'info',
+    insideCount > 0 || state.hordeWarning ? 'alert' : 'info',
     state.shelter.outerGateBreached
       ? `第 ${state.day} 夜降临！外闸已破损，请依靠隔离闸与火力守住安全区！`
-      : state.hordeWarning
-        ? `防爆闸门已锁闭，第 ${state.day} 夜大尸潮正在逼近！`
-        : `防爆闸门已锁闭，进入第 ${state.day} 夜安全封闭期。`,
+      : insideCount > 0
+        ? `防爆闸门已锁闭，但仍有 ${insideCount} 只丧尸被关在安全屋内！请立即清除！`
+        : state.hordeWarning
+          ? `防爆闸门已锁闭，第 ${state.day} 夜大尸潮正在逼近！`
+          : `防爆闸门已锁闭，进入第 ${state.day} 夜安全封闭期。`,
   );
 }
 
@@ -273,6 +324,7 @@ export function triggerDeathRewind(state: GameState, reason: string): void {
   state.phaseTimer = state.phaseDuration;
   state.fastForward = false;
   state.activeModal = null;
+  state.gameOverReason = '';
   state.activeBuildSlotId = null;
   state.shelter.outerGateOpen = true;
   state.shelter.outerGateBreached = false;
@@ -406,8 +458,14 @@ export function stepSimulation(
       }
     }
 
-    if (state.tech.skills.regen && state.player.x >= 0) {
+    if (state.tech.skills.regen && state.player.x >= 0 && state.resources.food > 0 && state.resources.water > 0) {
       state.player.hp = Math.min(state.player.maxHp, state.player.hp + 1.8 * simDt);
+    }
+
+    if (state.resources.food <= 0 || state.resources.water <= 0) {
+      const scarcity = (state.resources.food <= 0 ? 1 : 0) + (state.resources.water <= 0 ? 1 : 0);
+      state.player.stress = Math.min(100, state.player.stress + 1.6 * scarcity * simDt);
+      state.player.hp = Math.max(15, state.player.hp - 0.65 * scarcity * simDt);
     }
   }
 

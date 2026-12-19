@@ -1,5 +1,6 @@
 import type { AssetRegistry } from '../assets/manifest';
 import { ROOMS, WEAPONS, WORLD } from '../core/constants';
+import { computeIntruderAlert } from '../core/simulation';
 import type { GameState, RoomSlot, Zombie } from '../core/types';
 import {
   drawArticulatedPlayer,
@@ -570,8 +571,12 @@ export class WorldRenderer {
 
   private drawSafeHouseAtmosphere(ctx: CanvasRenderingContext2D, state: GameState): void {
     const blackout = state.shelter.blackout;
+    const alert = computeIntruderAlert(state);
     const sealedPowered =
-      !state.shelter.outerGateOpen && !state.shelter.outerGateBreached && !blackout;
+      !state.shelter.outerGateOpen &&
+      !state.shelter.outerGateBreached &&
+      !blackout &&
+      alert.level !== 'intruder';
     const breach = state.shelter.outerGateBreached;
 
     // 1. Armored airlock collar & heavy structural I-beam ribs
@@ -588,15 +593,53 @@ export class WorldRenderer {
     ctx.fillStyle = blackout ? '#475569' : '#f59e0b';
     ctx.fillRect(20, -166, 1170, 3);
 
-    // 2. Ceiling security status LED strip & sealed reassurance readout
-    const stripColor = breach || blackout
-      ? (Math.sin(state.elapsedTime * 10) > 0 ? '#ef4444' : '#7f1d1d')
-      : sealedPowered
-        ? '#22c55e'
-        : '#f59e0b';
+    // 2. Ceiling security status LED strip & wall-mounted strobe alarm lights
+    const strobeFreq = alert.level === 'intruder' ? 14 : 7;
+    const strobeOn = alert.wallStrobe && Math.sin(state.elapsedTime * strobeFreq) > 0;
+    const stripColor =
+      alert.level === 'intruder' || breach || blackout
+        ? (Math.sin(state.elapsedTime * 12) > 0 ? '#ef4444' : '#7f1d1d')
+        : alert.level === 'warn'
+          ? (strobeOn ? '#f59e0b' : '#78350f')
+          : '#22c55e';
     ctx.fillStyle = stripColor;
     for (let lx = 48; lx < 1160; lx += 96) {
       ctx.fillRect(lx, -179, 26, 3);
+    }
+
+    // Wall-mounted siren beacons along 0F wall (always visible; strobe intensely on open gate / intruder!)
+    const strobeXs = [52, 270, 520, 780, 1080];
+    for (const sx of strobeXs) {
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(sx - 7, -162, 14, 9);
+      if (alert.wallStrobe) {
+        const isRed = alert.level === 'intruder' || state.shelter.outerGateBreached;
+        const domeColor = strobeOn
+          ? (isRed ? '#ef4444' : '#f59e0b')
+          : (isRed ? '#7f1d1d' : '#78350f');
+        ctx.fillStyle = domeColor;
+        ctx.beginPath();
+        ctx.arc(sx, -152, 5, 0, Math.PI, false);
+        ctx.fill();
+
+        if (strobeOn) {
+          const wash = ctx.createRadialGradient(sx, -150, 4, sx, -85, 165);
+          wash.addColorStop(
+            0,
+            isRed ? 'rgba(239, 68, 68, 0.34)' : 'rgba(245, 158, 11, 0.22)',
+          );
+          wash.addColorStop(1, 'rgba(239, 68, 68, 0)');
+          ctx.fillStyle = wash;
+          ctx.beginPath();
+          ctx.arc(sx, -90, 165, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        ctx.fillStyle = blackout ? '#475569' : '#166534';
+        ctx.beginPath();
+        ctx.arc(sx, -152, 3.5, 0, Math.PI, false);
+        ctx.fill();
+      }
     }
 
     // 3. Warm overhead shelter pendant light cones (cozy oasis vs cold apocalypse)

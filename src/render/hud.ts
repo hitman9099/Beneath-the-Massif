@@ -8,7 +8,7 @@ import {
   WEAPONS,
   WORLD,
 } from '../core/constants';
-import { computeShelterMetrics } from '../core/simulation';
+import { computeIntruderAlert, computeShelterMetrics } from '../core/simulation';
 import type {
   ActionResult,
   BlueprintId,
@@ -42,6 +42,7 @@ export interface HudCallbacks {
   onRepair: (target: 'outer' | 'isolation' | string) => ActionResult;
   onToggleIsolationGate: () => ActionResult;
   onContinueEndless: () => void;
+  onContinueRebirth: () => void;
   onRestartNew: () => void;
   getZoom: () => number;
 }
@@ -81,6 +82,7 @@ export class HudManager {
   private elTimer = document.getElementById('hud-timer')!;
   private elSafePill = document.getElementById('hud-safe-pill')!;
   private elSafeBanner = document.getElementById('safe-banner')!;
+  private elIntruderBanner = document.getElementById('intruder-banner')!;
   private elHordeBadge = document.getElementById('hud-horde-badge')!;
   private btnSkipPrep = document.getElementById('btn-skip-prep') as HTMLButtonElement;
   private btnCommitWindow = document.getElementById('btn-commit-window') as HTMLButtonElement;
@@ -153,7 +155,7 @@ export class HudManager {
 
     this.elModalOverlay.addEventListener('click', (e) => {
       if (e.target === this.elModalOverlay) {
-        if (this.currentModal !== 'victory') {
+        if (this.currentModal !== 'victory' && this.currentModal !== 'gameover') {
           this.cb.onOpenModal(null, null);
         }
         return;
@@ -189,6 +191,9 @@ export class HudManager {
       else if (action === 'toggle-iso') res = this.cb.onToggleIsolationGate();
       else if (action === 'endless') {
         this.cb.onContinueEndless();
+        return;
+      } else if (action === 'continue-rebirth') {
+        this.cb.onContinueRebirth();
         return;
       } else if (action === 'restart') {
         this.cb.onRestartNew();
@@ -226,14 +231,24 @@ export class HudManager {
     this.elPhase.className = `badge phase-${state.phase}`;
     this.elTimer.textContent = formatSec(state.phaseTimer);
 
+    const alert = computeIntruderAlert(state);
     const insideSealedPowered =
       state.player.x >= 0 &&
       !state.shelter.outerGateOpen &&
       !state.shelter.outerGateBreached &&
-      !state.shelter.blackout;
-    if (insideSealedPowered) {
-      this.elSafePill.textContent = '🛡 安全域';
-      this.elSafePill.className = 'badge safe-pill safe-ok';
+      !state.shelter.blackout &&
+      alert.level !== 'intruder';
+    if (alert.level === 'intruder') {
+      this.elSafePill.textContent = `🚨 室内入侵 (${alert.insideCount})`;
+      this.elSafePill.className = 'badge safe-pill safe-danger';
+    } else if (insideSealedPowered) {
+      if (state.resources.food <= 0 || state.resources.water <= 0) {
+        this.elSafePill.textContent = '⚠ 补给耗尽 · 需外出';
+        this.elSafePill.className = 'badge safe-pill safe-warn';
+      } else {
+        this.elSafePill.textContent = '🛡 安全域';
+        this.elSafePill.className = 'badge safe-pill safe-ok';
+      }
     } else if (state.shelter.blackout || state.shelter.outerGateBreached) {
       this.elSafePill.textContent = state.shelter.blackout ? '⚡ 基地断电' : '🚨 防线破损';
       this.elSafePill.className = 'badge safe-pill safe-danger';
@@ -242,7 +257,14 @@ export class HudManager {
       this.elSafePill.className = 'badge safe-pill safe-warn';
     }
 
+    const showIntruder = alert.message !== '';
+    this.elIntruderBanner.classList.toggle('hidden', !showIntruder);
+    if (showIntruder) {
+      this.elIntruderBanner.textContent = alert.message;
+    }
+
     const bannerActive =
+      !showIntruder &&
       (state.safeBannerTimer ?? 0) > 0 &&
       !state.shelter.outerGateOpen &&
       !state.shelter.outerGateBreached;
@@ -413,7 +435,7 @@ export class HudManager {
       return;
     }
 
-    const modalKey = `${state.activeModal}:${state.activeBuildSlotId ?? ''}:${this.modalMessage}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${state.shelter.unlockedFloors.B1}:${state.shelter.unlockedFloors.B2}:${state.shelter.turretBuilt}:${state.shelter.turretLevel}:${state.shelter.outerGateLevel}:${state.shelter.isolationGateLevel}:${state.shelter.shockGridLevel}:${state.shelter.rooftopLaserLevel}:${state.shelter.droneLevel}:${state.tech.modules.aerial_defense}:${state.tech.modules.turret_isolation}:${state.shelter.isolationGateOpen}`;
+    const modalKey = `${state.activeModal}:${state.gameOverReason ?? ''}:${state.activeBuildSlotId ?? ''}:${this.modalMessage}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${state.shelter.unlockedFloors.B1}:${state.shelter.unlockedFloors.B2}:${state.shelter.turretBuilt}:${state.shelter.turretLevel}:${state.shelter.outerGateLevel}:${state.shelter.isolationGateLevel}:${state.shelter.shockGridLevel}:${state.shelter.rooftopLaserLevel}:${state.shelter.droneLevel}:${state.tech.modules.aerial_defense}:${state.tech.modules.turret_isolation}:${state.shelter.isolationGateOpen}`;
     if (modalKey === this.lastModalKey) return;
     this.lastModalKey = modalKey;
 
@@ -427,6 +449,8 @@ export class HudManager {
       this.elModalCard.innerHTML = this.buildWorkshopHtml(state);
     } else if (state.activeModal === 'victory') {
       this.elModalCard.innerHTML = this.buildVictoryHtml(state);
+    } else if (state.activeModal === 'gameover') {
+      this.elModalCard.innerHTML = this.buildGameOverHtml(state);
     }
   }
 
@@ -716,6 +740,25 @@ export class HudManager {
         <div style="display:flex;gap:10px;margin-top:14px;">
           <button class="btn btn-cyan" data-action="endless">继续无尽守卫模式</button>
           <button class="btn btn-amber" data-action="restart">开启新档重生</button>
+        </div>
+      </div>
+    `;
+  }
+
+  private buildGameOverHtml(state: GameState): string {
+    return `
+      <div class="gameover-box">
+        <h2 class="gameover-title">GAME OVER</h2>
+        <p style="font-size:15px;color:#fecaca;margin:0 0 8px 0;">
+          <strong>死亡原因：${state.gameOverReason || '被丧尸撕咬重伤阵亡'}</strong>
+        </p>
+        <p style="font-size:13px;color:#94a3b8;line-height:1.7;margin:0 0 18px 0;">
+          你已坚持至第 ${state.day} 天。<br/>
+          选择「继续游戏」将触发智脑时间回溯，清空随身背包未入库物资但保留所有已解析科技、武器制造与避难所防线；或选择「重新开始」创建全新开局。
+        </p>
+        <div style="display:flex;gap:12px;justify-content:center;flex-wrap:wrap;">
+          <button class="btn btn-cyan" style="padding:9px 18px;font-size:14px;" data-action="continue-rebirth">继续游戏（智脑回溯重生）</button>
+          <button class="btn btn-danger" style="padding:9px 18px;font-size:14px;" data-action="restart">重新开始（全新存档）</button>
         </div>
       </div>
     `;

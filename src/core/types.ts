@@ -2,7 +2,7 @@ export type FloorId = '0F' | 'B1' | 'B2';
 
 export type Phase = 'prep' | 'window' | 'closed' | 'locked_out';
 
-export type ModalId = 'brain' | 'build' | 'workshop' | 'victory' | null;
+export type ModalId = 'brain' | 'build' | 'workshop' | 'victory' | 'gameover' | null;
 
 export type ResourceKey =
   | 'food'
@@ -102,6 +102,10 @@ export interface Zombie {
   attackKind?: 'slam' | 'claw' | 'bite';
   hurtTimer?: number;
   animPhase?: number;
+  aiState?: 'chase' | 'siege_gate' | 'wander';
+  gateHitsDone?: number;
+  wanderTargetX?: number;
+  wanderTimer?: number;
 }
 
 export interface Projectile {
@@ -328,4 +332,6 @@ export interface GameState {
   safeBannerText?: string;
   gateImpactTimer?: number;
   cameraShake?: number;
+  gameOverReason?: string;
+  intruderAlarmCooldown?: number;
 }

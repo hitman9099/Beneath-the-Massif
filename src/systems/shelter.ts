@@ -423,13 +423,20 @@ export function toggleOuterGate(state: GameState): ActionResult {
   state.shelter.outerGateOpen = !state.shelter.outerGateOpen;
   if (!state.shelter.outerGateOpen) {
     ejectInteriorZombiesOnGateClose(state);
+    const trappedInside = state.zombies.filter((z) => z.hp > 0 && z.x >= 0).length;
     state.audioQueue.push('gate_slam');
-    state.audioQueue.push('gate_lock_safe');
-    state.safeBannerTimer = 3.2;
-    state.safeBannerText = '🛡 安全域已锁闭 · 外界威胁已隔绝（恒温供氧与防线在线）';
+    if (trappedInside === 0) {
+      state.audioQueue.push('gate_lock_safe');
+      state.safeBannerTimer = 3.2;
+      state.safeBannerText = '🛡 安全域已锁闭 · 外界威胁已隔绝（恒温供氧与防线在线）';
+      pushLog(state, 'info', '防爆外闸已手动闭合，外部嘶吼瞬间被厚重金属门隔绝。');
+    } else {
+      state.audioQueue.push('alarm');
+      state.safeBannerTimer = 0;
+      pushLog(state, 'alert', `警告：防爆外闸已闭合，但仍有 ${trappedInside} 只丧尸被关在安全屋内！`);
+    }
     state.cameraShake = Math.max(state.cameraShake ?? 0, 5.0);
     bankBagLoot(state);
-    pushLog(state, 'info', '防爆外闸已手动闭合，外部嘶吼瞬间被厚重金属门隔绝。');
   } else {
     state.audioQueue.push('window_open');
     pushLog(state, 'warn', '防爆外闸重新升起，注意探索窗口剩余时间！');
