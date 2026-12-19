@@ -15,9 +15,33 @@ import type {
   GameState,
   InputState,
   ResourceKey,
+  WeaponId,
   Zombie,
   ZombieTier,
 } from '../core/types';
+
+const GUN_PIVOT_LOCAL_X = 5.3;
+const GUN_PIVOT_LOCAL_Y = -64.3;
+const WEAPON_BARREL_LEN: Record<WeaponId, number> = {
+  pistol: 16,
+  crossbow: 23,
+  shotgun: 24,
+  pulse: 27,
+};
+
+export function getPlayerMuzzleWorldPos(state: GameState): { x: number; y: number } {
+  const p = state.player;
+  const facing: 1 | -1 =
+    Math.abs(Math.cos(p.aimAngle)) > 0.01 ? (Math.cos(p.aimAngle) >= 0 ? 1 : -1) : p.facing;
+  const localAim = Math.atan2(Math.sin(p.aimAngle), Math.cos(p.aimAngle) * facing);
+  const barrelLen = WEAPON_BARREL_LEN[p.weapon] ?? 16;
+  const cosG = Math.cos(localAim);
+  const sinG = Math.sin(localAim);
+  return {
+    x: p.x + (GUN_PIVOT_LOCAL_X + cosG * barrelLen) * facing,
+    y: p.y + GUN_PIVOT_LOCAL_Y + sinG * barrelLen - 1.5 * cosG,
+  };
+}
 
 function addDefenseFatigue(state: GameState, key: DefenseFatigueKey, amount: number): void {
   if (!state.shelter.defenseFatigue) {
@@ -103,12 +127,26 @@ export function firePlayerWeapon(state: GameState): boolean {
   const stressScatter =
     state.player.stress > 60 ? ((state.player.stress - 60) / 40) * 0.12 : 0;
 
-  // Spawn projectile at player's torso x so barrel offset never skips past closed steel gates;
-  // draw visual tracer from barrel tip.
-  const spawnX = state.player.x;
-  const spawnY = state.player.y - 42;
-  const tracerX1 = state.player.x + Math.cos(state.player.aimAngle) * 20;
-  const tracerY1 = state.player.y - 42 + Math.sin(state.player.aimAngle) * 14;
+  const p = state.player;
+  const muzzle = getPlayerMuzzleWorldPos(state);
+  // Keep projectile inside player's side if gun barrel protrudes past a closed steel gate
+  const blockedOuter =
+    !state.shelter.outerGateOpen &&
+    !state.shelter.outerGateBreached &&
+    ((p.x <= WORLD.OUTER_GATE_X && muzzle.x >= WORLD.OUTER_GATE_X) ||
+      (p.x >= WORLD.OUTER_GATE_X && muzzle.x <= WORLD.OUTER_GATE_X));
+  const blockedIso =
+    !state.shelter.isolationGateOpen &&
+    !def.pierceIsolation &&
+    ((p.x <= WORLD.ISOLATION_GATE_X && muzzle.x >= WORLD.ISOLATION_GATE_X) ||
+      (p.x >= WORLD.ISOLATION_GATE_X && muzzle.x <= WORLD.ISOLATION_GATE_X));
+  const gateBlocked = blockedOuter || blockedIso;
+
+  const spawnX = gateBlocked ? p.x : muzzle.x;
+  const spawnY = muzzle.y;
+  const tracerX1 = spawnX;
+  const tracerY1 = spawnY;
+  const tracerLen = gateBlocked ? 10 : 44;
 
   for (let i = 0; i < def.pellets; i++) {
     const jitter = (nextRandom(state) - 0.5) * (def.spreadRad + stressScatter);
@@ -132,8 +170,8 @@ export function firePlayerWeapon(state: GameState): boolean {
   state.tracers.push({
     x1: tracerX1,
     y1: tracerY1,
-    x2: tracerX1 + Math.cos(state.player.aimAngle) * 44,
-    y2: tracerY1 + Math.sin(state.player.aimAngle) * 44,
+    x2: tracerX1 + Math.cos(state.player.aimAngle) * tracerLen,
+    y2: tracerY1 + Math.sin(state.player.aimAngle) * tracerLen,
     color: def.color,
     ttl: 0.08,
   });
@@ -340,9 +378,12 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
     state.audioQueue.push('alarm');
   }
 
-  // Update aim angle
+  // Update aim angle from gun-pivot height
   if (input.aimX !== 0 || input.aimY !== 0) {
-    state.player.aimAngle = Math.atan2(input.aimY - (state.player.y - 42), input.aimX - state.player.x);
+    state.player.aimAngle = Math.atan2(
+      input.aimY - (state.player.y + GUN_PIVOT_LOCAL_Y),
+      input.aimX - state.player.x,
+    );
     if (Math.abs(input.aimX - state.player.x) > 4) {
       state.player.facing = input.aimX >= state.player.x ? 1 : -1;
     }
@@ -530,11 +571,11 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
       if (z.x >= segMinX && z.x <= segMaxX) {
         const tHit = Math.abs(dx) < 0.001 ? 1 : Math.max(0, Math.min(1, (z.x - prevX) / dx));
         const yAtHit = prevY + (p.y - prevY) * tHit;
-        if (yAtHit > 12 || yAtHit < -88) continue;
+        if (yAtHit > 12 || yAtHit < -96) continue;
 
         const zDef = ZOMBIE_TYPES[z.tier];
         const armorMult = p.pierceArmor ? 1 : 1 - zDef.armor;
-        const isWeakPoint = yAtHit <= -52;
+        const isWeakPoint = yAtHit <= -72;
         const weakBonus =
           isWeakPoint ? WEAPONS[p.weapon].headshotMult * (state.tech.skills.weak_point ? 1.45 : 1) : 1;
         const droneLvl = state.shelter.droneLevel ?? 0;

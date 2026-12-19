@@ -46,7 +46,7 @@ export class WorldRenderer {
   private prevZombies = new Map<number, { x: number; y: number; vx: number; tier: Zombie['tier'] }>();
   private puppetCache = new SpritePuppetCache();
   private lastMuzzleX = 0;
-  private lastMuzzleY = -44;
+  private lastMuzzleY = -65;
   private prevRecoilTimer = 0;
   private prevShoveTimer = 0;
   private prevGateImpactTimer = 0;
@@ -899,8 +899,8 @@ export class WorldRenderer {
     const p = state.player;
     const recoilNow = p.recoilTimer ?? 0;
     if (recoilNow > this.prevRecoilTimer + 0.03) {
-      const muzzleX = this.lastMuzzleX || p.x + Math.cos(p.aimAngle) * 28;
-      const muzzleY = this.lastMuzzleY || p.y - 44 + Math.sin(p.aimAngle) * 28;
+      const muzzleX = this.lastMuzzleX || p.x + Math.cos(p.aimAngle) * 24;
+      const muzzleY = this.lastMuzzleY || p.y - 65 + Math.sin(p.aimAngle) * 24;
       for (let i = 0; i < 6; i++) {
         const spread = (Math.random() - 0.5) * 0.55;
         const spd = 90 + Math.random() * 140;
@@ -1289,15 +1289,15 @@ export class WorldRenderer {
 
   private drawPlayer(ctx: CanvasRenderingContext2D, state: GameState): void {
     const p = state.player;
-    // Flashlight beam when outside or blackout
+    // Flashlight beam originating at gun-pivot height when outside or blackout
     if (p.x < 0 || state.shelter.blackout) {
-      const cone = ctx.createRadialGradient(p.x, p.y - 44, 8, p.x + Math.cos(p.aimAngle) * 190, p.y - 44 + Math.sin(p.aimAngle) * 190, 240);
+      const cone = ctx.createRadialGradient(p.x, p.y - 64, 8, p.x + Math.cos(p.aimAngle) * 190, p.y - 64 + Math.sin(p.aimAngle) * 190, 240);
       cone.addColorStop(0, 'rgba(254, 249, 195, 0.30)');
       cone.addColorStop(1, 'rgba(254, 249, 195, 0)');
       ctx.fillStyle = cone;
       ctx.beginPath();
-      ctx.moveTo(p.x, p.y - 44);
-      ctx.arc(p.x, p.y - 44, 280, p.aimAngle - 0.32, p.aimAngle + 0.32);
+      ctx.moveTo(p.x, p.y - 64);
+      ctx.arc(p.x, p.y - 64, 280, p.aimAngle - 0.32, p.aimAngle + 0.32);
       ctx.closePath();
       ctx.fill();
     }

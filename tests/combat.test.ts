@@ -4,6 +4,7 @@ import { enterClosedPhase } from '../src/core/simulation';
 import {
   computeGateHitDamage,
   firePlayerWeapon,
+  getPlayerMuzzleWorldPos,
   reloadPlayerWeapon,
   stepCombat,
   throwSmokeGrenade,
@@ -253,5 +254,42 @@ describe('combat, isolation gate pierce & 4-tier zombie AI', () => {
       hp: 125, maxHp: 125, speed: 72, damage: 18, attackCd: 0, corroding: true, stunnedUntil: 0,
     });
     expect(acidDmg).toBeGreaterThan(whiteDmg * 10);
+  });
+
+  it('spawns projectiles and tracers directly from the gun muzzle at barrel height while keeping closed-gate protection', () => {
+    const s = createInitialState(19);
+    s.player.x = -300;
+    s.player.y = 0;
+    s.player.facing = -1;
+    s.player.aimAngle = Math.PI;
+    s.player.weapon = 'pistol';
+    s.player.mag.pistol = 12;
+
+    const muzzleLeft = getPlayerMuzzleWorldPos(s);
+    expect(muzzleLeft.x).toBeLessThan(s.player.x - 15);
+    expect(muzzleLeft.y).toBeLessThan(-60);
+    expect(muzzleLeft.y).toBeGreaterThan(-72);
+
+    expect(firePlayerWeapon(s)).toBe(true);
+    expect(s.projectiles[0].x).toBeCloseTo(muzzleLeft.x, 2);
+    expect(s.projectiles[0].y).toBeCloseTo(muzzleLeft.y, 2);
+    expect(s.tracers[0].x1).toBeCloseTo(muzzleLeft.x, 2);
+    expect(s.tracers[0].y1).toBeCloseTo(muzzleLeft.y, 2);
+
+    // Flip right and switch to Pulse rifle
+    s.tech.craftedWeapons.pulse = true;
+    s.player.weapon = 'pulse';
+    s.player.mag.pulse = 20;
+    s.player.fireCd = 0;
+    s.player.facing = 1;
+    s.player.aimAngle = 0;
+
+    const muzzleRight = getPlayerMuzzleWorldPos(s);
+    expect(muzzleRight.x).toBeGreaterThan(s.player.x + 25);
+    expect(firePlayerWeapon(s)).toBe(true);
+    expect(s.projectiles[1].x).toBeCloseTo(muzzleRight.x, 2);
+    expect(s.projectiles[1].y).toBeCloseTo(muzzleRight.y, 2);
+    expect(s.tracers[1].x1).toBeCloseTo(muzzleRight.x, 2);
+    expect(s.tracers[1].y1).toBeCloseTo(muzzleRight.y, 2);
   });
 });
