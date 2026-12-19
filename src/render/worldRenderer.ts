@@ -7,6 +7,13 @@ import {
   drawCollapsingZombie,
   type FallingCorpse,
 } from './characterRig';
+import {
+  SpritePuppetCache,
+  drawPuppetCollapsingZombie,
+  drawPuppetPlayer,
+  drawPuppetZombie,
+  getZombieSpriteId,
+} from './spritePuppet';
 
 interface VisualParticle {
   x: number;
@@ -36,6 +43,7 @@ export class WorldRenderer {
   private particles: VisualParticle[] = [];
   private corpses: FallingCorpse[] = [];
   private prevZombies = new Map<number, { x: number; y: number; vx: number; tier: Zombie['tier'] }>();
+  private puppetCache = new SpritePuppetCache();
   private lastMuzzleX = 0;
   private lastMuzzleY = -44;
   private prevRecoilTimer = 0;
@@ -986,9 +994,12 @@ export class WorldRenderer {
       ctx.fill();
     }
 
-    // Falling zombie corpses behind live combatants
+    // Falling zombie corpses behind live combatants (preserving original painted zombie parts)
     for (const c of this.corpses) {
-      drawCollapsingZombie(ctx, c);
+      const cImg = this.assets.getImage(getZombieSpriteId(c.tier));
+      if (!cImg || !drawPuppetCollapsingZombie(ctx, c, cImg, this.puppetCache)) {
+        drawCollapsingZombie(ctx, c);
+      }
     }
 
     // Zombies
@@ -1040,7 +1051,10 @@ export class WorldRenderer {
       ctx.fill();
     }
 
-    const res = drawArticulatedPlayer(ctx, state);
+    const playerImg = this.assets.getImage('sprite_player');
+    const res =
+      (playerImg && drawPuppetPlayer(ctx, state, playerImg, this.puppetCache)) ||
+      drawArticulatedPlayer(ctx, state);
     this.lastMuzzleX = res.muzzleX;
     this.lastMuzzleY = res.muzzleY;
 
@@ -1057,7 +1071,10 @@ export class WorldRenderer {
   }
 
   private drawZombie(ctx: CanvasRenderingContext2D, state: GameState, z: Zombie): void {
-    drawArticulatedZombie(ctx, state, z);
+    const zImg = this.assets.getImage(getZombieSpriteId(z.tier));
+    if (!zImg || !drawPuppetZombie(ctx, state, z, zImg, this.puppetCache)) {
+      drawArticulatedZombie(ctx, state, z);
+    }
   }
 
   private drawScreenOverlays(ctx: CanvasRenderingContext2D, state: GameState): void {

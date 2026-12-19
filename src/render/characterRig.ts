@@ -451,7 +451,7 @@ function drawBoot(
   ctx.restore();
 }
 
-function drawWeaponModel(
+export function drawWeaponModel(
   ctx: CanvasRenderingContext2D,
   weapon: WeaponId,
   recoilRatio: number,
