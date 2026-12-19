@@ -703,13 +703,35 @@ export class WorldRenderer {
       ctx.fillRect(x - 38, yBottom - 80, 76, 60);
     }
 
-    ctx.fillStyle = active ? '#f8fafc' : '#fca5a5';
+    const fatigue = Math.max(0, Math.min(100, slot.fatigue ?? 0));
+    const burnedOut = fatigue >= 100;
+    const statusText = burnedOut
+      ? '[过劳停机 · E维护]'
+      : !active
+        ? '[停机/断电]'
+        : fatigue >= 70
+          ? `[疲劳 ${Math.round(fatigue)}% · 效率60%]`
+          : '[运行中 · E管理]';
+
+    ctx.fillStyle = active && !burnedOut ? '#f8fafc' : '#fca5a5';
     ctx.font = 'bold 12px sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(def.name, x, yTop + 20);
     ctx.font = '11px monospace';
-    ctx.fillStyle = active ? '#86efac' : '#f87171';
-    ctx.fillText(active ? '[运行中 · E管理]' : '[停机/断电]', x, yBottom - 8);
+    ctx.fillStyle = burnedOut
+      ? '#f87171'
+      : fatigue >= 70
+        ? '#fbbf24'
+        : active
+          ? '#86efac'
+          : '#f87171';
+    ctx.fillText(statusText, x, yBottom - 12);
+
+    // Facility fatigue gauge bar along slot bottom
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    ctx.fillRect(x - 52, yBottom - 7, 104, 4);
+    ctx.fillStyle = burnedOut ? '#ef4444' : fatigue >= 70 ? '#f59e0b' : '#22c55e';
+    ctx.fillRect(x - 52, yBottom - 7, (104 * fatigue) / 100, 4);
   }
 
   private drawSafeHouseAtmosphere(ctx: CanvasRenderingContext2D, state: GameState): void {
@@ -1332,16 +1354,19 @@ export class WorldRenderer {
         const sx = s.x + Math.sin(state.elapsedTime * 1.4 + s.name.length) * 10;
         const roleColors = {
           farming: '#4ade80',
+          power: '#f59e0b',
           engineering: '#fbbf24',
           security: '#38bdf8',
           idle: '#94a3b8',
         } as const;
         const roleTags = {
-          farming: '种植',
+          farming: '菜园',
+          power: '电厂',
           engineering: '维修',
           security: '警戒',
           idle: '休整',
         } as const;
+        const maintaining = Boolean(s.taskText && s.taskText.startsWith('维护'));
         ctx.save();
         ctx.fillStyle = roleColors[s.role];
         ctx.fillRect(sx - 7, sy - 42, 14, 24);
@@ -1355,7 +1380,11 @@ export class WorldRenderer {
         ctx.fillStyle = roleColors[s.role];
         ctx.font = 'bold 10px monospace';
         ctx.textAlign = 'center';
-        ctx.fillText(`${s.name}[${roleTags[s.role]}]`, sx, sy - 64);
+        ctx.fillText(
+          `${maintaining ? '🔧' : ''}${s.name}[${roleTags[s.role]}]`,
+          sx,
+          sy - 64,
+        );
         ctx.restore();
       }
     }

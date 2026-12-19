@@ -2,8 +2,12 @@ import {
   BASE_SHELTER_POWER_W,
   BASE_SHELTER_VENT,
   BASE_STORAGE_CAPS,
+  DEFENSE_FATIGUE_PASSIVE_PER_SEC,
   DEFENSE_TIERS,
   ROOMS,
+  ROOM_DOMAIN,
+  ROOM_FATIGUE_CLOSED_PER_SEC,
+  ROOM_FATIGUE_WINDOW_PER_SEC,
   SURVIVOR_DAILY_FOOD,
   SURVIVOR_DAILY_WATER,
   SURVIVOR_EXTRA_FOOD,
@@ -14,13 +18,37 @@ import {
   getClosedDuration,
   getWindowDuration,
 } from './constants';
-import { captureWindowSnapshot, emptyResources } from './state';
+import { captureWindowSnapshot, createDefaultDefenseFatigue, emptyResources } from './state';
 import type {
+  DefenseFatigueKey,
   GameState,
   InputState,
   ResourceKey,
+  RoomSlot,
   ShelterMetrics,
 } from './types';
+
+export function getFacilityEfficiency(fatigue: number): number {
+  if (fatigue >= 100) return 0;
+  if (fatigue >= 70) return 0.6;
+  return 1.0;
+}
+
+const DEFENSE_LABEL_MAP: Record<DefenseFatigueKey, string> = {
+  turret: '0F 自动炮塔',
+  shock_grid: '门外高压电网',
+  rooftop_laser: '房顶高能激光炮',
+  drone: '侦察攻击无人机',
+};
+
+function getBuiltDefenseKeys(state: GameState): DefenseFatigueKey[] {
+  const keys: DefenseFatigueKey[] = [];
+  if (state.shelter.turretBuilt || (state.shelter.turretLevel ?? 0) > 0) keys.push('turret');
+  if ((state.shelter.shockGridLevel ?? 0) > 0) keys.push('shock_grid');
+  if ((state.shelter.rooftopLaserLevel ?? 0) > 0) keys.push('rooftop_laser');
+  if ((state.shelter.droneLevel ?? 0) > 0) keys.push('drone');
+  return keys;
+}
 
 export interface IntruderAlertState {
   level: 'none' | 'warn' | 'intruder';
@@ -109,18 +137,27 @@ export function computeShelterMetrics(state: GameState): ShelterMetrics {
   let scrapSorterCount = 0;
   let hasWorkshop = false;
 
+  const rescuedSurvivors = (state.survivors ?? []).filter((s) => s.rescued);
+  const farmingCount = rescuedSurvivors.filter((s) => s.role === 'farming').length;
+  const powerCount = rescuedSurvivors.filter((s) => s.role === 'power').length;
+
   for (const slot of state.shelter.slots) {
     if (!slot.room || !slot.enabled) continue;
+    const eff = getFacilityEfficiency(slot.fatigue ?? 0);
+    if (eff <= 0) continue;
+
     const def = ROOMS[slot.room];
-    if (def.powerW < 0) powerCapacity += -def.powerW;
-    else powerLoad += def.powerW;
+    const farmMult = ROOM_DOMAIN[slot.room] === 'farming' ? 1 + farmingCount * 0.25 : 1;
+    const powMult = def.powerW < 0 ? 1 + powerCount * 0.15 : 1;
+    if (def.powerW < 0) powerCapacity += (-def.powerW) * eff * powMult;
+    else powerLoad += def.powerW * eff;
 
-    if (def.vent < 0) ventCapacity += -def.vent;
-    else ventLoad += def.vent;
+    if (def.vent < 0) ventCapacity += (-def.vent) * eff;
+    else ventLoad += def.vent * eff;
 
-    batteryMaxWh += def.batteryWh;
-    roomWater += def.waterPerDay;
-    roomFood += def.foodPerDay;
+    batteryMaxWh += def.batteryWh * eff;
+    roomWater += (def.waterPerDay > 0 ? def.waterPerDay * farmMult : def.waterPerDay) * eff;
+    roomFood += (def.foodPerDay > 0 ? def.foodPerDay * farmMult : def.foodPerDay) * eff;
 
     if (slot.room === 'warehouse') warehouseCount += 1;
     if (slot.room === 'armory_vault') armoryVaultCount += 1;
@@ -141,8 +178,6 @@ export function computeShelterMetrics(state: GameState): ShelterMetrics {
     state.shelter.batteryWh = batteryMaxWh;
   }
 
-  const rescuedSurvivors = (state.survivors ?? []).filter((s) => s.rescued);
-  const farmingCount = rescuedSurvivors.filter((s) => s.role === 'farming').length;
   const poweredWater = state.shelter.blackout ? 0 : roomWater + farmingCount * 1.5;
   const poweredFood = state.shelter.blackout ? 0 : roomFood + farmingCount * 2.5;
   const dailyWater = SURVIVOR_DAILY_WATER + rescuedSurvivors.length * SURVIVOR_EXTRA_WATER;
@@ -307,6 +342,9 @@ export function triggerDeathRewind(state: GameState, reason: string): void {
   const preservedShockLvl = state.shelter.shockGridLevel;
   const preservedLaserLvl = state.shelter.rooftopLaserLevel;
   const preservedDroneLvl = state.shelter.droneLevel;
+  const preservedDefFatigue = JSON.parse(
+    JSON.stringify(state.shelter.defenseFatigue ?? createDefaultDefenseFatigue()),
+  );
   const preservedVictory = JSON.parse(JSON.stringify(state.victory));
   const preservedSmoke = state.player.smokeCount;
   const preservedLogs = state.logs.slice(-20);
@@ -338,6 +376,7 @@ export function triggerDeathRewind(state: GameState, reason: string): void {
   state.shelter.shockGridLevel = preservedShockLvl;
   state.shelter.rooftopLaserLevel = preservedLaserLvl;
   state.shelter.droneLevel = preservedDroneLvl;
+  state.shelter.defenseFatigue = preservedDefFatigue;
   state.victory = preservedVictory;
   state.day = currentDay;
   state.phase = 'window';
@@ -453,6 +492,94 @@ export function stepSimulation(
   // Air quality drifts toward ventilation target
   state.shelter.airQuality += (metrics.airQualityTarget - state.shelter.airQuality) * Math.min(1, simDt * 0.6);
 
+  // Facility fatigue accumulation & survivor automatic management/maintenance
+  if (!state.shelter.defenseFatigue) {
+    state.shelter.defenseFatigue = createDefaultDefenseFatigue();
+  }
+  if (state.phase === 'closed' || state.phase === 'window') {
+    const roomRate = state.phase === 'closed' ? ROOM_FATIGUE_CLOSED_PER_SEC : ROOM_FATIGUE_WINDOW_PER_SEC;
+    for (const slot of state.shelter.slots) {
+      if (!slot.room || !slot.enabled) continue;
+      if (state.shelter.blackout && ROOM_DOMAIN[slot.room] !== 'power') continue;
+      const prev = slot.fatigue ?? 0;
+      if (prev < 100) {
+        const next = Math.min(100, prev + roomRate * simDt);
+        slot.fatigue = next;
+        if (prev < 100 && next >= 100) {
+          pushLog(state, 'alert', `⚠ 设备过载：【${slot.id} ${ROOMS[slot.room].name}】疲劳度达 100% 停机，请亲自或指派遇难者维护！`);
+        }
+      }
+    }
+    if (!state.shelter.blackout) {
+      for (const dk of getBuiltDefenseKeys(state)) {
+        const prev = state.shelter.defenseFatigue[dk] ?? 0;
+        if (prev < 100) {
+          state.shelter.defenseFatigue[dk] = Math.min(100, prev + DEFENSE_FATIGUE_PASSIVE_PER_SEC * simDt);
+        }
+      }
+    }
+  }
+
+  for (const surv of state.survivors ?? []) {
+    if (!surv.rescued) continue;
+    if (surv.role === 'idle') {
+      surv.taskText = '休整待命';
+      continue;
+    }
+    if (surv.role === 'security') {
+      surv.floor = '0F';
+      surv.x = 140;
+      const builtDefs = getBuiltDefenseKeys(state).sort(
+        (a, b) => (state.shelter.defenseFatigue![b] ?? 0) - (state.shelter.defenseFatigue![a] ?? 0),
+      );
+      const targetKey = builtDefs[0];
+      if (targetKey && (state.shelter.defenseFatigue[targetKey] ?? 0) > 0) {
+        state.shelter.defenseFatigue[targetKey] = Math.max(
+          0,
+          state.shelter.defenseFatigue[targetKey] - 7.0 * simDt,
+        );
+        surv.taskText = `维护 ${DEFENSE_LABEL_MAP[targetKey]} (${Math.round(state.shelter.defenseFatigue[targetKey])}%)`;
+      } else {
+        surv.taskText = targetKey ? '防线值守协同 (全绿)' : '0F 警戒巡逻';
+      }
+      continue;
+    }
+
+    const domainSlots = state.shelter.slots
+      .filter((s): s is RoomSlot & { room: NonNullable<RoomSlot['room']> } =>
+        Boolean(s.room && ROOM_DOMAIN[s.room] === surv.role),
+      )
+      .sort((a, b) => (b.fatigue ?? 0) - (a.fatigue ?? 0));
+
+    const fallbackSlots =
+      surv.role === 'engineering' && domainSlots.length === 0
+        ? state.shelter.slots
+            .filter((s): s is RoomSlot & { room: NonNullable<RoomSlot['room']> } => Boolean(s.room))
+            .sort((a, b) => (b.fatigue ?? 0) - (a.fatigue ?? 0))
+        : domainSlots;
+
+    const target = fallbackSlots[0];
+    if (target) {
+      surv.floor = target.floor;
+      surv.x = target.x;
+      const healRate = surv.role === 'engineering' ? 5.5 : 6.5;
+      if ((target.fatigue ?? 0) > 0) {
+        target.fatigue = Math.max(0, (target.fatigue ?? 0) - healRate * simDt);
+        surv.taskText = `维护 ${ROOMS[target.room].name} (${Math.round(target.fatigue)}%)`;
+      } else {
+        const verb = surv.role === 'farming' ? '托管' : surv.role === 'power' ? '值守' : '巡检';
+        surv.taskText = `${verb} ${ROOMS[target.room].name}`;
+      }
+    } else {
+      surv.taskText =
+        surv.role === 'farming'
+          ? '待命（无种植净水设施）'
+          : surv.role === 'power'
+            ? '待命（无能源通风设施）'
+            : '巡检结构通道';
+    }
+  }
+
   // Continuous nightly economy during Closed Phase
   if (state.phase === 'closed') {
     const dayFrac = simDt / state.phaseDuration;
@@ -496,44 +623,49 @@ export function stepSimulation(
       }
       for (const slot of state.shelter.slots) {
         if (!slot.room || !slot.enabled) continue;
+        const eff = getFacilityEfficiency(slot.fatigue ?? 0);
+        if (eff <= 0) continue;
         const def = ROOMS[slot.room];
+        const farmMult = ROOM_DOMAIN[slot.room] === 'farming' ? 1 + farmingCount * 0.25 : 1;
         if (def.waterPerDay > 0) {
-          state.resources.water += def.waterPerDay * dayFrac;
+          state.resources.water += def.waterPerDay * farmMult * eff * dayFrac;
         } else if (def.waterPerDay < 0) {
-          const needed = Math.abs(def.waterPerDay) * dayFrac;
+          const needed = Math.abs(def.waterPerDay) * eff * dayFrac;
           if (state.resources.water >= needed * 0.1) {
             state.resources.water = Math.max(0, state.resources.water - needed);
-            state.resources.food += def.foodPerDay * dayFrac;
+            state.resources.food += def.foodPerDay * farmMult * eff * dayFrac;
           }
           continue;
         }
         if (def.foodPerDay > 0) {
-          state.resources.food += def.foodPerDay * dayFrac;
+          state.resources.food += def.foodPerDay * farmMult * eff * dayFrac;
         }
         if (slot.room === 'brain_cluster') {
           state.resources.scrap = Math.min(
             Math.round(BASE_STORAGE_CAPS.scrap * metrics.storageCapMultiplier),
-            state.resources.scrap + 12 * dayFrac,
+            state.resources.scrap + 12 * eff * dayFrac,
           );
           state.resources.electronics = Math.min(
             Math.round(BASE_STORAGE_CAPS.electronics * metrics.storageCapMultiplier),
-            state.resources.electronics + 3 * dayFrac,
+            state.resources.electronics + 3 * eff * dayFrac,
           );
           state.resources.core = Math.min(
             Math.round(BASE_STORAGE_CAPS.core * metrics.storageCapMultiplier),
-            state.resources.core + 1 * dayFrac,
+            state.resources.core + 1 * eff * dayFrac,
           );
         } else if (slot.room === 'armory_vault') {
           state.resources.ammo = Math.min(
             Math.round(BASE_STORAGE_CAPS.ammo * metrics.storageCapMultiplier),
-            state.resources.ammo + 18 * dayFrac,
+            state.resources.ammo + 18 * eff * dayFrac,
           );
         }
       }
 
-      const medBayCount = state.shelter.slots.filter((s) => s.enabled && s.room === 'med_bay').length;
-      if (medBayCount > 0 && state.player.x >= 0) {
-        state.player.hp = Math.min(state.player.maxHp, state.player.hp + 5 * medBayCount * simDt);
+      const medBayPower = state.shelter.slots
+        .filter((s) => s.enabled && s.room === 'med_bay')
+        .reduce((acc, s) => acc + getFacilityEfficiency(s.fatigue ?? 0), 0);
+      if (medBayPower > 0 && state.player.x >= 0) {
+        state.player.hp = Math.min(state.player.maxHp, state.player.hp + 5 * medBayPower * simDt);
         if (state.player.neuralShockDays > 0) {
           state.player.neuralShockDays = 0;
         }

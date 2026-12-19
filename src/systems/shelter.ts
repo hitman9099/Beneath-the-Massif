@@ -2,6 +2,7 @@ import {
   BLUEPRINTS,
   DEFENSE_TIERS,
   FLOOR_EXCAVATE_COST,
+  MANUAL_MAINTAIN_STAMINA,
   MODULES,
   MOUNTAIN_MIGRATION_COST,
   ROOMS,
@@ -22,9 +23,11 @@ import {
   pushLog,
   toggleFastForward,
 } from '../core/simulation';
+import { createDefaultDefenseFatigue } from '../core/state';
 import type {
   ActionResult,
   BlueprintId,
+  DefenseFatigueKey,
   DefenseUpgradeId,
   FloorId,
   GameState,
@@ -160,12 +163,49 @@ export function rescueSurvivor(state: GameState, survivorId: string): ActionResu
   if (npc.rescued) return { ok: false, reason: `${npc.name} 已在避难所内` };
 
   npc.rescued = true;
-  npc.role = npc.id === 'surv-lin' ? 'farming' : npc.id === 'surv-chen' ? 'engineering' : 'security';
-  npc.floor = npc.role === 'farming' && state.shelter.unlockedFloors.B2 ? 'B2' : '0F';
-  npc.x = npc.role === 'engineering' ? 240 : npc.role === 'security' ? 140 : 720;
+  const defaultRole: SurvivorRole =
+    npc.id === 'surv-lin'
+      ? 'farming'
+      : npc.id === 'surv-zhou'
+        ? 'power'
+        : npc.id === 'surv-chen'
+          ? 'engineering'
+          : 'security';
+  npc.role = defaultRole;
+  npc.floor =
+    defaultRole === 'farming' && state.shelter.unlockedFloors.B2
+      ? 'B2'
+      : defaultRole === 'power'
+        ? state.shelter.unlockedFloors.B4
+          ? 'B4'
+          : state.shelter.unlockedFloors.B2
+            ? 'B2'
+            : '0F'
+        : defaultRole === 'engineering' && state.shelter.unlockedFloors.B1
+          ? 'B1'
+          : '0F';
+  npc.x = defaultRole === 'engineering' ? 240 : defaultRole === 'security' ? 140 : 650;
+  npc.taskText =
+    defaultRole === 'farming'
+      ? '接管菜园/水培生产'
+      : defaultRole === 'power'
+        ? '接管电厂/能源维护'
+        : defaultRole === 'engineering'
+          ? '接管工程维修'
+          : '接管防线协防';
   state.audioQueue.push('gate_lock_safe');
-  pushLog(state, 'info', `🏥 成功营救幸存者【${npc.name}（${npc.title}）】！现可于智脑台调整其岗位排班。`);
+  pushLog(state, 'info', `🏥 成功营救幸存者【${npc.name}（${npc.title}）】！现已进驻避难所分担生产与维护。`);
   return { ok: true };
+}
+
+export function rescueNearestTestSurvivor(state: GameState): ActionResult {
+  const remaining = (state.survivors ?? [])
+    .filter((s) => !s.rescued)
+    .sort((a, b) => Math.abs(a.fieldX) - Math.abs(b.fieldX));
+  if (remaining.length === 0) {
+    return { ok: false, reason: '全部遇难者均已安全接引至避难所' };
+  }
+  return rescueSurvivor(state, remaining[0].id);
 }
 
 export function assignSurvivorRole(
@@ -185,6 +225,13 @@ export function assignSurvivorRole(
         ? 'B2'
         : '0F';
     npc.x = 650;
+  } else if (role === 'power') {
+    npc.floor = state.shelter.unlockedFloors.B4
+      ? 'B4'
+      : state.shelter.unlockedFloors.B2
+        ? 'B2'
+        : '0F';
+    npc.x = 310;
   } else if (role === 'engineering') {
     npc.floor = state.shelter.unlockedFloors.B1 ? 'B1' : '0F';
     npc.x = 310;
@@ -194,10 +241,12 @@ export function assignSurvivorRole(
   }
   const roleLabel: Record<SurvivorRole, string> = {
     idle: '休整待命',
-    farming: '生态种植',
-    engineering: '工程检修',
-    security: '防线协防',
+    farming: '菜园与供水托管',
+    power: '电厂与通风维护',
+    engineering: '工程结构维修',
+    security: '防线与自动武器维护',
   };
+  npc.taskText = roleLabel[role];
   pushLog(state, 'info', `调度【${npc.name}】前往 ${npc.floor} 担任：${roleLabel[role]}`);
   return { ok: true };
 }
@@ -303,6 +352,7 @@ export function buildRoom(state: GameState, slotId: string, room: RoomType): Act
   spendCost(state.resources, def.cost);
   slot.room = room;
   slot.enabled = true;
+  slot.fatigue = 0;
   syncBlackoutFromLoad(state);
   pushLog(state, 'info', `在 ${slot.id} 建成【${def.name}】`);
   return { ok: true };
@@ -319,8 +369,80 @@ export function demolishRoom(state: GameState, slotId: string): ActionResult {
   const oldName = def.name;
   slot.room = null;
   slot.enabled = true;
+  slot.fatigue = 0;
   syncBlackoutFromLoad(state);
   pushLog(state, 'warn', `已拆除 ${slot.id}【${oldName}】，返还 50% 材料`);
+  return { ok: true };
+}
+
+export function maintainRoom(state: GameState, slotId: string): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内亲自维护设施' };
+  const slot = state.shelter.slots.find((s) => s.id === slotId);
+  if (!slot || !slot.room) return { ok: false, reason: '该槽位尚未建造设施' };
+  if ((slot.fatigue ?? 0) < 1) return { ok: false, reason: '该设施状态良好，暂无疲劳磨损' };
+  if (state.player.stamina < MANUAL_MAINTAIN_STAMINA) {
+    return { ok: false, reason: `体力不足（需 ${MANUAL_MAINTAIN_STAMINA} 体力），请在床铺休息恢复` };
+  }
+
+  state.player.stamina = Math.max(0, state.player.stamina - MANUAL_MAINTAIN_STAMINA);
+  slot.fatigue = 0;
+  syncBlackoutFromLoad(state);
+  pushLog(state, 'info', `🔧 已亲自完成 ${slot.id}【${ROOMS[slot.room].name}】检修维护，疲劳已清零！`);
+  return { ok: true };
+}
+
+export function maintainDefense(state: GameState, key: DefenseFatigueKey): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内维护防线设备' };
+  const built =
+    (key === 'turret' && (state.shelter.turretBuilt || (state.shelter.turretLevel ?? 0) > 0)) ||
+    (key === 'shock_grid' && (state.shelter.shockGridLevel ?? 0) > 0) ||
+    (key === 'rooftop_laser' && (state.shelter.rooftopLaserLevel ?? 0) > 0) ||
+    (key === 'drone' && (state.shelter.droneLevel ?? 0) > 0);
+  if (!built) return { ok: false, reason: '该防御设备尚未部署' };
+  if (!state.shelter.defenseFatigue) state.shelter.defenseFatigue = createDefaultDefenseFatigue();
+  if ((state.shelter.defenseFatigue[key] ?? 0) < 1) {
+    return { ok: false, reason: '该防御设备运转正常，暂无疲劳磨损' };
+  }
+  if (state.player.stamina < MANUAL_MAINTAIN_STAMINA) {
+    return { ok: false, reason: `体力不足（需 ${MANUAL_MAINTAIN_STAMINA} 体力），请在床铺休息恢复` };
+  }
+
+  const names: Record<DefenseFatigueKey, string> = {
+    turret: '0F 自动炮塔',
+    shock_grid: '门外高压电网',
+    rooftop_laser: '房顶高能激光炮',
+    drone: '侦察攻击无人机',
+  };
+  state.player.stamina = Math.max(0, state.player.stamina - MANUAL_MAINTAIN_STAMINA);
+  state.shelter.defenseFatigue[key] = 0;
+  pushLog(state, 'info', `🔧 已亲自完成【${names[key]}】检修校准，疲劳度清零！`);
+  return { ok: true };
+}
+
+export function maintainAllManual(state: GameState): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内亲自维护设备' };
+  if (!state.shelter.defenseFatigue) state.shelter.defenseFatigue = createDefaultDefenseFatigue();
+
+  const dirtySlots = state.shelter.slots.filter((s) => s.room && (s.fatigue ?? 0) >= 1);
+  const builtKeys: DefenseFatigueKey[] = [];
+  if (state.shelter.turretBuilt || (state.shelter.turretLevel ?? 0) > 0) builtKeys.push('turret');
+  if ((state.shelter.shockGridLevel ?? 0) > 0) builtKeys.push('shock_grid');
+  if ((state.shelter.rooftopLaserLevel ?? 0) > 0) builtKeys.push('rooftop_laser');
+  if ((state.shelter.droneLevel ?? 0) > 0) builtKeys.push('drone');
+  const dirtyDefs = builtKeys.filter((k) => (state.shelter.defenseFatigue![k] ?? 0) >= 1);
+
+  const count = dirtySlots.length + dirtyDefs.length;
+  if (count === 0) return { ok: false, reason: '所有基地设备状态良好，无需维护' };
+  if (state.player.stamina < MANUAL_MAINTAIN_STAMINA) {
+    return { ok: false, reason: `体力不足（至少需 ${MANUAL_MAINTAIN_STAMINA} 体力），请在床铺休息恢复` };
+  }
+
+  const staminaCost = Math.min(state.player.stamina, Math.max(MANUAL_MAINTAIN_STAMINA, count * 6));
+  state.player.stamina = Math.max(0, state.player.stamina - staminaCost);
+  for (const s of dirtySlots) s.fatigue = 0;
+  for (const k of dirtyDefs) state.shelter.defenseFatigue[k] = 0;
+  syncBlackoutFromLoad(state);
+  pushLog(state, 'info', `🔧 亲自全面维护完工：共检修 ${count} 台设备（消耗体力 ${Math.round(staminaCost)}），全数恢复正常运转！`);
   return { ok: true };
 }
 

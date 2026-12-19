@@ -12,6 +12,7 @@ import {
   ZOMBIE_TIERS,
 } from './constants';
 import type {
+  DefenseFatigueKey,
   GameState,
   LootNode,
   MonsterIntelEntry,
@@ -20,6 +21,15 @@ import type {
   SurvivorNpc,
   ZombieTier,
 } from './types';
+
+export function createDefaultDefenseFatigue(): Record<DefenseFatigueKey, number> {
+  return {
+    turret: 0,
+    shock_grid: 0,
+    rooftop_laser: 0,
+    drone: 0,
+  };
+}
 
 export function createDefaultIntel(): Record<ZombieTier, MonsterIntelEntry> {
   const intel = {} as Record<ZombieTier, MonsterIntelEntry>;
@@ -37,9 +47,21 @@ export function createDefaultSurvivors(): SurvivorNpc[] {
       title: '生物农艺师',
       role: 'idle',
       rescued: false,
-      fieldX: -560,
+      fieldX: -300,
       floor: '0F',
       x: 720,
+      taskText: '等待救援',
+    },
+    {
+      id: 'surv-zhou',
+      name: '周明',
+      title: '电力工程师',
+      role: 'idle',
+      rescued: false,
+      fieldX: -640,
+      floor: '0F',
+      x: 520,
+      taskText: '等待救援',
     },
     {
       id: 'surv-chen',
@@ -47,9 +69,10 @@ export function createDefaultSurvivors(): SurvivorNpc[] {
       title: '机械工程师',
       role: 'idle',
       rescued: false,
-      fieldX: -1240,
+      fieldX: -1180,
       floor: '0F',
       x: 280,
+      taskText: '等待救援',
     },
     {
       id: 'surv-zhao',
@@ -57,9 +80,10 @@ export function createDefaultSurvivors(): SurvivorNpc[] {
       title: '防卫侦察兵',
       role: 'idle',
       rescued: false,
-      fieldX: -1840,
+      fieldX: -1780,
       floor: '0F',
       x: 130,
+      taskText: '等待救援',
     },
   ];
 }
@@ -140,7 +164,7 @@ function createRoomSlots(): RoomSlot[] {
   const slots: RoomSlot[] = [];
   UNDERGROUND_FLOORS.forEach((floor) => {
     WORLD.SLOT_XS.forEach((x, idx) => {
-      slots.push({ id: `${floor}-${idx + 1}`, floor, x, room: null, enabled: true });
+      slots.push({ id: `${floor}-${idx + 1}`, floor, x, room: null, enabled: true, fatigue: 0 });
     });
   });
   return slots;
@@ -232,6 +256,7 @@ export function createInitialState(seed = 20261219): GameState {
         scannedIds: [],
         active: false,
       },
+      defenseFatigue: createDefaultDefenseFatigue(),
       unlockedFloors: { B1: false, B2: false, B3: false, B4: false, B5: false },
       mountainFortressMigrated: false,
       slots: createRoomSlots(),
@@ -413,6 +438,19 @@ export function deserializeState(raw: string): GameState | null {
       if (typeof parsed.tech.modules.b4_excavation !== 'boolean') parsed.tech.modules.b4_excavation = false;
       if (typeof parsed.tech.modules.b5_excavation !== 'boolean') parsed.tech.modules.b5_excavation = false;
     }
+    for (const slot of shelter.slots) {
+      if (typeof slot.fatigue !== 'number') {
+        slot.fatigue = 0;
+      }
+    }
+    const baseDefFatigue = createDefaultDefenseFatigue();
+    if (shelter.defenseFatigue && typeof shelter.defenseFatigue === 'object') {
+      for (const k of Object.keys(baseDefFatigue) as DefenseFatigueKey[]) {
+        const val = shelter.defenseFatigue[k];
+        if (typeof val === 'number') baseDefFatigue[k] = val;
+      }
+    }
+    shelter.defenseFatigue = baseDefFatigue;
     for (const floor of UNDERGROUND_FLOORS) {
       if (typeof shelter.unlockedFloors[floor] !== 'boolean') {
         shelter.unlockedFloors[floor] = false;
@@ -420,7 +458,7 @@ export function deserializeState(raw: string): GameState | null {
       WORLD.SLOT_XS.forEach((x, idx) => {
         const slotId = `${floor}-${idx + 1}`;
         if (!shelter.slots.some((s) => s.id === slotId)) {
-          shelter.slots.push({ id: slotId, floor, x, room: null, enabled: true });
+          shelter.slots.push({ id: slotId, floor, x, room: null, enabled: true, fatigue: 0 });
         }
       });
     }
@@ -439,10 +477,16 @@ export function deserializeState(raw: string): GameState | null {
         }
       }
     }
-    const survivors =
+    const defaultSurvs = createDefaultSurvivors();
+    const survivors: SurvivorNpc[] =
       Array.isArray(parsed.survivors) && parsed.survivors.length > 0
-        ? parsed.survivors
-        : createDefaultSurvivors();
+        ? parsed.survivors.map((s) => ({ ...s }))
+        : defaultSurvs;
+    for (const def of defaultSurvs) {
+      if (!survivors.some((s) => s.id === def.id)) {
+        survivors.push(def);
+      }
+    }
     return {
       ...parsed,
       intel: baseIntel,

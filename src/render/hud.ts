@@ -13,10 +13,11 @@ import {
   ZOMBIE_TIERS,
   ZOMBIE_TYPES,
 } from '../core/constants';
-import { computeIntruderAlert, computeShelterMetrics } from '../core/simulation';
+import { computeIntruderAlert, computeShelterMetrics, getFacilityEfficiency } from '../core/simulation';
 import type {
   ActionResult,
   BlueprintId,
+  DefenseFatigueKey,
   DefenseUpgradeId,
   GameState,
   ModuleId,
@@ -48,6 +49,10 @@ export interface HudCallbacks {
   onBuildRoom: (slotId: string, room: RoomType) => ActionResult;
   onDemolishRoom: (slotId: string) => ActionResult;
   onToggleRoom: (slotId: string) => ActionResult;
+  onMaintainRoom: (slotId: string) => ActionResult;
+  onMaintainDefense: (key: DefenseFatigueKey) => ActionResult;
+  onMaintainAll: () => ActionResult;
+  onRescueTestSurvivor: () => ActionResult;
   onCraftWeapon: (id: BlueprintId) => ActionResult;
   onCraftSupplies: (kind: 'ammo' | 'smoke' | 'barricade' | 'wire_trap' | 'electronics') => ActionResult;
   onBuildTurret: () => ActionResult;
@@ -113,6 +118,7 @@ export class HudManager {
   private elIsoGate = document.getElementById('m-iso-gate')!;
   private elTraps = document.getElementById('m-traps')!;
   private elDefenses = document.getElementById('m-defenses')!;
+  private elFatigue = document.getElementById('m-fatigue')!;
   private elPower = document.getElementById('m-power')!;
   private elBattery = document.getElementById('m-battery')!;
   private elAir = document.getElementById('m-air')!;
@@ -220,6 +226,10 @@ export class HudManager {
         res = this.cb.onBuildRoom(slotId, room as RoomType);
       } else if (action === 'demolish-room') res = this.cb.onDemolishRoom(arg);
       else if (action === 'toggle-room') res = this.cb.onToggleRoom(arg);
+      else if (action === 'maintain-room') res = this.cb.onMaintainRoom(arg);
+      else if (action === 'maintain-defense') res = this.cb.onMaintainDefense(arg as DefenseFatigueKey);
+      else if (action === 'maintain-all') res = this.cb.onMaintainAll();
+      else if (action === 'rescue-test') res = this.cb.onRescueTestSurvivor();
       else if (action === 'craft-weapon') res = this.cb.onCraftWeapon(arg as BlueprintId);
       else if (action === 'craft-supply') {
         res = this.cb.onCraftSupplies(arg as 'ammo' | 'smoke' | 'barricade' | 'wire_trap' | 'electronics');
@@ -354,6 +364,19 @@ export class HudManager {
       defTags.push(scanCnt > 0 ? `机Lv.${state.shelter.droneLevel}(锁${scanCnt})` : `机Lv.${state.shelter.droneLevel}`);
     }
     this.elDefenses.textContent = defTags.join('·');
+    const fatiguedRooms = state.shelter.slots.filter((s) => s.room && (s.fatigue ?? 0) >= 70).length;
+    const shutdownRooms = state.shelter.slots.filter((s) => s.room && (s.fatigue ?? 0) >= 100).length;
+    const defFatigueVals = Object.values(state.shelter.defenseFatigue ?? {});
+    const fatiguedDefs = defFatigueVals.filter((v) => v >= 70).length;
+    const shutdownDefs = defFatigueVals.filter((v) => v >= 100).length;
+    const totalDown = shutdownRooms + shutdownDefs;
+    const totalWarn = fatiguedRooms + fatiguedDefs;
+    this.elFatigue.textContent =
+      totalDown > 0
+        ? `❌ ${totalDown}台停机 (需维护)`
+        : totalWarn > 0
+          ? `⚠ ${totalWarn}台高疲劳`
+          : '全部良好';
     this.elPower.textContent = state.shelter.blackout
       ? `停电! (${metrics.powerLoad}/${metrics.powerCapacity}W)`
       : `${metrics.powerLoad} / ${metrics.powerCapacity} W`;
@@ -503,8 +526,9 @@ export class HudManager {
         (s) => s.floor === state.player.floor && Math.abs(s.x - x) <= 68,
       );
       if (slot) {
+        const fat = Math.round(slot.fatigue ?? 0);
         return slot.room
-          ? `按 [E] 管理槽位 ${slot.id}（${ROOMS[slot.room].name}）`
+          ? `按 [E] 管理/维护 ${slot.id}（${ROOMS[slot.room].name}${fat >= 10 ? ` · 疲劳${fat}%` : ''}）`
           : `按 [E] 在空槽位 ${slot.id} 建造设施`;
       }
     }
@@ -526,10 +550,11 @@ export class HudManager {
       state.tech.modules.b4_excavation,
       state.tech.modules.b5_excavation,
     ].map((v) => (v ? '1' : '0')).join('');
-    const slotsKey = state.shelter.slots.map((s) => `${s.room ?? '-'}:${s.enabled ? 1 : 0}`).join(',');
+    const slotsKey = state.shelter.slots.map((s) => `${s.room ?? '-'}:${s.enabled ? 1 : 0}:${Math.round(s.fatigue ?? 0)}`).join(',');
+    const defFatKey = Object.values(state.shelter.defenseFatigue ?? {}).map((v) => Math.round(v)).join(',');
     const intelKey = ZOMBIE_TIERS.map((t) => `${state.intel?.[t]?.kills ?? 0}:${state.intel?.[t]?.analyzed ? 1 : 0}`).join(',');
-    const survKey = (state.survivors ?? []).map((s) => `${s.rescued ? 1 : 0}:${s.role}`).join(',');
-    const modalKey = `${state.activeModal}:${state.gameOverReason ?? ''}:${state.activeBuildSlotId ?? ''}:${this.modalMessage}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${Math.floor(state.resources.gold)}:${Math.floor(state.resources.ammo)}:${floorsKey}:${excModsKey}:${slotsKey}:${intelKey}:${survKey}:${Boolean(state.shelter.mountainFortressMigrated)}:${state.shelter.turretBuilt}:${state.shelter.turretLevel}:${state.shelter.outerGateLevel}:${state.shelter.isolationGateLevel}:${state.shelter.shockGridLevel}:${state.shelter.rooftopLaserLevel}:${state.shelter.droneLevel}:${state.tech.modules.aerial_defense}:${state.tech.modules.turret_isolation}:${state.tech.modules.mountain_vein}:${state.shelter.isolationGateOpen}`;
+    const survKey = (state.survivors ?? []).map((s) => `${s.rescued ? 1 : 0}:${s.role}:${s.taskText ?? ''}`).join(',');
+    const modalKey = `${state.activeModal}:${state.gameOverReason ?? ''}:${state.activeBuildSlotId ?? ''}:${this.modalMessage}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${Math.floor(state.resources.gold)}:${Math.floor(state.resources.ammo)}:${Math.floor(state.player.stamina)}:${floorsKey}:${excModsKey}:${slotsKey}:${defFatKey}:${intelKey}:${survKey}:${Boolean(state.shelter.mountainFortressMigrated)}:${state.shelter.turretBuilt}:${state.shelter.turretLevel}:${state.shelter.outerGateLevel}:${state.shelter.isolationGateLevel}:${state.shelter.shockGridLevel}:${state.shelter.rooftopLaserLevel}:${state.shelter.droneLevel}:${state.tech.modules.aerial_defense}:${state.tech.modules.turret_isolation}:${state.tech.modules.mountain_vein}:${state.shelter.isolationGateOpen}`;
     if (modalKey === this.lastModalKey) return;
     this.lastModalKey = modalKey;
 
@@ -602,8 +627,20 @@ export class HudManager {
       const rowBtns = state.shelter.slots
         .filter((s) => s.floor === floor)
         .map((slot) => {
-          const label = slot.room ? `${slot.id} ${ROOMS[slot.room].name}` : `${slot.id} 空槽`;
-          return `<button class="btn ${slot.room ? 'btn-cyan' : 'btn-ghost'}" data-action="open-slot" data-arg="${slot.id}" ${floorOpen ? '' : 'disabled'}>${label}</button>`;
+          const fat = Math.round(slot.fatigue ?? 0);
+          const fatTag = slot.room
+            ? fat >= 100
+              ? ' ❌停机'
+              : fat >= 70
+                ? ` ⚠${fat}%`
+                : fat >= 10
+                  ? ` (${fat}%)`
+                  : ''
+            : '';
+          const label = slot.room ? `${slot.id} ${ROOMS[slot.room].name}${fatTag}` : `${slot.id} 空槽`;
+          const btnCls =
+            slot.room && fat >= 100 ? 'btn-danger' : slot.room ? 'btn-cyan' : 'btn-ghost';
+          return `<button class="btn ${btnCls}" data-action="open-slot" data-arg="${slot.id}" ${floorOpen ? '' : 'disabled'}>${label}</button>`;
         })
         .join('');
       return `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:5px;">
@@ -637,7 +674,8 @@ export class HudManager {
 
     const roleMeta: { role: SurvivorRole; label: string }[] = [
       { role: 'idle', label: '休整' },
-      { role: 'farming', label: '种植' },
+      { role: 'farming', label: '菜园' },
+      { role: 'power', label: '电厂' },
       { role: 'engineering', label: '维修' },
       { role: 'security', label: '协防' },
     ];
@@ -645,7 +683,7 @@ export class HudManager {
       .map((s) => {
         if (!s.rescued) {
           return `<div class="card-item">
-            <div><strong>🆘 ${s.name}（${s.title}）</strong><p>迷失于废墟路边 ${Math.abs(s.fieldX)}m 处，请在探索窗口期外出靠近按 [E] 救援。</p></div>
+            <div><strong>🆘 ${s.name}（${s.title}）</strong><p>迷失于废墟路边 ${Math.abs(s.fieldX)}m 处，可在窗口期外出按 [E] 救援或点上方接引。</p></div>
             <div class="card-cost">待救援 · 入驻后消耗 +1粮/+1水/天</div>
             <button class="btn btn-ghost" disabled>尚在废土等待救援</button>
           </div>`;
@@ -656,7 +694,7 @@ export class HudManager {
           )
           .join('');
         return `<div class="card-item">
-          <div><strong>${s.name}（${s.title} · 所在 ${s.floor}）</strong><p>种植:+2.5粮/+1.5水 · 维修:自动修闸 · 协防:防线提速+22%/增伤+12%</p></div>
+          <div><strong>${s.name}（${s.title} · ${s.floor}）</strong><p style="color:#a7f3d0;">当前作业：${s.taskText || '托管运行中'}</p><p>菜园:+25%产量 · 电厂:+15%供电 · 自动消除设施疲劳；若无人值守需玩家亲自检修。</p></div>
           <div style="display:flex;gap:5px;flex-wrap:wrap;">${roleBtns}</div>
         </div>`;
       })
@@ -673,7 +711,10 @@ export class HudManager {
       </div>
       <div class="modal-msg">${this.modalMessage}</div>
       <div class="modal-section">
-        <h3>地下层掘进与房间总览（B1 – B5）</h3>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+          <h3 style="margin:0;">地下层掘进与房间总览（B1 – B5）</h3>
+          <button class="btn btn-cyan" data-action="maintain-all">🔧 亲自维护全部疲劳设备</button>
+        </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">${excavateBtns}</div>
         <div>${slotsByFloorHtml}</div>
       </div>
@@ -681,7 +722,13 @@ export class HudManager {
       <div class="modal-section"><h3>二、武器蓝图线（高阶残骸 + 金币）</h3><div class="cards-grid">${bpHtml}</div></div>
       <div class="modal-section"><h3>三、避难所权限模块与深山迁移</h3><div class="cards-grid">${modHtml}</div>${migrateCard}</div>
       <div class="modal-section"><h3>四、怪物情报数据库（全火力增伤 +18%）</h3><div class="cards-grid">${intelHtml}</div></div>
-      <div class="modal-section"><h3>五、幸存者救援与岗位排班</h3><div class="cards-grid">${survivorsHtml}</div></div>
+      <div class="modal-section">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+          <h3 style="margin:0;">五、遇难者救援与设施托管（无人值守时需亲自维护设备）</h3>
+          <button class="btn btn-amber" data-action="rescue-test">📡 搜救接引最近遇难者（测试）</button>
+        </div>
+        <div class="cards-grid">${survivorsHtml}</div>
+      </div>
     `;
   }
 
@@ -692,11 +739,14 @@ export class HudManager {
     let body = '';
     if (slot.room) {
       const def = ROOMS[slot.room];
+      const fat = Math.round(slot.fatigue ?? 0);
+      const effPct = Math.round(getFacilityEfficiency(slot.fatigue ?? 0) * 100);
       body = `
         <div class="card-item">
           <div><strong>当前设施：${def.name}</strong><p>${def.desc}</p></div>
-          <div class="card-cost">功耗 ${def.powerW}W · 通风占用 ${def.vent} · 状态：${slot.enabled ? '运行中' : '已断电'}</div>
-          <div style="display:flex;gap:8px;">
+          <div class="card-cost">功耗 ${def.powerW}W · 通风 ${def.vent} · 疲劳 ${fat}% (当前效率 ${effPct}%) · 状态：${slot.enabled ? (effPct === 0 ? '过劳停机' : '运行中') : '已断电'}</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-amber" data-action="maintain-room" data-arg="${slot.id}" ${fat < 1 ? 'disabled' : ''}>🔧 亲自维护检修 (${fat}%→0% · 耗8体力)</button>
             <button class="btn btn-cyan" data-action="toggle-room" data-arg="${slot.id}">${slot.enabled ? '切断电源 (OFF)' : '恢复供电 (ON)'}</button>
             <button class="btn btn-danger" data-action="demolish-room" data-arg="${slot.id}">拆除房间 (返还50%材料)</button>
           </div>
@@ -844,15 +894,26 @@ export class HudManager {
       },
     ];
 
+    const defFatigueKeys = new Set<DefenseFatigueKey>(['turret', 'shock_grid', 'rooftop_laser', 'drone']);
     const upgradeGridHtml = upgradeCards
       .map((u) => {
         const maxed = u.cur >= u.max;
         const locked = Boolean(u.lockedMsg);
         const btnLabel = locked ? '未解锁前置' : maxed ? '已满级' : u.cur === 0 ? '建造部署' : '升级防线';
+        const isFatiguedType = defFatigueKeys.has(u.id as DefenseFatigueKey) && u.cur > 0;
+        const fat = isFatiguedType
+          ? Math.round(state.shelter.defenseFatigue?.[u.id as DefenseFatigueKey] ?? 0)
+          : 0;
+        const maintBtn = isFatiguedType
+          ? `<button class="btn btn-amber" data-action="maintain-defense" data-arg="${u.id}" ${fat < 1 ? 'disabled' : ''}>🔧 维护 (${fat}%)</button>`
+          : '';
         return `<div class="card-item">
-          <div><strong>${u.title} <span style="color:#38bdf8;">(${u.cur}/${u.max})</span></strong><p>${u.desc}</p></div>
+          <div><strong>${u.title} <span style="color:#38bdf8;">(${u.cur}/${u.max})</span></strong><p>${u.desc}${isFatiguedType ? ` · 疲劳 ${fat}% (效率${Math.round(getFacilityEfficiency(fat) * 100)}%)` : ''}</p></div>
           <div class="card-cost">${locked ? u.lockedMsg : u.costText}</div>
-          <button class="btn ${maxed || locked ? 'btn-ghost' : 'btn-cyan'}" data-action="upgrade-defense" data-arg="${u.id}" ${maxed || locked ? 'disabled' : ''}>${btnLabel}</button>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn ${maxed || locked ? 'btn-ghost' : 'btn-cyan'}" data-action="upgrade-defense" data-arg="${u.id}" ${maxed || locked ? 'disabled' : ''}>${btnLabel}</button>
+            ${maintBtn}
+          </div>
         </div>`;
       })
       .join('');

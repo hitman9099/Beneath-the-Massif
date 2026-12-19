@@ -26,8 +26,12 @@ import {
   demolishRoom,
   excavateFloor,
   grantTestResources,
+  maintainAllManual,
+  maintainDefense,
+  maintainRoom,
   migrateMountainFortress,
   repairStructure,
+  rescueNearestTestSurvivor,
   rescueSurvivor,
   restAtCot,
   spawnBossWaveTest,
@@ -176,6 +180,26 @@ const hud = new HudManager({
   },
   onToggleRoom: (slotId) => {
     const r = toggleRoomEnabled(state, slotId);
+    saveNow();
+    return r;
+  },
+  onMaintainRoom: (slotId) => {
+    const r = maintainRoom(state, slotId);
+    saveNow();
+    return r;
+  },
+  onMaintainDefense: (key) => {
+    const r = maintainDefense(state, key);
+    saveNow();
+    return r;
+  },
+  onMaintainAll: () => {
+    const r = maintainAllManual(state);
+    saveNow();
+    return r;
+  },
+  onRescueTestSurvivor: () => {
+    const r = rescueNearestTestSurvivor(state);
     saveNow();
     return r;
   },

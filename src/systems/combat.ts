@@ -1,4 +1,5 @@
 import {
+  DEFENSE_FATIGUE_PER_SHOT,
   DEFENSE_TIERS,
   GATE_ARMOR_MULT,
   WEAPONS,
@@ -6,15 +7,35 @@ import {
   ZOMBIE_TYPES,
 } from '../core/constants';
 import { nextRandom, randInt, randRange } from '../core/rng';
-import { computeIntruderAlert, pushLog } from '../core/simulation';
+import { computeIntruderAlert, getFacilityEfficiency, pushLog } from '../core/simulation';
+import { createDefaultDefenseFatigue } from '../core/state';
 import type {
   CombatEvents,
+  DefenseFatigueKey,
   GameState,
   InputState,
   ResourceKey,
   Zombie,
   ZombieTier,
 } from '../core/types';
+
+function addDefenseFatigue(state: GameState, key: DefenseFatigueKey, amount: number): void {
+  if (!state.shelter.defenseFatigue) {
+    state.shelter.defenseFatigue = createDefaultDefenseFatigue();
+  }
+  const prev = state.shelter.defenseFatigue[key] ?? 0;
+  const next = Math.min(100, prev + amount);
+  state.shelter.defenseFatigue[key] = next;
+  if (prev < 100 && next >= 100) {
+    const names: Record<DefenseFatigueKey, string> = {
+      turret: '0F 自动炮塔',
+      shock_grid: '门外高压电网',
+      rooftop_laser: '房顶高能激光炮',
+      drone: '侦察攻击无人机',
+    };
+    pushLog(state, 'alert', `⚠ 防线过载：【${names[key]}】已达 100% 疲劳停机，请亲自维护或派防卫员维护！`);
+  }
+}
 
 export function getIntelDamageMult(state: GameState, tier: ZombieTier): number {
   return state.intel?.[tier]?.analyzed ? 1.18 : 1.0;
@@ -389,10 +410,15 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
   const secBonus = getSecurityDefenseBonuses(state);
 
   // 0F Auto-Turret at x = 90 (upgradable Lv.1-3)
-  state.shelter.turretCooldown = Math.max(0, state.shelter.turretCooldown - dt * secBonus.cdRate);
+  const turretEff = getFacilityEfficiency(state.shelter.defenseFatigue?.turret ?? 0);
+  state.shelter.turretCooldown = Math.max(
+    0,
+    state.shelter.turretCooldown - dt * secBonus.cdRate * turretEff,
+  );
   const turretLvl = Math.max(state.shelter.turretLevel ?? 0, state.shelter.turretBuilt ? 1 : 0);
   if (
     turretLvl >= 1 &&
+    turretEff > 0 &&
     !state.shelter.blackout &&
     state.resources.ammo >= 1 &&
     state.shelter.turretCooldown <= 0
@@ -413,6 +439,7 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
     if (best) {
       state.resources.ammo -= 1;
       state.shelter.turretCooldown = tDef.cd[turretLvl] ?? 0.42;
+      addDefenseFatigue(state, 'turret', DEFENSE_FATIGUE_PER_SHOT.turret);
       events.turretFired = true;
       const muzzleX = WORLD.TURRET_X;
       const muzzleY = -98;
@@ -425,7 +452,7 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
         y: muzzleY,
         vx: Math.cos(angle) * 1150,
         vy: Math.sin(angle) * 1150,
-        damage: Math.round((tDef.dmg[turretLvl] ?? 24) * secBonus.dmgMult),
+        damage: Math.max(1, Math.round((tDef.dmg[turretLvl] ?? 24) * secBonus.dmgMult * turretEff)),
         pierceArmor: Boolean(tDef.pierceArmor[turretLvl]),
         pierceIsolation: false,
         knockback: 18,
@@ -863,11 +890,12 @@ function getScanBonusMult(state: GameState, zombieId: number): number {
 function stepRooftopLaser(state: GameState, dt: number): void {
   const level = state.shelter.rooftopLaserLevel ?? 0;
   const secBonus = getSecurityDefenseBonuses(state);
+  const laserEff = getFacilityEfficiency(state.shelter.defenseFatigue?.rooftop_laser ?? 0);
   state.shelter.rooftopLaserCooldown = Math.max(
     0,
-    (state.shelter.rooftopLaserCooldown ?? 0) - dt * secBonus.cdRate,
+    (state.shelter.rooftopLaserCooldown ?? 0) - dt * secBonus.cdRate * laserEff,
   );
-  if (level <= 0 || state.shelter.blackout) return;
+  if (level <= 0 || state.shelter.blackout || laserEff <= 0) return;
 
   const def = DEFENSE_TIERS.rooftop_laser;
   const range = def.range[level] ?? 820;
@@ -888,6 +916,7 @@ function stepRooftopLaser(state: GameState, dt: number): void {
   if (state.shelter.rooftopLaserCooldown > 0) return;
 
   state.shelter.rooftopLaserCooldown = def.cd[level] ?? 1.45;
+  addDefenseFatigue(state, 'rooftop_laser', DEFENSE_FATIGUE_PER_SHOT.rooftop_laser);
   const pierceCount = def.pierceCount[level] ?? 1;
   const baseDmg = def.dmg[level] ?? 58;
   const beamColor = level >= 3 ? '#38bdf8' : level === 2 ? '#f43f5e' : '#ef4444';
@@ -896,7 +925,7 @@ function stepRooftopLaser(state: GameState, dt: number): void {
   for (const t of targets) {
     const dmg = Math.max(
       1,
-      Math.round(baseDmg * getScanBonusMult(state, t.id) * getIntelDamageMult(state, t.tier) * secBonus.dmgMult),
+      Math.round(baseDmg * getScanBonusMult(state, t.id) * getIntelDamageMult(state, t.tier) * secBonus.dmgMult * laserEff),
     );
     t.hp -= dmg;
     t.hurtTimer = 0.2;
@@ -925,7 +954,8 @@ function stepDrone(state: GameState, dt: number): void {
   const drone = state.shelter.drone;
   if (!drone) return;
 
-  if (level <= 0 || state.shelter.blackout) {
+  const droneEff = getFacilityEfficiency(state.shelter.defenseFatigue?.drone ?? 0);
+  if (level <= 0 || state.shelter.blackout || droneEff <= 0) {
     drone.active = false;
     drone.scannedIds = [];
     const dxHome = WORLD.DRONE_BAY_X - drone.x;
@@ -938,7 +968,7 @@ function stepDrone(state: GameState, dt: number): void {
 
   const secBonus = getSecurityDefenseBonuses(state);
   drone.active = true;
-  drone.fireCd = Math.max(0, drone.fireCd - dt * secBonus.cdRate);
+  drone.fireCd = Math.max(0, drone.fireCd - dt * secBonus.cdRate * droneEff);
   const def = DEFENSE_TIERS.drone;
   const patrolRange = def.patrolRange[level] ?? 900;
 
@@ -970,6 +1000,7 @@ function stepDrone(state: GameState, dt: number): void {
     scanned.sort((a, b) => Math.abs(a.x - drone.x) - Math.abs(b.x - drone.x));
     const target = scanned[0];
     drone.fireCd = def.cd[level] ?? 0.65;
+    addDefenseFatigue(state, 'drone', DEFENSE_FATIGUE_PER_SHOT.drone);
     const angle = Math.atan2(-42 - drone.y, target.x - drone.x);
     state.projectiles.push({
       id: state.nextEntityId++,
@@ -979,7 +1010,7 @@ function stepDrone(state: GameState, dt: number): void {
       y: drone.y + 8,
       vx: Math.cos(angle) * 1350,
       vy: Math.sin(angle) * 1350,
-      damage: Math.round((def.dmg[level] ?? 22) * secBonus.dmgMult),
+      damage: Math.max(1, Math.round((def.dmg[level] ?? 22) * secBonus.dmgMult * droneEff)),
       pierceArmor: level >= 3,
       pierceIsolation: false,
       knockback: 14,
@@ -1000,11 +1031,12 @@ function stepDrone(state: GameState, dt: number): void {
 function stepShockGrid(state: GameState, dt: number): void {
   const level = state.shelter.shockGridLevel ?? 0;
   const secBonus = getSecurityDefenseBonuses(state);
+  const shockEff = getFacilityEfficiency(state.shelter.defenseFatigue?.shock_grid ?? 0);
   state.shelter.shockGridCooldown = Math.max(
     0,
-    (state.shelter.shockGridCooldown ?? 0) - dt * secBonus.cdRate,
+    (state.shelter.shockGridCooldown ?? 0) - dt * secBonus.cdRate * shockEff,
   );
-  if (level <= 0 || state.shelter.blackout) return;
+  if (level <= 0 || state.shelter.blackout || shockEff <= 0) return;
   if (state.shelter.shockGridCooldown > 0) return;
 
   const trapped = state.zombies.filter((z) => z.hp > 0 && z.x >= -115 && z.x <= 0);
@@ -1012,13 +1044,14 @@ function stepShockGrid(state: GameState, dt: number): void {
 
   const def = DEFENSE_TIERS.shock_grid;
   state.shelter.shockGridCooldown = def.cd[level] ?? 0.85;
+  addDefenseFatigue(state, 'shock_grid', DEFENSE_FATIGUE_PER_SHOT.shock_grid);
   const baseDmg = def.dmg[level] ?? 14;
   const knockback = def.knockback[level] ?? 0;
 
   for (const z of trapped.slice(0, 4)) {
     const dmg = Math.max(
       1,
-      Math.round(baseDmg * getScanBonusMult(state, z.id) * getIntelDamageMult(state, z.tier) * secBonus.dmgMult),
+      Math.round(baseDmg * getScanBonusMult(state, z.id) * getIntelDamageMult(state, z.tier) * secBonus.dmgMult * shockEff),
     );
     z.hp -= dmg;
     z.hurtTimer = 0.16;

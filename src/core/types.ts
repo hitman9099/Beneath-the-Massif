@@ -88,7 +88,10 @@ export interface RoomSlot {
   x: number;
   room: RoomType | null;
   enabled: boolean;
+  fatigue?: number;
 }
+
+export type DefenseFatigueKey = 'turret' | 'shock_grid' | 'rooftop_laser' | 'drone';
 
 export type ZombieTier = 'white' | 'green' | 'runner' | 'armored' | 'acid' | 'howler' | 'boss';
 
@@ -97,7 +100,7 @@ export interface MonsterIntelEntry {
   analyzed: boolean;
 }
 
-export type SurvivorRole = 'idle' | 'farming' | 'engineering' | 'security';
+export type SurvivorRole = 'idle' | 'farming' | 'power' | 'engineering' | 'security';
 
 export interface SurvivorNpc {
   id: string;
@@ -108,6 +111,7 @@ export interface SurvivorNpc {
   fieldX: number;
   floor: FloorId;
   x: number;
+  taskText?: string;
 }
 
 export interface Zombie {
@@ -247,6 +251,7 @@ export interface ShelterState {
   rooftopLaserAngle: number;
   droneLevel: number;
   drone: DroneState;
+  defenseFatigue?: Record<DefenseFatigueKey, number>;
   unlockedFloors: Record<UndergroundFloorId, boolean>;
   mountainFortressMigrated?: boolean;
   slots: RoomSlot[];

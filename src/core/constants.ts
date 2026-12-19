@@ -1,5 +1,6 @@
 import type {
   BlueprintId,
+  DefenseFatigueKey,
   FloorId,
   ModuleId,
   Resources,
@@ -81,6 +82,38 @@ export const SURVIVOR_DAILY_WATER = 2;
 export const SURVIVOR_EXTRA_FOOD = 1;
 export const SURVIVOR_EXTRA_WATER = 1;
 export const TURRET_POWER_W = 10;
+
+export const ROOM_FATIGUE_CLOSED_PER_SEC = 0.38;
+export const ROOM_FATIGUE_WINDOW_PER_SEC = 0.06;
+export const DEFENSE_FATIGUE_PASSIVE_PER_SEC = 0.08;
+export const DEFENSE_FATIGUE_PER_SHOT: Record<DefenseFatigueKey, number> = {
+  turret: 1.4,
+  shock_grid: 2.2,
+  rooftop_laser: 3.4,
+  drone: 1.6,
+};
+export const MANUAL_MAINTAIN_STAMINA = 8;
+
+export const ROOM_DOMAIN: Record<RoomType, 'farming' | 'power' | 'engineering'> = {
+  hydroponics: 'farming',
+  mushroom: 'farming',
+  aquaculture: 'farming',
+  water_purifier: 'farming',
+  generator: 'power',
+  geothermal_reactor: 'power',
+  battery: 'power',
+  super_capacitor: 'power',
+  air_filter: 'power',
+  rad_scrubber: 'power',
+  warehouse: 'engineering',
+  scrap_sorter: 'engineering',
+  workshop: 'engineering',
+  living_pod: 'engineering',
+  lounge: 'engineering',
+  med_bay: 'engineering',
+  brain_cluster: 'engineering',
+  armory_vault: 'engineering',
+};
 
 export const MOUNTAIN_MIGRATION_COST: Partial<Resources> = {
   scrap: 150,
