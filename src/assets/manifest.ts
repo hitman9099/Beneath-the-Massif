@@ -313,41 +313,62 @@ export const ASSET_MANIFEST: AssetManifestEntry[] = [
 export class AssetRegistry {
   private images = new Map<string, HTMLImageElement>();
   private audio = new Map<string, AudioBuffer>();
+  private pending = new Set<string>();
 
   async preloadAll(audioCtx?: AudioContext): Promise<void> {
     if (typeof window === 'undefined') return;
 
-    await Promise.allSettled(
-      ASSET_MANIFEST.map(async (entry) => {
-        if (entry.kind === 'image') {
-          if (this.images.has(entry.id)) return;
-          const resp = await fetch(entry.path, { method: 'HEAD' }).catch(() => null);
-          const ct = resp?.headers.get('content-type') ?? '';
-          if (!resp || !resp.ok || !ct.startsWith('image/')) return;
-          const img = new Image();
-          img.src = entry.path;
-          await new Promise<void>((resolve) => {
-            img.onload = () => {
-              this.images.set(entry.id, img);
-              resolve();
-            };
-            img.onerror = () => resolve();
-          });
-        } else if (entry.kind === 'audio' && audioCtx) {
-          if (this.audio.has(entry.id)) return;
+    const imageEntries = ASSET_MANIFEST.filter((e) => e.kind === 'image');
+    const audioEntries = audioCtx ? ASSET_MANIFEST.filter((e) => e.kind === 'audio') : [];
+
+    // Load images directly in small chunks of 4 without redundant HEAD requests
+    for (let i = 0; i < imageEntries.length; i += 4) {
+      const chunk = imageEntries.slice(i, i + 4);
+      await Promise.allSettled(
+        chunk.map(async (entry) => {
+          if (this.images.has(entry.id) || this.pending.has(entry.id)) return;
+          this.pending.add(entry.id);
           try {
-            const resp = await fetch(entry.path);
-            const ct = resp.headers.get('content-type') ?? '';
-            if (!resp.ok || ct.includes('text/html')) return;
-            const buf = await resp.arrayBuffer();
-            const decoded = await audioCtx.decodeAudioData(buf);
-            this.audio.set(entry.id, decoded);
-          } catch {
-            // fallback to procedural synth
+            const img = new Image();
+            await new Promise<void>((resolve) => {
+              img.onload = () => {
+                if (img.naturalWidth > 0) this.images.set(entry.id, img);
+                resolve();
+              };
+              img.onerror = () => resolve();
+              img.src = entry.path;
+            });
+          } finally {
+            this.pending.delete(entry.id);
           }
-        }
-      }),
-    );
+        }),
+      );
+    }
+
+    // Load and decode OGG audio buffers in chunks of 4 when AudioContext is unlocked
+    if (audioCtx) {
+      for (let i = 0; i < audioEntries.length; i += 4) {
+        const chunk = audioEntries.slice(i, i + 4);
+        await Promise.allSettled(
+          chunk.map(async (entry) => {
+            if (this.audio.has(entry.id) || this.pending.has(entry.id)) return;
+            this.pending.add(entry.id);
+            try {
+              const resp = await fetch(entry.path);
+              const ct = resp.headers.get('content-type') ?? '';
+              if (!resp.ok || ct.includes('text/html')) return;
+              const buf = await resp.arrayBuffer();
+              const decoded = await audioCtx.decodeAudioData(buf);
+              this.audio.set(entry.id, decoded);
+            } catch {
+              // fallback to procedural synth
+            } finally {
+              this.pending.delete(entry.id);
+            }
+          }),
+        );
+      }
+    }
   }
 
   getImage(id: string): HTMLImageElement | null {
