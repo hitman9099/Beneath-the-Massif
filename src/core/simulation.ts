@@ -2,6 +2,7 @@ import {
   BASE_SHELTER_POWER_W,
   BASE_SHELTER_VENT,
   BASE_STORAGE_CAPS,
+  DEFENSE_TIERS,
   ROOMS,
   SURVIVOR_DAILY_FOOD,
   SURVIVOR_DAILY_WATER,
@@ -43,7 +44,15 @@ export function clampDt(rawDt: number): number {
 
 export function computeShelterMetrics(state: GameState): ShelterMetrics {
   let powerCapacity = BASE_SHELTER_POWER_W;
-  let powerLoad = state.shelter.turretBuilt ? TURRET_POWER_W : 0;
+  const turretLvl = Math.max(state.shelter.turretLevel ?? 0, state.shelter.turretBuilt ? 1 : 0);
+  const turretDraw =
+    turretLvl > 0
+      ? DEFENSE_TIERS.turret.powerW[turretLvl] ?? TURRET_POWER_W
+      : 0;
+  const shockDraw = DEFENSE_TIERS.shock_grid.powerW[state.shelter.shockGridLevel ?? 0] ?? 0;
+  const laserDraw = DEFENSE_TIERS.rooftop_laser.powerW[state.shelter.rooftopLaserLevel ?? 0] ?? 0;
+  const droneDraw = DEFENSE_TIERS.drone.powerW[state.shelter.droneLevel ?? 0] ?? 0;
+  let powerLoad = turretDraw + shockDraw + laserDraw + droneDraw;
   let ventCapacity = BASE_SHELTER_VENT;
   let ventLoad = 0;
   let batteryMaxWh = 0;
@@ -222,6 +231,14 @@ export function triggerDeathRewind(state: GameState, reason: string): void {
   const preservedSlots = JSON.parse(JSON.stringify(state.shelter.slots));
   const preservedFloors = JSON.parse(JSON.stringify(state.shelter.unlockedFloors));
   const preservedTurret = state.shelter.turretBuilt;
+  const preservedOuterGateLvl = state.shelter.outerGateLevel;
+  const preservedOuterGateMaxHp = state.shelter.outerGateMaxHp;
+  const preservedIsoGateLvl = state.shelter.isolationGateLevel;
+  const preservedIsoGateMaxHp = state.shelter.isolationGateMaxHp;
+  const preservedTurretLvl = state.shelter.turretLevel;
+  const preservedShockLvl = state.shelter.shockGridLevel;
+  const preservedLaserLvl = state.shelter.rooftopLaserLevel;
+  const preservedDroneLvl = state.shelter.droneLevel;
   const preservedVictory = JSON.parse(JSON.stringify(state.victory));
   const preservedSmoke = state.player.smokeCount;
   const preservedLogs = state.logs.slice(-20);
@@ -241,6 +258,14 @@ export function triggerDeathRewind(state: GameState, reason: string): void {
   state.shelter.slots = preservedSlots;
   state.shelter.unlockedFloors = preservedFloors;
   state.shelter.turretBuilt = preservedTurret;
+  state.shelter.outerGateLevel = preservedOuterGateLvl;
+  state.shelter.outerGateMaxHp = preservedOuterGateMaxHp;
+  state.shelter.isolationGateLevel = preservedIsoGateLvl;
+  state.shelter.isolationGateMaxHp = preservedIsoGateMaxHp;
+  state.shelter.turretLevel = preservedTurretLvl;
+  state.shelter.shockGridLevel = preservedShockLvl;
+  state.shelter.rooftopLaserLevel = preservedLaserLvl;
+  state.shelter.droneLevel = preservedDroneLvl;
   state.victory = preservedVictory;
   state.day = currentDay;
   state.phase = 'window';
@@ -257,6 +282,8 @@ export function triggerDeathRewind(state: GameState, reason: string): void {
   state.projectiles = [];
   state.smokeClouds = [];
   state.tracers = [];
+  state.laserBeams = [];
+  state.sonicPulses = [];
   state.floatingTexts = [];
   state.resources.water = Math.max(2, state.resources.water);
   state.resources.food = Math.max(2, state.resources.food);

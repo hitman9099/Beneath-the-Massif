@@ -30,6 +30,7 @@ import {
   unlockBlueprint,
   unlockModule,
   unlockSkill,
+  upgradeDefense,
 } from './systems/shelter';
 
 declare global {
@@ -158,6 +159,11 @@ const hud = new HudManager({
   },
   onBuildTurret: () => {
     const r = buildTurret(state);
+    saveNow();
+    return r;
+  },
+  onUpgradeDefense: (id) => {
+    const r = upgradeDefense(state, id);
     saveNow();
     return r;
   },

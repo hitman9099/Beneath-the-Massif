@@ -32,7 +32,44 @@ export type ModuleId =
   | 'b1_excavation'
   | 'turret_isolation'
   | 'b2_excavation'
+  | 'aerial_defense'
   | 'mountain_vein';
+
+export type DefenseUpgradeId =
+  | 'outer_gate'
+  | 'isolation_gate'
+  | 'turret'
+  | 'shock_grid'
+  | 'rooftop_laser'
+  | 'drone';
+
+export interface DroneState {
+  x: number;
+  y: number;
+  vx: number;
+  targetX: number;
+  fireCd: number;
+  scannedIds: number[];
+  active: boolean;
+}
+
+export interface LaserBeamEffect {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  color: string;
+  ttl: number;
+  width: number;
+}
+
+export interface SonicPulseEffect {
+  x: number;
+  y: number;
+  radius: number;
+  maxRadius: number;
+  ttl: number;
+}
 
 export type B1RoomType = 'warehouse' | 'water_purifier' | 'scrap_sorter' | 'workshop';
 export type B2RoomType = 'hydroponics' | 'mushroom' | 'generator' | 'battery' | 'air_filter';
@@ -163,13 +200,23 @@ export interface PlayerState {
 export interface ShelterState {
   outerGateHp: number;
   outerGateMaxHp: number;
+  outerGateLevel: number;
   outerGateOpen: boolean;
   outerGateBreached: boolean;
   isolationGateHp: number;
   isolationGateMaxHp: number;
+  isolationGateLevel: number;
   isolationGateOpen: boolean;
   turretBuilt: boolean;
+  turretLevel: number;
   turretCooldown: number;
+  shockGridLevel: number;
+  shockGridCooldown: number;
+  rooftopLaserLevel: number;
+  rooftopLaserCooldown: number;
+  rooftopLaserAngle: number;
+  droneLevel: number;
+  drone: DroneState;
   unlockedFloors: Record<'B1' | 'B2', boolean>;
   slots: RoomSlot[];
   traps: TrapSlot[];
@@ -264,6 +311,8 @@ export interface GameState {
   lootNodes: LootNode[];
   smokeClouds: SmokeCloud[];
   tracers: TracerEffect[];
+  laserBeams?: LaserBeamEffect[];
+  sonicPulses?: SonicPulseEffect[];
   floatingTexts: FloatingText[];
   audioQueue: string[];
   logs: LogEntry[];

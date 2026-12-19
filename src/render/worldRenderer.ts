@@ -130,9 +130,11 @@ export class WorldRenderer {
     this.drawSkyAndParallax(ctx, state);
     this.drawEarthAndRockStrata(ctx, state);
     this.drawExteriorRuins(ctx, state);
+    this.drawExteriorDefenses(ctx, state);
     this.drawShelterFloors(ctx, state);
     this.drawSafeHouseAtmosphere(ctx, state);
     this.drawGatesAndShaft(ctx, state);
+    this.drawRooftopDefenses(ctx, state);
     this.drawCombatEntities(ctx, state);
     this.drawParticles(ctx);
 
@@ -381,12 +383,23 @@ export class WorldRenderer {
     }
 
     // 0F Stations
-    // Turret at x = 90
-    if (state.shelter.turretBuilt) {
-      ctx.fillStyle = '#475569';
+    // Turret at x = 90 (scales visually Lv.1-3)
+    const turretLvl = Math.max(state.shelter.turretLevel ?? 0, state.shelter.turretBuilt ? 1 : 0);
+    if (turretLvl >= 1) {
+      ctx.fillStyle = turretLvl >= 3 ? '#1e293b' : '#475569';
       ctx.fillRect(WORLD.TURRET_X - 18, -114, 36, 16);
-      ctx.fillStyle = blackout ? '#64748b' : '#f97316';
-      ctx.fillRect(WORLD.TURRET_X - 38, -106, 26, 6);
+      ctx.fillStyle = blackout ? '#64748b' : turretLvl >= 3 ? '#38bdf8' : '#f97316';
+      if (turretLvl === 1) {
+        ctx.fillRect(WORLD.TURRET_X - 38, -106, 26, 6);
+      } else {
+        ctx.fillRect(WORLD.TURRET_X - 42, -109, 28, 4);
+        ctx.fillRect(WORLD.TURRET_X - 42, -102, 28, 4);
+      }
+      if (turretLvl >= 3) {
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(WORLD.TURRET_X - 18, -114, 36, 16);
+      }
     } else {
       ctx.strokeStyle = 'rgba(148,163,184,0.25)';
       ctx.strokeRect(WORLD.TURRET_X - 16, -114, 32, 16);
@@ -903,23 +916,31 @@ export class WorldRenderer {
     ctx.strokeStyle = '#38bdf8';
     ctx.strokeRect(WORLD.ELEVATOR_MIN_X + 6, state.player.y - 90, 68, 90);
 
-    // Outer Blast Gate at x = 0
+    // Outer Blast Gate at x = 0 (scales visually by outerGateLevel 1..4)
+    const gateLvl = state.shelter.outerGateLevel ?? 1;
     const gateClosedPx = 152 * this.outerGateAnim;
     const impactFlash = !state.shelter.outerGateOpen && !state.shelter.outerGateBreached && (state.gateImpactTimer ?? 0) > 0;
     const impactRatio = impactFlash ? Math.min(1, (state.gateImpactTimer ?? 0) / 0.22) : 0;
     const gateShudderX = impactFlash ? Math.sin(state.elapsedTime * 95) * impactRatio * 2.5 : 0;
     const hpRatio = state.shelter.outerGateHp / Math.max(1, state.shelter.outerGateMaxHp);
 
+    const gateColors = ['#475569', '#475569', '#334155', '#1e293b', '#0f172a'];
+    const stripeColors = ['#f59e0b', '#f59e0b', '#fbbf24', '#38bdf8', '#facc15'];
     ctx.fillStyle = state.shelter.outerGateBreached
       ? '#7f1d1d'
       : impactFlash
         ? '#64748b'
-        : '#475569';
+        : gateColors[Math.min(4, gateLvl)] ?? '#475569';
     ctx.fillRect(-10 + gateShudderX, -180, 20, gateClosedPx);
     if (gateClosedPx > 20) {
-      ctx.fillStyle = '#f59e0b';
+      ctx.fillStyle = stripeColors[Math.min(4, gateLvl)] ?? '#f59e0b';
       for (let sy = -170; sy < -180 + gateClosedPx - 12; sy += 24) {
         ctx.fillRect(-8 + gateShudderX, sy, 16, 6);
+      }
+      if (gateLvl >= 3 && !state.shelter.outerGateBreached) {
+        ctx.strokeStyle = gateLvl >= 4 ? '#facc15' : '#38bdf8';
+        ctx.lineWidth = 1.6;
+        ctx.strokeRect(-10 + gateShudderX, -180, 20, gateClosedPx);
       }
       // Progressive zombie claw gouges & steel dents when gate takes damage
       if (hpRatio < 0.72) {
@@ -1010,12 +1031,32 @@ export class WorldRenderer {
     // Player
     this.drawPlayer(ctx, state);
 
-    // Projectiles & Tracers
+    // Projectiles, Laser Beams & Tracers
     for (const p of state.projectiles) {
       ctx.fillStyle = WEAPONS[p.weapon].color;
       ctx.beginPath();
       ctx.arc(p.x, p.y, p.weapon === 'pulse' ? 4 : 2.5, 0, Math.PI * 2);
       ctx.fill();
+    }
+    for (const beam of state.laserBeams ?? []) {
+      const alpha = Math.max(0, Math.min(1, beam.ttl / 0.18));
+      ctx.save();
+      ctx.globalAlpha = alpha * 0.45;
+      ctx.strokeStyle = beam.color;
+      ctx.lineWidth = beam.width * 2.6;
+      ctx.beginPath();
+      ctx.moveTo(beam.x1, beam.y1);
+      ctx.lineTo(beam.x2, beam.y2);
+      ctx.stroke();
+
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(1.5, beam.width * 0.65);
+      ctx.beginPath();
+      ctx.moveTo(beam.x1, beam.y1);
+      ctx.lineTo(beam.x2, beam.y2);
+      ctx.stroke();
+      ctx.restore();
     }
     for (const t of state.tracers) {
       ctx.strokeStyle = t.color;
@@ -1025,6 +1066,9 @@ export class WorldRenderer {
       ctx.lineTo(t.x2, t.y2);
       ctx.stroke();
     }
+
+    // Autonomous Surveillance & Attack Drone overhead
+    this.drawDrone(ctx, state);
 
     // Floating combat/loot text
     ctx.font = 'bold 13px monospace';
@@ -1075,6 +1119,171 @@ export class WorldRenderer {
     if (!zImg || !drawPuppetZombie(ctx, state, z, zImg, this.puppetCache)) {
       drawArticulatedZombie(ctx, state, z);
     }
+  }
+
+  private drawExteriorDefenses(ctx: CanvasRenderingContext2D, state: GameState): void {
+    const shockLvl = state.shelter.shockGridLevel ?? 0;
+    const powered = !state.shelter.blackout;
+
+    if (shockLvl > 0) {
+      // Twin High-Voltage Defense Pylons at x = -108 and x = -14
+      const pylons = [-108, -14];
+      for (const px of pylons) {
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(px - 4, -46, 8, 46);
+        ctx.fillStyle = powered ? (shockLvl >= 3 ? '#38bdf8' : '#22d3ee') : '#64748b';
+        ctx.fillRect(px - 5, -50, 10, 8);
+        if (shockLvl >= 3) {
+          ctx.beginPath();
+          ctx.arc(px, -52, 5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      if (powered) {
+        // Animated jagged electric arcs stretching across exterior zone [-108, -14]
+        ctx.save();
+        ctx.strokeStyle = shockLvl >= 3 ? 'rgba(56, 189, 248, 0.78)' : 'rgba(34, 211, 238, 0.62)';
+        ctx.lineWidth = 1.4 + shockLvl * 0.4;
+        for (let row = 0; row < Math.min(2, shockLvl); row++) {
+          const baseY = -18 - row * 18;
+          ctx.beginPath();
+          ctx.moveTo(-104, baseY);
+          for (let sx = -90; sx <= -18; sx += 14) {
+            const jitter = Math.sin(state.elapsedTime * 32 + sx * 0.7 + row * 3) * 4.5;
+            ctx.lineTo(sx, baseY + jitter);
+          }
+          ctx.lineTo(-14, baseY);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+
+    // Sonic knockback wave rings (Lv.3 shock grid)
+    for (const pulse of state.sonicPulses ?? []) {
+      const alpha = Math.max(0, Math.min(1, pulse.ttl / 0.34));
+      ctx.save();
+      ctx.strokeStyle = `rgba(56, 189, 248, ${0.75 * alpha})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(pulse.x, pulse.y, pulse.radius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  private drawRooftopDefenses(ctx: CanvasRenderingContext2D, state: GameState): void {
+    const laserLvl = state.shelter.rooftopLaserLevel ?? 0;
+    const droneLvl = state.shelter.droneLevel ?? 0;
+    const powered = !state.shelter.blackout;
+
+    // 1. Rooftop Laser Cannon pedestal & tracking turret at (68, -196)
+    if (laserLvl > 0 || state.tech.modules.aerial_defense) {
+      const lx = WORLD.LASER_X;
+      const ly = -196;
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(lx - 18, ly - 10, 36, 10);
+      ctx.strokeStyle = laserLvl > 0 ? '#38bdf8' : 'rgba(148,163,184,0.35)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(lx - 18, ly - 10, 36, 10);
+
+      if (laserLvl > 0) {
+        ctx.save();
+        ctx.translate(lx, WORLD.LASER_Y);
+        ctx.rotate(state.shelter.rooftopLaserAngle ?? Math.PI);
+        // Cannon barrel + glowing charge capacitor
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(-10, -7, 36, 14);
+        ctx.fillStyle = powered ? (laserLvl >= 3 ? '#38bdf8' : '#ef4444') : '#64748b';
+        ctx.fillRect(8, -4, 18, 8);
+        ctx.fillStyle = '#f8fafc';
+        ctx.beginPath();
+        ctx.arc(0, 0, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // 2. Rooftop Drone Landing Pad at (240, -196)
+    if (droneLvl > 0 || state.tech.modules.aerial_defense) {
+      const dx = WORLD.DRONE_BAY_X;
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(dx - 24, -200, 48, 5);
+      ctx.fillStyle = droneLvl > 0 && powered ? '#34d399' : '#64748b';
+      ctx.fillRect(dx - 20, -202, 5, 3);
+      ctx.fillRect(dx + 15, -202, 5, 3);
+    }
+  }
+
+  private drawDrone(ctx: CanvasRenderingContext2D, state: GameState): void {
+    const level = state.shelter.droneLevel ?? 0;
+    const drone = state.shelter.drone;
+    if (level <= 0 || !drone) return;
+
+    const powered = !state.shelter.blackout && drone.active;
+    const tilt = Math.max(-0.26, Math.min(0.26, drone.vx * 0.0008));
+
+    // Surveillance radar scan cone illuminating exterior zombies
+    if (powered) {
+      const cone = ctx.createRadialGradient(drone.x, drone.y + 8, 6, drone.x, -20, 220);
+      cone.addColorStop(0, 'rgba(52, 211, 153, 0.24)');
+      cone.addColorStop(1, 'rgba(52, 211, 153, 0)');
+      ctx.fillStyle = cone;
+      ctx.beginPath();
+      ctx.moveTo(drone.x, drone.y + 8);
+      ctx.lineTo(drone.x - 155, 0);
+      ctx.lineTo(drone.x + 155, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      // Target lock-on reticle over scanned zombies
+      ctx.save();
+      ctx.strokeStyle = 'rgba(248, 113, 113, 0.88)';
+      ctx.lineWidth = 1.6;
+      const scannedSet = new Set(drone.scannedIds);
+      for (const z of state.zombies) {
+        if (!scannedSet.has(z.id)) continue;
+        const ry = z.y - 98;
+        ctx.beginPath();
+        ctx.moveTo(z.x, ry - 7);
+        ctx.lineTo(z.x + 7, ry);
+        ctx.lineTo(z.x, ry + 7);
+        ctx.lineTo(z.x - 7, ry);
+        ctx.closePath();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Quad-rotor chassis + spinning props
+    ctx.save();
+    ctx.translate(drone.x, drone.y);
+    ctx.rotate(tilt);
+
+    ctx.fillStyle = level >= 3 ? '#0f172a' : '#1e293b';
+    ctx.strokeStyle = level >= 3 ? '#38bdf8' : '#34d399';
+    ctx.lineWidth = 1.5;
+    ctx.fillRect(-16, -5, 32, 9);
+    ctx.strokeRect(-16, -5, 32, 9);
+
+    // Rotor arms + blur blades
+    const rotorSpan = powered ? 10 + Math.sin(state.elapsedTime * 55) * 4 : 10;
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-20 - rotorSpan, -9);
+    ctx.lineTo(-20 + rotorSpan, -9);
+    ctx.moveTo(20 - rotorSpan, -9);
+    ctx.lineTo(20 + rotorSpan, -9);
+    ctx.stroke();
+
+    // Camera sensor eye + gun pod
+    ctx.fillStyle = powered ? '#ef4444' : '#64748b';
+    ctx.beginPath();
+    ctx.arc(0, 6, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   }
 
   private drawScreenOverlays(ctx: CanvasRenderingContext2D, state: GameState): void {

@@ -1,5 +1,6 @@
 import {
   BLUEPRINTS,
+  DEFENSE_TIERS,
   FLOOR_EXCAVATE_COST,
   MODULES,
   ROOMS,
@@ -19,6 +20,7 @@ import {
 import type {
   ActionResult,
   BlueprintId,
+  DefenseUpgradeId,
   FloorId,
   GameState,
   InputState,
@@ -236,16 +238,133 @@ export function craftSupplies(
 }
 
 export function buildTurret(state: GameState): ActionResult {
-  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内建造' };
-  if (!state.tech.modules.turret_isolation) return { ok: false, reason: '需先在智脑解锁炮塔权限模块' };
-  if (state.shelter.turretBuilt) return { ok: false, reason: '0F 自动炮塔已部署' };
-  const cost: Partial<Resources> = { scrap: 24, electronics: 6 };
-  if (!canAfford(state.resources, cost)) return { ok: false, reason: '材料不足（需废料24、电子6）' };
+  if (state.shelter.turretBuilt || (state.shelter.turretLevel ?? 0) >= 1) {
+    return { ok: false, reason: '0F 自动炮塔已部署' };
+  }
+  return upgradeDefense(state, 'turret');
+}
 
+export function upgradeDefense(state: GameState, id: DefenseUpgradeId): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内升级防线' };
+
+  if (id === 'outer_gate') {
+    const cur = state.shelter.outerGateLevel ?? 1;
+    const def = DEFENSE_TIERS.outer_gate;
+    if (cur >= def.maxLevel) return { ok: false, reason: '防爆外闸已升至满级' };
+    const next = cur + 1;
+    const cost = def.costs[next];
+    if (!canAfford(state.resources, cost)) return { ok: false, reason: '升级防爆外闸所需材料不足' };
+    spendCost(state.resources, cost);
+    const oldMax = state.shelter.outerGateMaxHp;
+    const newMax = def.maxHp[next];
+    state.shelter.outerGateLevel = next;
+    state.shelter.outerGateMaxHp = newMax;
+    state.shelter.outerGateHp = Math.min(newMax, state.shelter.outerGateHp + Math.max(0, newMax - oldMax));
+    state.shelter.outerGateBreached = false;
+    pushLog(state, 'info', `防线升级完成：【${def.names[next]}】（耐久上限 ${newMax}）`);
+    return { ok: true };
+  }
+
+  if (id === 'isolation_gate') {
+    if (!state.tech.modules.turret_isolation) {
+      return { ok: false, reason: '需先在智脑解锁【自动炮塔与隔离闸权限】' };
+    }
+    const cur = state.shelter.isolationGateLevel ?? 1;
+    const def = DEFENSE_TIERS.isolation_gate;
+    if (cur >= def.maxLevel) return { ok: false, reason: '内部隔离闸已升至满级' };
+    const next = cur + 1;
+    const cost = def.costs[next];
+    if (!canAfford(state.resources, cost)) return { ok: false, reason: '升级隔离闸所需材料不足' };
+    spendCost(state.resources, cost);
+    const oldMax = state.shelter.isolationGateMaxHp;
+    const newMax = def.maxHp[next];
+    state.shelter.isolationGateLevel = next;
+    state.shelter.isolationGateMaxHp = newMax;
+    state.shelter.isolationGateHp = Math.min(newMax, state.shelter.isolationGateHp + Math.max(0, newMax - oldMax));
+    pushLog(state, 'info', `防线升级完成：【${def.names[next]}】（耐久上限 ${newMax}）`);
+    return { ok: true };
+  }
+
+  if (id === 'turret') {
+    if (!state.tech.modules.turret_isolation) {
+      return { ok: false, reason: '需先在智脑解锁炮塔权限模块' };
+    }
+    const cur = state.shelter.turretLevel ?? (state.shelter.turretBuilt ? 1 : 0);
+    const def = DEFENSE_TIERS.turret;
+    if (cur >= def.maxLevel) return { ok: false, reason: '0F 自动炮塔已升至满级' };
+    const next = cur + 1;
+    const cost = def.costs[next];
+    if (!canAfford(state.resources, cost)) return { ok: false, reason: '材料不足（无法建造/升级 0F 自动炮塔）' };
+    spendCost(state.resources, cost);
+    state.shelter.turretLevel = next;
+    state.shelter.turretBuilt = true;
+    syncBlackoutFromLoad(state);
+    pushLog(
+      state,
+      'info',
+      next === 1
+        ? '0F 自动机枪炮塔部署完毕，将消耗通用弹药自动截击外敌！'
+        : `防线升级完成：【${def.names[next]}】（射程 ${def.range[next]} · 伤害 ${def.dmg[next]}）`,
+    );
+    return { ok: true };
+  }
+
+  if (id === 'shock_grid') {
+    const cur = state.shelter.shockGridLevel ?? 0;
+    const def = DEFENSE_TIERS.shock_grid;
+    if (cur >= def.maxLevel) return { ok: false, reason: '门外高压电网已升至满级' };
+    const next = cur + 1;
+    const cost = def.costs[next];
+    if (!canAfford(state.resources, cost)) return { ok: false, reason: '材料不足（无法部署/升级门外电网）' };
+    spendCost(state.resources, cost);
+    state.shelter.shockGridLevel = next;
+    syncBlackoutFromLoad(state);
+    pushLog(state, 'info', `外围防线部署完成：【${def.names[next]}】（通电自动电击门外丧尸）`);
+    return { ok: true };
+  }
+
+  if (id === 'rooftop_laser') {
+    if (!state.tech.modules.aerial_defense) {
+      return { ok: false, reason: '需先在智脑解锁【房顶激光炮与无人机中枢】' };
+    }
+    const cur = state.shelter.rooftopLaserLevel ?? 0;
+    const def = DEFENSE_TIERS.rooftop_laser;
+    if (cur >= def.maxLevel) return { ok: false, reason: '房顶高能激光炮已升至满级' };
+    const next = cur + 1;
+    const cost = def.costs[next];
+    if (!canAfford(state.resources, cost)) return { ok: false, reason: '材料不足（无法建造/升级房顶激光炮）' };
+    spendCost(state.resources, cost);
+    state.shelter.rooftopLaserLevel = next;
+    syncBlackoutFromLoad(state);
+    pushLog(state, 'info', `房顶火力上线：【${def.names[next]}】（无视护甲、无需弹药）`);
+    return { ok: true };
+  }
+
+  // drone
+  if (!state.tech.modules.aerial_defense) {
+    return { ok: false, reason: '需先在智脑解锁【房顶激光炮与无人机中枢】' };
+  }
+  const cur = state.shelter.droneLevel ?? 0;
+  const def = DEFENSE_TIERS.drone;
+  if (cur >= def.maxLevel) return { ok: false, reason: '巡逻侦察攻击无人机已升至满级' };
+  const next = cur + 1;
+  const cost = def.costs[next];
+  if (!canAfford(state.resources, cost)) return { ok: false, reason: '材料不足（无法建造/升级无人机）' };
   spendCost(state.resources, cost);
-  state.shelter.turretBuilt = true;
+  state.shelter.droneLevel = next;
+  if (next === 1) {
+    state.shelter.drone = {
+      x: WORLD.DRONE_BAY_X,
+      y: WORLD.DRONE_BAY_Y,
+      vx: 0,
+      targetX: -240,
+      fireCd: 0.2,
+      scannedIds: [],
+      active: true,
+    };
+  }
   syncBlackoutFromLoad(state);
-  pushLog(state, 'info', '0F 自动机枪炮塔部署完毕，将消耗通用弹药自动截击外敌！');
+  pushLog(state, 'info', `空中防线部署：【${def.names[next]}】（巡逻扫描标记 + 自主拦截）`);
   return { ok: true };
 }
 

@@ -155,13 +155,31 @@ export function createInitialState(seed = 20261219): GameState {
     shelter: {
       outerGateHp: OUTER_GATE_MAX_HP,
       outerGateMaxHp: OUTER_GATE_MAX_HP,
+      outerGateLevel: 1,
       outerGateOpen: false,
       outerGateBreached: false,
       isolationGateHp: ISOLATION_GATE_MAX_HP,
       isolationGateMaxHp: ISOLATION_GATE_MAX_HP,
+      isolationGateLevel: 1,
       isolationGateOpen: true,
       turretBuilt: false,
+      turretLevel: 0,
       turretCooldown: 0,
+      shockGridLevel: 0,
+      shockGridCooldown: 0,
+      rooftopLaserLevel: 0,
+      rooftopLaserCooldown: 0,
+      rooftopLaserAngle: Math.PI,
+      droneLevel: 0,
+      drone: {
+        x: WORLD.DRONE_BAY_X,
+        y: WORLD.DRONE_BAY_Y,
+        vx: 0,
+        targetX: WORLD.DRONE_BAY_X,
+        fireCd: 0,
+        scannedIds: [],
+        active: false,
+      },
       unlockedFloors: { B1: false, B2: false },
       slots: createRoomSlots(),
       traps: [
@@ -195,6 +213,7 @@ export function createInitialState(seed = 20261219): GameState {
         b1_excavation: false,
         turret_isolation: false,
         b2_excavation: false,
+        aerial_defense: false,
         mountain_vein: false,
       },
       craftedWeapons: {
@@ -209,6 +228,8 @@ export function createInitialState(seed = 20261219): GameState {
     lootNodes: createDefaultLootNodes(),
     smokeClouds: [],
     tracers: [],
+    laserBeams: [],
+    sonicPulses: [],
     floatingTexts: [],
     audioQueue: [],
     logs: [
@@ -245,6 +266,8 @@ export function captureWindowSnapshot(state: GameState): string {
   const clone: GameState = JSON.parse(JSON.stringify(state));
   clone.windowStartSnapshot = '';
   clone.tracers = [];
+  clone.laserBeams = [];
+  clone.sonicPulses = [];
   clone.floatingTexts = [];
   clone.audioQueue = [];
   return JSON.stringify(clone);
@@ -254,6 +277,8 @@ export function serializeState(state: GameState): string {
   return JSON.stringify({
     ...state,
     tracers: [],
+    laserBeams: [],
+    sonicPulses: [],
     floatingTexts: [],
     audioQueue: [],
   });
@@ -297,10 +322,37 @@ export function deserializeState(raw: string): GameState | null {
       shelter.isolationGateMaxHp = ISOLATION_GATE_MAX_HP;
       shelter.isolationGateHp = Math.round(ISOLATION_GATE_MAX_HP * isoRatio);
     }
+    if (typeof shelter.outerGateLevel !== 'number') shelter.outerGateLevel = 1;
+    if (typeof shelter.isolationGateLevel !== 'number') shelter.isolationGateLevel = 1;
+    if (typeof shelter.turretLevel !== 'number') {
+      shelter.turretLevel = shelter.turretBuilt ? 1 : 0;
+    }
+    if (typeof shelter.shockGridLevel !== 'number') shelter.shockGridLevel = 0;
+    if (typeof shelter.shockGridCooldown !== 'number') shelter.shockGridCooldown = 0;
+    if (typeof shelter.rooftopLaserLevel !== 'number') shelter.rooftopLaserLevel = 0;
+    if (typeof shelter.rooftopLaserCooldown !== 'number') shelter.rooftopLaserCooldown = 0;
+    if (typeof shelter.rooftopLaserAngle !== 'number') shelter.rooftopLaserAngle = Math.PI;
+    if (typeof shelter.droneLevel !== 'number') shelter.droneLevel = 0;
+    if (!shelter.drone) {
+      shelter.drone = {
+        x: WORLD.DRONE_BAY_X,
+        y: WORLD.DRONE_BAY_Y,
+        vx: 0,
+        targetX: WORLD.DRONE_BAY_X,
+        fireCd: 0,
+        scannedIds: [],
+        active: false,
+      };
+    }
+    if (parsed.tech?.modules && typeof parsed.tech.modules.aerial_defense !== 'boolean') {
+      parsed.tech.modules.aerial_defense = false;
+    }
     return {
       ...parsed,
       bgmMuted: Boolean(parsed.bgmMuted),
       tracers: [],
+      laserBeams: [],
+      sonicPulses: [],
       floatingTexts: [],
       audioQueue: [],
     } as GameState;

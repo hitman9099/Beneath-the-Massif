@@ -1,4 +1,5 @@
 import {
+  DEFENSE_TIERS,
   GATE_ARMOR_MULT,
   WEAPONS,
   WORLD,
@@ -15,8 +16,15 @@ import type {
   ZombieTier,
 } from '../core/types';
 
-export function computeGateHitDamage(z: Zombie, isIsolationGate = false): number {
-  return z.damage * ZOMBIE_TYPES[z.tier].corrodeMult * GATE_ARMOR_MULT[z.tier] * (isIsolationGate ? 0.65 : 1);
+export function computeGateHitDamage(
+  z: Zombie,
+  isIsolationGate = false,
+  gateLevel = 1,
+): number {
+  const armorFactor = isIsolationGate
+    ? DEFENSE_TIERS.isolation_gate.armorFactor[Math.max(1, Math.min(3, gateLevel))] ?? 0.65
+    : DEFENSE_TIERS.outer_gate.armorFactor[Math.max(1, Math.min(4, gateLevel))] ?? 1.0;
+  return z.damage * ZOMBIE_TYPES[z.tier].corrodeMult * GATE_ARMOR_MULT[z.tier] * armorFactor;
 }
 
 function awardLoot(state: GameState, drops: Partial<Record<ResourceKey, number>>): void {
@@ -325,22 +333,37 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
     state.smokeClouds[i].remaining -= dt;
     if (state.smokeClouds[i].remaining <= 0) state.smokeClouds.splice(i, 1);
   }
+  if (!state.laserBeams) state.laserBeams = [];
+  for (let i = state.laserBeams.length - 1; i >= 0; i--) {
+    state.laserBeams[i].ttl -= dt;
+    if (state.laserBeams[i].ttl <= 0) state.laserBeams.splice(i, 1);
+  }
+  if (!state.sonicPulses) state.sonicPulses = [];
+  for (let i = state.sonicPulses.length - 1; i >= 0; i--) {
+    const sp = state.sonicPulses[i];
+    sp.ttl -= dt;
+    sp.radius += (sp.maxRadius - sp.radius) * Math.min(1, dt * 10);
+    if (sp.ttl <= 0) state.sonicPulses.splice(i, 1);
+  }
 
   // Spawning
   spawnWaveTick(state, dt);
 
-  // 0F Auto-Turret at x = 90
+  // 0F Auto-Turret at x = 90 (upgradable Lv.1-3)
   state.shelter.turretCooldown = Math.max(0, state.shelter.turretCooldown - dt);
+  const turretLvl = Math.max(state.shelter.turretLevel ?? 0, state.shelter.turretBuilt ? 1 : 0);
   if (
-    state.shelter.turretBuilt &&
+    turretLvl >= 1 &&
     !state.shelter.blackout &&
     state.resources.ammo >= 1 &&
     state.shelter.turretCooldown <= 0
   ) {
+    const tDef = DEFENSE_TIERS.turret;
+    const tRange = tDef.range[turretLvl] ?? 480;
     let best: Zombie | null = null;
     let bestDist = Infinity;
     for (const z of state.zombies) {
-      if (z.x >= -480 && z.x <= 80) {
+      if (z.x >= -tRange && z.x <= 80 && z.hp > 0) {
         const d = Math.abs(z.x - WORLD.TURRET_X);
         if (d < bestDist) {
           bestDist = d;
@@ -350,7 +373,7 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
     }
     if (best) {
       state.resources.ammo -= 1;
-      state.shelter.turretCooldown = 0.42;
+      state.shelter.turretCooldown = tDef.cd[turretLvl] ?? 0.42;
       events.turretFired = true;
       const muzzleX = WORLD.TURRET_X;
       const muzzleY = -98;
@@ -358,28 +381,37 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
       state.projectiles.push({
         id: state.nextEntityId++,
         owner: 'turret',
-        weapon: 'pistol',
+        weapon: turretLvl >= 3 ? 'pulse' : 'pistol',
         x: muzzleX,
         y: muzzleY,
         vx: Math.cos(angle) * 1150,
         vy: Math.sin(angle) * 1150,
-        damage: 24,
-        pierceArmor: false,
+        damage: tDef.dmg[turretLvl] ?? 24,
+        pierceArmor: Boolean(tDef.pierceArmor[turretLvl]),
         pierceIsolation: false,
         knockback: 18,
-        life: 0.7,
+        life: Math.max(0.7, tRange / 1000),
       });
       state.tracers.push({
         x1: muzzleX,
         y1: muzzleY,
         x2: muzzleX + Math.cos(angle) * 52,
         y2: muzzleY + Math.sin(angle) * 52,
-        color: '#f97316',
+        color: turretLvl >= 3 ? '#38bdf8' : '#f97316',
         ttl: 0.06,
       });
       state.audioQueue.push('turret_shot');
     }
   }
+
+  // Rooftop High-Energy Laser Cannon (consumes power, zero ammo, prioritizes armored/acid)
+  stepRooftopLaser(state, dt);
+
+  // Autonomous Surveillance & Attack Drone (patrols, radar-scans, boosts damage, shoots, escorts at Lv.3)
+  stepDrone(state, dt);
+
+  // Exterior Shock & Sonic Defense Grid ([-115, 0] perimeter shock + Lv.3 sonic knockback)
+  stepShockGrid(state, dt);
 
   // Projectiles
   for (let i = state.projectiles.length - 1; i >= 0; i--) {
@@ -439,7 +471,12 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
         const isWeakPoint = yAtHit <= -52;
         const weakBonus =
           isWeakPoint ? WEAPONS[p.weapon].headshotMult * (state.tech.skills.weak_point ? 1.45 : 1) : 1;
-        const dmg = Math.max(1, Math.round(p.damage * armorMult * weakBonus));
+        const droneLvl = state.shelter.droneLevel ?? 0;
+        const scanMult =
+          droneLvl > 0 && state.shelter.drone?.active && state.shelter.drone.scannedIds.includes(z.id)
+            ? 1 + (DEFENSE_TIERS.drone.scanBonus[droneLvl] ?? 0.2)
+            : 1;
+        const dmg = Math.max(1, Math.round(p.damage * armorMult * weakBonus * scanMult));
         z.hp -= dmg;
         z.hurtTimer = 0.16;
         z.x += Math.sign(p.vx || 1) * p.knockback * 0.25;
@@ -486,7 +523,12 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
     if (z.stunnedUntil > state.elapsedTime) continue;
 
     const inSmoke = state.smokeClouds.some((c) => Math.abs(c.x - z.x) <= c.radius);
-    const speedMult = inSmoke ? 0.25 : 1;
+    const inShock =
+      (state.shelter.shockGridLevel ?? 0) > 0 &&
+      !state.shelter.blackout &&
+      z.x >= -115 &&
+      z.x <= 0;
+    const speedMult = (inSmoke ? 0.25 : 1) * (inShock ? 0.58 : 1);
 
     // Exterior traps
     let blockedByBarricade = false;
@@ -573,7 +615,7 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
       z.attackKind = 'slam';
       state.gateImpactTimer = 0.22;
       state.cameraShake = Math.max(state.cameraShake ?? 0, 2.0);
-      const dmg = computeGateHitDamage(z, false);
+      const dmg = computeGateHitDamage(z, false, state.shelter.outerGateLevel ?? 1);
       state.shelter.outerGateHp = Math.max(0, state.shelter.outerGateHp - dmg);
       events.gateBanged = true;
       state.audioQueue.push('door_bang');
@@ -599,7 +641,7 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
       z.attackKind = 'slam';
       state.gateImpactTimer = 0.22;
       state.cameraShake = Math.max(state.cameraShake ?? 0, 2.2);
-      const dmg = computeGateHitDamage(z, true);
+      const dmg = computeGateHitDamage(z, true, state.shelter.isolationGateLevel ?? 1);
       state.shelter.isolationGateHp = Math.max(0, state.shelter.isolationGateHp - dmg);
       events.gateBanged = true;
       state.audioQueue.push('door_bang');
@@ -655,4 +697,188 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
   }
 
   return events;
+}
+
+function getScanBonusMult(state: GameState, zombieId: number): number {
+  const droneLvl = state.shelter.droneLevel ?? 0;
+  if (
+    droneLvl > 0 &&
+    state.shelter.drone?.active &&
+    state.shelter.drone.scannedIds.includes(zombieId)
+  ) {
+    return 1 + (DEFENSE_TIERS.drone.scanBonus[droneLvl] ?? 0.2);
+  }
+  return 1;
+}
+
+function stepRooftopLaser(state: GameState, dt: number): void {
+  const level = state.shelter.rooftopLaserLevel ?? 0;
+  state.shelter.rooftopLaserCooldown = Math.max(0, (state.shelter.rooftopLaserCooldown ?? 0) - dt);
+  if (level <= 0 || state.shelter.blackout) return;
+
+  const def = DEFENSE_TIERS.rooftop_laser;
+  const range = def.range[level] ?? 820;
+  const tierScore = (t: ZombieTier): number =>
+    t === 'armored' ? 4 : t === 'acid' ? 3 : t === 'runner' ? 2 : t === 'green' ? 1 : 0;
+
+  const candidates = state.zombies
+    .filter((z) => z.hp > 0 && z.x >= -range && z.x <= 60)
+    .sort((a, b) => {
+      const ds = tierScore(b.tier) - tierScore(a.tier);
+      return ds !== 0 ? ds : Math.abs(a.x) - Math.abs(b.x);
+    });
+
+  if (candidates.length === 0) return;
+
+  const primary = candidates[0];
+  state.shelter.rooftopLaserAngle = Math.atan2(-44 - WORLD.LASER_Y, primary.x - WORLD.LASER_X);
+  if (state.shelter.rooftopLaserCooldown > 0) return;
+
+  state.shelter.rooftopLaserCooldown = def.cd[level] ?? 1.45;
+  const pierceCount = def.pierceCount[level] ?? 1;
+  const baseDmg = def.dmg[level] ?? 58;
+  const beamColor = level >= 3 ? '#38bdf8' : level === 2 ? '#f43f5e' : '#ef4444';
+
+  const targets = candidates.slice(0, pierceCount);
+  for (const t of targets) {
+    const dmg = Math.max(1, Math.round(baseDmg * getScanBonusMult(state, t.id)));
+    t.hp -= dmg;
+    t.hurtTimer = 0.2;
+    state.laserBeams!.push({
+      x1: WORLD.LASER_X,
+      y1: WORLD.LASER_Y,
+      x2: t.x,
+      y2: -44,
+      color: beamColor,
+      ttl: 0.18,
+      width: 2.5 + level,
+    });
+    state.floatingTexts.push({
+      x: t.x,
+      y: -82,
+      text: `⚡ -${dmg}`,
+      color: '#38bdf8',
+      ttl: 0.65,
+    });
+  }
+  state.audioQueue.push('laser_fire');
+}
+
+function stepDrone(state: GameState, dt: number): void {
+  const level = state.shelter.droneLevel ?? 0;
+  const drone = state.shelter.drone;
+  if (!drone) return;
+
+  if (level <= 0 || state.shelter.blackout) {
+    drone.active = false;
+    drone.scannedIds = [];
+    const dxHome = WORLD.DRONE_BAY_X - drone.x;
+    const dyHome = WORLD.DRONE_BAY_Y - drone.y;
+    drone.vx = Math.abs(dxHome) > 2 ? Math.sign(dxHome) * 180 : 0;
+    drone.x += dxHome * Math.min(1, dt * 4);
+    drone.y += dyHome * Math.min(1, dt * 4);
+    return;
+  }
+
+  drone.active = true;
+  drone.fireCd = Math.max(0, drone.fireCd - dt);
+  const def = DEFENSE_TIERS.drone;
+  const patrolRange = def.patrolRange[level] ?? 900;
+
+  let goalX: number;
+  if (def.escortPlayer[level] && state.player.x < -10) {
+    goalX = Math.max(WORLD.EXTERIOR_MIN_X + 60, Math.min(-40, state.player.x - 10));
+  } else {
+    const outdoor = state.zombies
+      .filter((z) => z.hp > 0 && z.x >= -patrolRange && z.x <= -10)
+      .sort((a, b) => Math.abs(a.x - drone.x) - Math.abs(b.x - drone.x));
+    if (outdoor.length > 0) {
+      goalX = Math.max(-patrolRange, Math.min(-55, outdoor[0].x + 24));
+    } else {
+      const span = patrolRange * 0.55;
+      goalX = -90 - span * (0.5 + 0.5 * Math.sin(state.elapsedTime * 0.45));
+    }
+  }
+  drone.targetX = goalX;
+  const diff = goalX - drone.x;
+  drone.vx = Math.max(-360, Math.min(360, diff * 4.5));
+  drone.x += drone.vx * dt;
+  drone.y = -194 + Math.sin(state.elapsedTime * 3.4) * 6;
+
+  // Radar scan cone tags all zombies below within 230px horizontally
+  const scanned = state.zombies.filter((z) => z.hp > 0 && Math.abs(z.x - drone.x) <= 230);
+  drone.scannedIds = scanned.map((z) => z.id);
+
+  if (drone.fireCd <= 0 && scanned.length > 0) {
+    scanned.sort((a, b) => Math.abs(a.x - drone.x) - Math.abs(b.x - drone.x));
+    const target = scanned[0];
+    drone.fireCd = def.cd[level] ?? 0.65;
+    const angle = Math.atan2(-42 - drone.y, target.x - drone.x);
+    state.projectiles.push({
+      id: state.nextEntityId++,
+      owner: 'turret',
+      weapon: 'pulse',
+      x: drone.x,
+      y: drone.y + 8,
+      vx: Math.cos(angle) * 1350,
+      vy: Math.sin(angle) * 1350,
+      damage: def.dmg[level] ?? 22,
+      pierceArmor: level >= 3,
+      pierceIsolation: false,
+      knockback: 14,
+      life: 0.6,
+    });
+    state.tracers.push({
+      x1: drone.x,
+      y1: drone.y + 8,
+      x2: drone.x + Math.cos(angle) * 42,
+      y2: drone.y + 8 + Math.sin(angle) * 42,
+      color: '#34d399',
+      ttl: 0.06,
+    });
+    state.audioQueue.push('drone_shot');
+  }
+}
+
+function stepShockGrid(state: GameState, dt: number): void {
+  const level = state.shelter.shockGridLevel ?? 0;
+  state.shelter.shockGridCooldown = Math.max(0, (state.shelter.shockGridCooldown ?? 0) - dt);
+  if (level <= 0 || state.shelter.blackout) return;
+  if (state.shelter.shockGridCooldown > 0) return;
+
+  const trapped = state.zombies.filter((z) => z.hp > 0 && z.x >= -115 && z.x <= 0);
+  if (trapped.length === 0) return;
+
+  const def = DEFENSE_TIERS.shock_grid;
+  state.shelter.shockGridCooldown = def.cd[level] ?? 0.85;
+  const baseDmg = def.dmg[level] ?? 14;
+  const knockback = def.knockback[level] ?? 0;
+
+  for (const z of trapped.slice(0, 4)) {
+    const dmg = Math.max(1, Math.round(baseDmg * getScanBonusMult(state, z.id)));
+    z.hp -= dmg;
+    z.hurtTimer = 0.16;
+    if (knockback > 0) {
+      z.x -= knockback * 0.45;
+      z.stunnedUntil = Math.max(z.stunnedUntil, state.elapsedTime + 0.28);
+    }
+    state.floatingTexts.push({
+      x: z.x,
+      y: -72,
+      text: `⚡ -${dmg}`,
+      color: '#a7f3d0',
+      ttl: 0.55,
+    });
+  }
+  state.audioQueue.push('shock_zap');
+  if (knockback > 0) {
+    state.sonicPulses!.push({
+      x: -58,
+      y: -36,
+      radius: 16,
+      maxRadius: 112,
+      ttl: 0.34,
+    });
+    state.audioQueue.push('sonic_pulse');
+  }
 }

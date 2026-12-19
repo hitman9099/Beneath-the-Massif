@@ -258,6 +258,10 @@ export class SoundEngine {
       door_bang: 0.22,
       zombie_bite: 0.26,
       player_hurt: 0.28,
+      laser_fire: 0.25,
+      drone_shot: 0.18,
+      shock_zap: 0.3,
+      sonic_pulse: 0.35,
     };
     const minGap = cooldowns[id] ?? 0.04;
     const prev = this.lastSfxTime.get(id) ?? -999;
@@ -269,6 +273,9 @@ export class SoundEngine {
     const routeToExternal =
       id === 'door_bang' ||
       id === 'turret_shot' ||
+      id === 'drone_shot' ||
+      id === 'shock_zap' ||
+      id === 'sonic_pulse' ||
       (id === 'zombie_attack' && this.playerInsideSealed);
     const dest: AudioNode = routeToExternal ? this.externalFilter : this.masterGain;
 
@@ -318,9 +325,18 @@ export class SoundEngine {
     } else if (id === 'gun_shotgun') {
       this.synthNoiseBurst(0.18, 950, 0.34, dest, now);
       this.synthTone(140, 45, 0.16, 0.24, 'sawtooth', dest, now);
-    } else if (id === 'gun_pulse') {
-      this.synthTone(880, 220, 0.11, 0.18, 'sine', dest, now);
-      this.synthNoiseBurst(0.07, 2600, 0.12, dest, now);
+    } else if (id === 'gun_pulse' || id === 'laser_fire') {
+      const topHz = id === 'laser_fire' ? 1280 : 880;
+      this.synthTone(topHz, 220, 0.15, 0.18, 'sine', dest, now);
+      this.synthNoiseBurst(0.08, 2800, 0.12, dest, now);
+    } else if (id === 'drone_shot') {
+      this.synthTone(720, 320, 0.08, 0.12, 'triangle', dest, now);
+    } else if (id === 'shock_zap') {
+      this.synthNoiseBurst(0.11, 3200, 0.16, dest, now);
+      this.synthTone(980, 360, 0.09, 0.1, 'sawtooth', dest, now);
+    } else if (id === 'sonic_pulse') {
+      this.synthTone(180, 520, 0.22, 0.18, 'sine', dest, now);
+      this.synthTone(360, 90, 0.24, 0.15, 'triangle', dest, now);
     } else if (id === 'alarm' || id === 'blackout') {
       this.synthTone(520, 380, 0.45, 0.2, 'sawtooth', dest, now);
     } else if (id === 'window_open') {

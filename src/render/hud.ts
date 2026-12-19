@@ -1,5 +1,6 @@
 import {
   BLUEPRINTS,
+  DEFENSE_TIERS,
   FLOOR_EXCAVATE_COST,
   MODULES,
   ROOMS,
@@ -11,6 +12,7 @@ import { computeShelterMetrics } from '../core/simulation';
 import type {
   ActionResult,
   BlueprintId,
+  DefenseUpgradeId,
   GameState,
   ModuleId,
   Resources,
@@ -36,6 +38,7 @@ export interface HudCallbacks {
   onCraftWeapon: (id: BlueprintId) => ActionResult;
   onCraftSupplies: (kind: 'ammo' | 'smoke' | 'barricade' | 'wire_trap' | 'electronics') => ActionResult;
   onBuildTurret: () => ActionResult;
+  onUpgradeDefense: (id: DefenseUpgradeId) => ActionResult;
   onRepair: (target: 'outer' | 'isolation' | string) => ActionResult;
   onToggleIsolationGate: () => ActionResult;
   onContinueEndless: () => void;
@@ -93,6 +96,7 @@ export class HudManager {
   private elOuterGate = document.getElementById('m-outer-gate')!;
   private elIsoGate = document.getElementById('m-iso-gate')!;
   private elTraps = document.getElementById('m-traps')!;
+  private elDefenses = document.getElementById('m-defenses')!;
   private elPower = document.getElementById('m-power')!;
   private elBattery = document.getElementById('m-battery')!;
   private elAir = document.getElementById('m-air')!;
@@ -180,6 +184,7 @@ export class HudManager {
       else if (action === 'craft-supply') {
         res = this.cb.onCraftSupplies(arg as 'ammo' | 'smoke' | 'barricade' | 'wire_trap' | 'electronics');
       } else if (action === 'build-turret') res = this.cb.onBuildTurret();
+      else if (action === 'upgrade-defense') res = this.cb.onUpgradeDefense(arg as DefenseUpgradeId);
       else if (action === 'repair') res = this.cb.onRepair(arg);
       else if (action === 'toggle-iso') res = this.cb.onToggleIsolationGate();
       else if (action === 'endless') {
@@ -273,6 +278,14 @@ export class HudManager {
         : `已锁闭隔离 (${Math.round(state.shelter.isolationGateHp)})`;
     const activeTraps = state.shelter.traps.filter((t) => t.kind && t.hp > 0).length;
     this.elTraps.textContent = `${activeTraps} / 2`;
+    const defTags = [`门Lv.${state.shelter.outerGateLevel ?? 1}`];
+    if ((state.shelter.shockGridLevel ?? 0) > 0) defTags.push(`电Lv.${state.shelter.shockGridLevel}`);
+    if ((state.shelter.rooftopLaserLevel ?? 0) > 0) defTags.push(`光Lv.${state.shelter.rooftopLaserLevel}`);
+    if ((state.shelter.droneLevel ?? 0) > 0) {
+      const scanCnt = state.shelter.drone?.scannedIds?.length ?? 0;
+      defTags.push(scanCnt > 0 ? `机Lv.${state.shelter.droneLevel}(锁${scanCnt})` : `机Lv.${state.shelter.droneLevel}`);
+    }
+    this.elDefenses.textContent = defTags.join('·');
     this.elPower.textContent = state.shelter.blackout
       ? `停电! (${metrics.powerLoad}/${metrics.powerCapacity}W)`
       : `${metrics.powerLoad} / ${metrics.powerCapacity} W`;
@@ -400,7 +413,7 @@ export class HudManager {
       return;
     }
 
-    const modalKey = `${state.activeModal}:${state.activeBuildSlotId ?? ''}:${this.modalMessage}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${state.shelter.unlockedFloors.B1}:${state.shelter.unlockedFloors.B2}:${state.shelter.turretBuilt}:${state.shelter.isolationGateOpen}`;
+    const modalKey = `${state.activeModal}:${state.activeBuildSlotId ?? ''}:${this.modalMessage}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${state.shelter.unlockedFloors.B1}:${state.shelter.unlockedFloors.B2}:${state.shelter.turretBuilt}:${state.shelter.turretLevel}:${state.shelter.outerGateLevel}:${state.shelter.isolationGateLevel}:${state.shelter.shockGridLevel}:${state.shelter.rooftopLaserLevel}:${state.shelter.droneLevel}:${state.tech.modules.aerial_defense}:${state.tech.modules.turret_isolation}:${state.shelter.isolationGateOpen}`;
     if (modalKey === this.lastModalKey) return;
     this.lastModalKey = modalKey;
 
@@ -535,20 +548,142 @@ export class HudManager {
       })
       .join('');
 
+    const turretLvl = Math.max(state.shelter.turretLevel ?? 0, state.shelter.turretBuilt ? 1 : 0);
+    const shockLvl = state.shelter.shockGridLevel ?? 0;
+    const laserLvl = state.shelter.rooftopLaserLevel ?? 0;
+    const droneLvl = state.shelter.droneLevel ?? 0;
+    const outerLvl = state.shelter.outerGateLevel ?? 1;
+    const isoLvl = state.shelter.isolationGateLevel ?? 1;
+
+    const upgradeCards: Array<{
+      id: DefenseUpgradeId;
+      title: string;
+      cur: number;
+      max: number;
+      desc: string;
+      costText: string;
+      lockedMsg?: string;
+    }> = [
+      {
+        id: 'outer_gate',
+        title: DEFENSE_TIERS.outer_gate.names[outerLvl],
+        cur: outerLvl,
+        max: DEFENSE_TIERS.outer_gate.maxLevel,
+        desc:
+          outerLvl < DEFENSE_TIERS.outer_gate.maxLevel
+            ? `下级耐久 ${DEFENSE_TIERS.outer_gate.maxHp[outerLvl + 1]} · 受伤减免提升`
+            : '已达深山复合抗爆终极形态',
+        costText:
+          outerLvl < DEFENSE_TIERS.outer_gate.maxLevel
+            ? formatCost(DEFENSE_TIERS.outer_gate.costs[outerLvl + 1])
+            : '已满级',
+      },
+      {
+        id: 'isolation_gate',
+        title: DEFENSE_TIERS.isolation_gate.names[isoLvl],
+        cur: isoLvl,
+        max: DEFENSE_TIERS.isolation_gate.maxLevel,
+        desc:
+          isoLvl < DEFENSE_TIERS.isolation_gate.maxLevel
+            ? `下级耐久 ${DEFENSE_TIERS.isolation_gate.maxHp[isoLvl + 1]} · 深层核密防护`
+            : '已达隔离闸最高防护',
+        costText:
+          isoLvl < DEFENSE_TIERS.isolation_gate.maxLevel
+            ? formatCost(DEFENSE_TIERS.isolation_gate.costs[isoLvl + 1])
+            : '已满级',
+        lockedMsg: !state.tech.modules.turret_isolation ? '需智脑解锁隔离闸模块' : undefined,
+      },
+      {
+        id: 'turret',
+        title: DEFENSE_TIERS.turret.names[turretLvl],
+        cur: turretLvl,
+        max: DEFENSE_TIERS.turret.maxLevel,
+        desc:
+          turretLvl < DEFENSE_TIERS.turret.maxLevel
+            ? `射程 ${DEFENSE_TIERS.turret.range[turretLvl + 1]} · 伤害 ${DEFENSE_TIERS.turret.dmg[turretLvl + 1]} · 功耗 ${DEFENSE_TIERS.turret.powerW[turretLvl + 1]}W`
+            : '火神穿甲炮塔已满级',
+        costText:
+          turretLvl < DEFENSE_TIERS.turret.maxLevel
+            ? formatCost(DEFENSE_TIERS.turret.costs[turretLvl + 1])
+            : '已满级',
+        lockedMsg: !state.tech.modules.turret_isolation ? '需智脑解锁炮塔模块' : undefined,
+      },
+      {
+        id: 'shock_grid',
+        title: DEFENSE_TIERS.shock_grid.names[shockLvl],
+        cur: shockLvl,
+        max: DEFENSE_TIERS.shock_grid.maxLevel,
+        desc:
+          shockLvl < DEFENSE_TIERS.shock_grid.maxLevel
+            ? `门外电击伤害 ${DEFENSE_TIERS.shock_grid.dmg[shockLvl + 1]} · Lv.3带声波击退 · 功耗 ${DEFENSE_TIERS.shock_grid.powerW[shockLvl + 1]}W`
+            : '声波高压阻离阵已满级',
+        costText:
+          shockLvl < DEFENSE_TIERS.shock_grid.maxLevel
+            ? formatCost(DEFENSE_TIERS.shock_grid.costs[shockLvl + 1])
+            : '已满级',
+      },
+      {
+        id: 'rooftop_laser',
+        title: DEFENSE_TIERS.rooftop_laser.names[laserLvl],
+        cur: laserLvl,
+        max: DEFENSE_TIERS.rooftop_laser.maxLevel,
+        desc:
+          laserLvl < DEFENSE_TIERS.rooftop_laser.maxLevel
+            ? `穿甲光束 ${DEFENSE_TIERS.rooftop_laser.dmg[laserLvl + 1]} 伤 · 射程 ${DEFENSE_TIERS.rooftop_laser.range[laserLvl + 1]} · 功耗 ${DEFENSE_TIERS.rooftop_laser.powerW[laserLvl + 1]}W`
+            : '天基折射歼灭光炮已满级',
+        costText:
+          laserLvl < DEFENSE_TIERS.rooftop_laser.maxLevel
+            ? formatCost(DEFENSE_TIERS.rooftop_laser.costs[laserLvl + 1])
+            : '已满级',
+        lockedMsg: !state.tech.modules.aerial_defense ? '需智脑解锁激光与无人机模块' : undefined,
+      },
+      {
+        id: 'drone',
+        title: DEFENSE_TIERS.drone.names[droneLvl],
+        cur: droneLvl,
+        max: DEFENSE_TIERS.drone.maxLevel,
+        desc:
+          droneLvl < DEFENSE_TIERS.drone.maxLevel
+            ? `巡逻 ${DEFENSE_TIERS.drone.patrolRange[droneLvl + 1]} · 扫瞄易伤 +${Math.round(DEFENSE_TIERS.drone.scanBonus[droneLvl + 1] * 100)}% · 功耗 ${DEFENSE_TIERS.drone.powerW[droneLvl + 1]}W`
+            : '护航猎杀重型无人机已满级',
+        costText:
+          droneLvl < DEFENSE_TIERS.drone.maxLevel
+            ? formatCost(DEFENSE_TIERS.drone.costs[droneLvl + 1])
+            : '已满级',
+        lockedMsg: !state.tech.modules.aerial_defense ? '需智脑解锁激光与无人机模块' : undefined,
+      },
+    ];
+
+    const upgradeGridHtml = upgradeCards
+      .map((u) => {
+        const maxed = u.cur >= u.max;
+        const locked = Boolean(u.lockedMsg);
+        const btnLabel = locked ? '未解锁前置' : maxed ? '已满级' : u.cur === 0 ? '建造部署' : '升级防线';
+        return `<div class="card-item">
+          <div><strong>${u.title} <span style="color:#38bdf8;">(${u.cur}/${u.max})</span></strong><p>${u.desc}</p></div>
+          <div class="card-cost">${locked ? u.lockedMsg : u.costText}</div>
+          <button class="btn ${maxed || locked ? 'btn-ghost' : 'btn-cyan'}" data-action="upgrade-defense" data-arg="${u.id}" ${maxed || locked ? 'disabled' : ''}>${btnLabel}</button>
+        </div>`;
+      })
+      .join('');
+
     return `
       <div class="modal-head">
-        <h2>防御部署 · 工坊制造与抢修</h2>
+        <h2>防御部署 · 工坊制造与防线升级</h2>
         <button class="btn" data-action="close-modal">关闭 [Esc]</button>
       </div>
       <div class="modal-msg">${this.modalMessage}</div>
       <div class="modal-section">
-        <h3>避难所核心防线与抢修</h3>
+        <h3>避难所抢修与闸门控制</h3>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button class="btn btn-amber" data-action="repair" data-arg="outer">抢修防爆外闸 (废料8 · 工坊7折)</button>
-          <button class="btn btn-cyan" data-action="build-turret" ${state.shelter.turretBuilt ? 'disabled' : ''}>${state.shelter.turretBuilt ? '0F炮塔已部署' : '建造0F自动炮塔 (废料24 电子6)'}</button>
           <button class="btn btn-cyan" data-action="toggle-iso">${state.shelter.isolationGateOpen ? '落下内部隔离闸' : '开启内部隔离闸'}</button>
           <button class="btn btn-ghost" data-action="repair" data-arg="isolation">修缮隔离闸 (废料10)</button>
         </div>
+      </div>
+      <div class="modal-section">
+        <h3>基地防御武器与设施升级（闸门 / 电网 / 房顶激光炮 / 无人机）</h3>
+        <div class="cards-grid">${upgradeGridHtml}</div>
       </div>
       <div class="modal-section">
         <h3>弹药与外围防御制造</h3>
