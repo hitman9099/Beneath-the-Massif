@@ -2,6 +2,7 @@ import {
   DEFENSE_FATIGUE_PER_SHOT,
   DEFENSE_TIERS,
   GATE_ARMOR_MULT,
+  INTERIOR_DEFENSES,
   WEAPONS,
   WORLD,
   ZOMBIE_TYPES,
@@ -14,11 +15,17 @@ import type {
   DefenseFatigueKey,
   GameState,
   InputState,
+  Raider,
+  RaiderKind,
   ResourceKey,
   WeaponId,
   Zombie,
   ZombieTier,
 } from '../core/types';
+
+export function getOrbitalFireMult(state: GameState): number {
+  return state.tech.modules.orbital_relay ? 1.35 : 1.0;
+}
 
 const GUN_PIVOT_LOCAL_X = 5.3;
 const GUN_PIVOT_LOCAL_Y = -64.3;
@@ -78,12 +85,21 @@ export function computeGateHitDamage(
   isIsolationGate = false,
   gateLevel = 1,
   mountainMigrated = false,
+  quantumShield = false,
 ): number {
   const armorFactor = isIsolationGate
     ? DEFENSE_TIERS.isolation_gate.armorFactor[Math.max(1, Math.min(3, gateLevel))] ?? 0.65
     : DEFENSE_TIERS.outer_gate.armorFactor[Math.max(1, Math.min(4, gateLevel))] ?? 1.0;
   const rockFactor = mountainMigrated ? 0.55 : 1.0;
-  return z.damage * ZOMBIE_TYPES[z.tier].corrodeMult * GATE_ARMOR_MULT[z.tier] * armorFactor * rockFactor;
+  const shieldFactor = quantumShield ? 0.75 : 1.0;
+  return (
+    z.damage *
+    ZOMBIE_TYPES[z.tier].corrodeMult *
+    GATE_ARMOR_MULT[z.tier] *
+    armorFactor *
+    rockFactor *
+    shieldFactor
+  );
 }
 
 function awardLoot(state: GameState, drops: Partial<Record<ResourceKey, number>>): void {
@@ -466,17 +482,25 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
   ) {
     const tDef = DEFENSE_TIERS.turret;
     const tRange = tDef.range[turretLvl] ?? 480;
-    let best: Zombie | null = null;
-    let bestDist = Infinity;
-    for (const z of state.zombies) {
-      if (z.x >= -tRange && z.x <= 80 && z.hp > 0) {
-        const d = Math.abs(z.x - WORLD.TURRET_X);
-        if (d < bestDist) {
-          bestDist = d;
-          best = z;
+    const findTurretTarget = (): { x: number } | null => {
+      let picked: { x: number } | null = null;
+      let dist = Infinity;
+      const consider = (list: Array<{ x: number; hp: number }>) => {
+        for (const e of list) {
+          if (e.x >= -tRange && e.x <= 80 && e.hp > 0) {
+            const d = Math.abs(e.x - WORLD.TURRET_X);
+            if (d < dist) {
+              dist = d;
+              picked = e;
+            }
+          }
         }
-      }
-    }
+      };
+      consider(state.zombies);
+      consider(state.raiders ?? []);
+      return picked;
+    };
+    const best = findTurretTarget();
     if (best) {
       state.resources.ammo -= 1;
       state.shelter.turretCooldown = tDef.cd[turretLvl] ?? 0.42;
@@ -493,7 +517,12 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
         y: muzzleY,
         vx: Math.cos(angle) * 1150,
         vy: Math.sin(angle) * 1150,
-        damage: Math.max(1, Math.round((tDef.dmg[turretLvl] ?? 24) * secBonus.dmgMult * turretEff)),
+        damage: Math.max(
+          1,
+          Math.round(
+            (tDef.dmg[turretLvl] ?? 24) * secBonus.dmgMult * turretEff * getOrbitalFireMult(state),
+          ),
+        ),
         pierceArmor: Boolean(tDef.pierceArmor[turretLvl]),
         pierceIsolation: false,
         knockback: 18,
@@ -511,14 +540,12 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
     }
   }
 
-  // Rooftop High-Energy Laser Cannon (consumes power, zero ammo, prioritizes armored/acid)
+  // Exterior shock, rooftop laser, drone & interior shelter defenses
   stepRooftopLaser(state, dt);
-
-  // Autonomous Surveillance & Attack Drone (patrols, radar-scans, boosts damage, shoots, escorts at Lv.3)
   stepDrone(state, dt);
-
-  // Exterior Shock & Sonic Defense Grid ([-115, 0] perimeter shock + Lv.3 sonic knockback)
   stepShockGrid(state, dt);
+  stepInteriorDefenses(state, dt, secBonus);
+  stepRaiders(state, dt);
 
   // Projectiles
   for (let i = state.projectiles.length - 1; i >= 0; i--) {
@@ -534,9 +561,9 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
       continue;
     }
 
-    // Closed Outer Gate blocks player bullets (turret shoots from overhead embrasure)
+    // Closed Outer Gate blocks player & enemy bullets (turret shoots from overhead embrasure)
     if (
-      p.owner === 'player' &&
+      p.owner !== 'turret' &&
       !state.shelter.outerGateOpen &&
       !state.shelter.outerGateBreached &&
       ((prevX <= WORLD.OUTER_GATE_X && p.x >= WORLD.OUTER_GATE_X) ||
@@ -559,6 +586,41 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
 
     const segMinX = Math.min(prevX, p.x) - 24;
     const segMaxX = Math.max(prevX, p.x) + 24;
+
+    if (p.owner === 'enemy') {
+      if (
+        state.player.floor === '0F' &&
+        state.player.x >= segMinX &&
+        state.player.x <= segMaxX &&
+        p.y >= -88 &&
+        p.y <= 12
+      ) {
+        state.player.hp = Math.max(0, state.player.hp - p.damage);
+        state.player.hurtTimer = 0.28;
+        state.cameraShake = Math.max(state.cameraShake ?? 0, 4.5);
+        events.hitPlayer = true;
+        state.audioQueue.push('player_hurt');
+        state.floatingTexts.push({
+          x: state.player.x,
+          y: -84,
+          text: `-${p.damage}`,
+          color: '#ef4444',
+          ttl: 0.7,
+        });
+        state.projectiles.splice(i, 1);
+        if (state.player.hp <= 0) {
+          state.player.hp = 0;
+          state.fastForward = false;
+          state.activeModal = 'gameover';
+          state.gameOverReason = '遭废土掠夺者火力击倒阵亡';
+          state.audioQueue.push('alarm');
+          pushLog(state, 'alert', `GAME OVER：${state.gameOverReason}`);
+          return events;
+        }
+      }
+      continue;
+    }
+
     const dx = p.x - prevX;
     const ordered =
       p.vx >= 0
@@ -600,6 +662,30 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
         }
         hit = true;
         break;
+      }
+    }
+    if (!hit) {
+      for (const r of state.raiders ?? []) {
+        if (r.hp <= 0) continue;
+        if (r.x >= segMinX && r.x <= segMaxX) {
+          const tHit = Math.abs(dx) < 0.001 ? 1 : Math.max(0, Math.min(1, (r.x - prevX) / dx));
+          const yAtHit = prevY + (p.y - prevY) * tHit;
+          if (yAtHit > 12 || yAtHit < -96) continue;
+          const isHead = yAtHit <= -72;
+          const dmg = Math.max(1, Math.round(p.damage * (isHead ? 1.5 : 1)));
+          r.hp -= dmg;
+          r.hurtTimer = 0.16;
+          r.x += Math.sign(p.vx || 1) * p.knockback * 0.22;
+          state.floatingTexts.push({
+            x: r.x,
+            y: -76,
+            text: isHead ? `暴击 -${dmg}` : `-${dmg}`,
+            color: isHead ? '#fde047' : '#fb923c',
+            ttl: 0.6,
+          });
+          hit = true;
+          break;
+        }
       }
     }
     if (hit) state.projectiles.splice(i, 1);
@@ -646,6 +732,7 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
       state.zombies.splice(i, 1);
     }
   }
+  pruneDeadRaiders(state);
 
   // Zombie movement, traps, gates & player attacks
   for (const z of state.zombies) {
@@ -804,6 +891,31 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
       z.x = WORLD.ISOLATION_GATE_X + 20;
     }
 
+    // Interior Steel Barricades intercept interior zombies advancing right
+    let blockedByIntBarricade = false;
+    if (!wasOutside && z.vx >= 0) {
+      for (const idef of state.shelter.interiorDefenses ?? []) {
+        if (idef.kind === 'steel_barricade' && idef.hp > 0 && z.x >= idef.x - 30 && z.x <= idef.x + 8) {
+          z.x = Math.min(z.x, idef.x - 20);
+          z.vx = 0;
+          blockedByIntBarricade = true;
+          if (z.attackCd <= 0) {
+            z.attackCd = 1.05 + (z.id % 3) * 0.14;
+            z.attackAnimTimer = 0.62;
+            z.attackKind = 'slam';
+            state.audioQueue.push('door_bang');
+            idef.hp = Math.max(0, idef.hp - z.damage * ZOMBIE_TYPES[z.tier].corrodeMult * 0.6);
+            if (idef.hp <= 0) {
+              idef.kind = null;
+              pushLog(state, 'alert', `⚠ 室内防暴拒马 ${idef.id} 已被冲毁！`);
+            }
+          }
+          break;
+        }
+      }
+    }
+    if (blockedByIntBarricade) continue;
+
     // Attack Outer Gate
     if (!outerPassable && z.x >= WORLD.OUTER_GATE_X - 48 && z.x <= 0 && z.attackCd <= 0) {
       z.attackCd = 1.05 + (z.id % 3) * 0.14;
@@ -816,6 +928,7 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
         false,
         state.shelter.outerGateLevel ?? 1,
         Boolean(state.shelter.mountainFortressMigrated),
+        Boolean(state.tech.modules.quantum_shield),
       );
       state.shelter.outerGateHp = Math.max(0, state.shelter.outerGateHp - dmg);
       events.gateBanged = true;
@@ -855,6 +968,7 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
         true,
         state.shelter.isolationGateLevel ?? 1,
         Boolean(state.shelter.mountainFortressMigrated),
+        Boolean(state.tech.modules.quantum_shield),
       );
       state.shelter.isolationGateHp = Math.max(0, state.shelter.isolationGateHp - dmg);
       events.gateBanged = true;
@@ -943,12 +1057,47 @@ function stepRooftopLaser(state: GameState, dt: number): void {
   const tierScore = (t: ZombieTier): number =>
     t === 'boss' ? 6 : t === 'howler' ? 5 : t === 'armored' ? 4 : t === 'acid' ? 3 : t === 'runner' ? 2 : t === 'green' ? 1 : 0;
 
-  const candidates = state.zombies
-    .filter((z) => z.hp > 0 && z.x >= -range && z.x <= 60)
-    .sort((a, b) => {
-      const ds = tierScore(b.tier) - tierScore(a.tier);
-      return ds !== 0 ? ds : Math.abs(a.x) - Math.abs(b.x);
-    });
+  const candidates: Array<{
+    id: number;
+    x: number;
+    score: number;
+    intelMult: number;
+    applyDmg: (dmg: number) => void;
+  }> = [];
+
+  for (const z of state.zombies) {
+    if (z.hp > 0 && z.x >= -range && z.x <= 60) {
+      candidates.push({
+        id: z.id,
+        x: z.x,
+        score: tierScore(z.tier),
+        intelMult: getIntelDamageMult(state, z.tier),
+        applyDmg: (dmg) => {
+          z.hp -= dmg;
+          z.hurtTimer = 0.2;
+        },
+      });
+    }
+  }
+  for (const r of state.raiders ?? []) {
+    if (r.hp > 0 && r.x >= -range && r.x <= 60) {
+      candidates.push({
+        id: r.id,
+        x: r.x,
+        score: r.kind === 'breacher' ? 4 : 3.5,
+        intelMult: 1,
+        applyDmg: (dmg) => {
+          r.hp -= dmg;
+          r.hurtTimer = 0.2;
+        },
+      });
+    }
+  }
+
+  candidates.sort((a, b) => {
+    const ds = b.score - a.score;
+    return ds !== 0 ? ds : Math.abs(a.x) - Math.abs(b.x);
+  });
 
   if (candidates.length === 0) return;
 
@@ -966,10 +1115,16 @@ function stepRooftopLaser(state: GameState, dt: number): void {
   for (const t of targets) {
     const dmg = Math.max(
       1,
-      Math.round(baseDmg * getScanBonusMult(state, t.id) * getIntelDamageMult(state, t.tier) * secBonus.dmgMult * laserEff),
+      Math.round(
+        baseDmg *
+          getScanBonusMult(state, t.id) *
+          t.intelMult *
+          secBonus.dmgMult *
+          laserEff *
+          getOrbitalFireMult(state),
+      ),
     );
-    t.hp -= dmg;
-    t.hurtTimer = 0.2;
+    t.applyDmg(dmg);
     state.laserBeams!.push({
       x1: WORLD.LASER_X,
       y1: WORLD.LASER_Y,
@@ -1033,9 +1188,12 @@ function stepDrone(state: GameState, dt: number): void {
   drone.x += drone.vx * dt;
   drone.y = -194 + Math.sin(state.elapsedTime * 3.4) * 6;
 
-  // Radar scan cone tags all zombies below within 230px horizontally
-  const scanned = state.zombies.filter((z) => z.hp > 0 && Math.abs(z.x - drone.x) <= 230);
-  drone.scannedIds = scanned.map((z) => z.id);
+  // Radar scan cone tags all zombies & raiders below within 230px horizontally
+  const scanned: Array<{ id: number; x: number }> = [
+    ...state.zombies.filter((z) => z.hp > 0 && Math.abs(z.x - drone.x) <= 230),
+    ...(state.raiders ?? []).filter((r) => r.hp > 0 && Math.abs(r.x - drone.x) <= 230),
+  ];
+  drone.scannedIds = scanned.map((e) => e.id);
 
   if (drone.fireCd <= 0 && scanned.length > 0) {
     scanned.sort((a, b) => Math.abs(a.x - drone.x) - Math.abs(b.x - drone.x));
@@ -1051,7 +1209,10 @@ function stepDrone(state: GameState, dt: number): void {
       y: drone.y + 8,
       vx: Math.cos(angle) * 1350,
       vy: Math.sin(angle) * 1350,
-      damage: Math.max(1, Math.round((def.dmg[level] ?? 22) * secBonus.dmgMult * droneEff)),
+      damage: Math.max(
+        1,
+        Math.round((def.dmg[level] ?? 22) * secBonus.dmgMult * droneEff * getOrbitalFireMult(state)),
+      ),
       pierceArmor: level >= 3,
       pierceIsolation: false,
       knockback: 14,
@@ -1080,7 +1241,46 @@ function stepShockGrid(state: GameState, dt: number): void {
   if (level <= 0 || state.shelter.blackout || shockEff <= 0) return;
   if (state.shelter.shockGridCooldown > 0) return;
 
-  const trapped = state.zombies.filter((z) => z.hp > 0 && z.x >= -115 && z.x <= 0);
+  const trapped: Array<{
+    id: number;
+    x: number;
+    intelMult: number;
+    applyShock: (dmg: number, kb: number) => void;
+  }> = [];
+  for (const z of state.zombies) {
+    if (z.hp > 0 && z.x >= -115 && z.x <= 0) {
+      trapped.push({
+        id: z.id,
+        x: z.x,
+        intelMult: getIntelDamageMult(state, z.tier),
+        applyShock: (dmg, kb) => {
+          z.hp -= dmg;
+          z.hurtTimer = 0.16;
+          if (kb > 0) {
+            z.x -= kb * 0.45;
+            z.stunnedUntil = Math.max(z.stunnedUntil, state.elapsedTime + 0.28);
+          }
+        },
+      });
+    }
+  }
+  for (const r of state.raiders ?? []) {
+    if (r.hp > 0 && r.x >= -115 && r.x <= 0) {
+      trapped.push({
+        id: r.id,
+        x: r.x,
+        intelMult: 1,
+        applyShock: (dmg, kb) => {
+          r.hp -= dmg;
+          r.hurtTimer = 0.16;
+          if (kb > 0) {
+            r.x -= kb * 0.45;
+            r.fireCd = Math.max(r.fireCd, 0.4);
+          }
+        },
+      });
+    }
+  }
   if (trapped.length === 0) return;
 
   const def = DEFENSE_TIERS.shock_grid;
@@ -1089,19 +1289,14 @@ function stepShockGrid(state: GameState, dt: number): void {
   const baseDmg = def.dmg[level] ?? 14;
   const knockback = def.knockback[level] ?? 0;
 
-  for (const z of trapped.slice(0, 4)) {
+  for (const t of trapped.slice(0, 4)) {
     const dmg = Math.max(
       1,
-      Math.round(baseDmg * getScanBonusMult(state, z.id) * getIntelDamageMult(state, z.tier) * secBonus.dmgMult * shockEff),
+      Math.round(baseDmg * getScanBonusMult(state, t.id) * t.intelMult * secBonus.dmgMult * shockEff),
     );
-    z.hp -= dmg;
-    z.hurtTimer = 0.16;
-    if (knockback > 0) {
-      z.x -= knockback * 0.45;
-      z.stunnedUntil = Math.max(z.stunnedUntil, state.elapsedTime + 0.28);
-    }
+    t.applyShock(dmg, knockback);
     state.floatingTexts.push({
-      x: z.x,
+      x: t.x,
       y: -72,
       text: `⚡ -${dmg}`,
       color: '#a7f3d0',
@@ -1118,5 +1313,330 @@ function stepShockGrid(state: GameState, dt: number): void {
       ttl: 0.34,
     });
     state.audioQueue.push('sonic_pulse');
+  }
+}
+
+function stepInteriorDefenses(
+  state: GameState,
+  dt: number,
+  secBonus: { cdRate: number; dmgMult: number },
+): void {
+  const slots = state.shelter.interiorDefenses ?? [];
+  if (slots.length === 0) return;
+
+  const orbitalMult = getOrbitalFireMult(state);
+  const raiders = state.raiders ?? [];
+
+  const getSameZoneIntruders = (x: number, range: number) => {
+    const isoGateOpen = state.shelter.isolationGateOpen || Boolean(state.tech.modules.orbital_relay);
+    const sameSide = (tx: number) =>
+      isoGateOpen ||
+      (x <= WORLD.ISOLATION_GATE_X && tx <= WORLD.ISOLATION_GATE_X) ||
+      (x >= WORLD.ISOLATION_GATE_X && tx >= WORLD.ISOLATION_GATE_X);
+    const targets: Array<{ x: number; hp: number; hurtTimer?: number; stunnedUntil?: number; fireCd?: number; isZombie: boolean }> = [];
+    for (const z of state.zombies) {
+      if (z.hp > 0 && z.x >= 0 && Math.abs(z.x - x) <= range && sameSide(z.x)) {
+        targets.push({
+          get x() { return z.x; },
+          get hp() { return z.hp; },
+          set hp(v: number) { z.hp = v; },
+          set hurtTimer(v: number) { z.hurtTimer = v; },
+          set stunnedUntil(v: number) { z.stunnedUntil = v; },
+          isZombie: true,
+        });
+      }
+    }
+    for (const r of raiders) {
+      if (r.hp > 0 && r.x >= 0 && Math.abs(r.x - x) <= range && sameSide(r.x)) {
+        targets.push({
+          get x() { return r.x; },
+          get hp() { return r.hp; },
+          set hp(v: number) { r.hp = v; },
+          set hurtTimer(v: number) { r.hurtTimer = v; },
+          get fireCd() { return r.fireCd; },
+          set fireCd(v: number) { r.fireCd = v; },
+          isZombie: false,
+        });
+      }
+    }
+    return targets.sort((a, b) => Math.abs(a.x - x) - Math.abs(b.x - x));
+  };
+
+  for (const idef of slots) {
+    if (!idef.kind || idef.hp <= 0 || idef.kind === 'steel_barricade') continue;
+    const eff = getFacilityEfficiency(idef.fatigue ?? 0);
+    idef.cooldown = Math.max(0, idef.cooldown - dt * secBonus.cdRate * eff);
+    if (state.shelter.blackout || eff <= 0 || idef.cooldown > 0) continue;
+
+    const def = INTERIOR_DEFENSES[idef.kind];
+    const inRange = getSameZoneIntruders(idef.x, def.range);
+    if (inRange.length === 0) continue;
+
+    idef.cooldown = def.cd;
+    if (idef.kind === 'auto_sentry') {
+      const target = inRange[0];
+      const dmg = Math.max(1, Math.round(def.dmg * secBonus.dmgMult * orbitalMult * eff));
+      target.hp -= dmg;
+      target.hurtTimer = 0.16;
+      idef.fatigue = Math.min(100, (idef.fatigue ?? 0) + 1.2);
+      state.laserBeams!.push({
+        x1: idef.x,
+        y1: -160,
+        x2: target.x,
+        y2: -44,
+        color: '#38bdf8',
+        ttl: 0.12,
+        width: 2.2,
+      });
+      state.floatingTexts.push({
+        x: target.x,
+        y: -80,
+        text: `哨塔 -${dmg}`,
+        color: '#38bdf8',
+        ttl: 0.55,
+      });
+      state.audioQueue.push('turret_shot');
+    } else if (idef.kind === 'laser_tripwire') {
+      const target = inRange[0];
+      const dmg = Math.max(1, Math.round(def.dmg * orbitalMult * eff));
+      target.hp -= dmg;
+      target.hurtTimer = 0.2;
+      if (target.isZombie) {
+        target.stunnedUntil = state.elapsedTime + 0.9;
+      } else {
+        target.fireCd = (target.fireCd ?? 0) + 0.9;
+      }
+      idef.fatigue = Math.min(100, (idef.fatigue ?? 0) + 2.0);
+      state.laserBeams!.push({
+        x1: idef.x,
+        y1: -172,
+        x2: idef.x,
+        y2: 0,
+        color: '#ef4444',
+        ttl: 0.2,
+        width: 3.0,
+      });
+      state.floatingTexts.push({
+        x: target.x,
+        y: -82,
+        text: `绊雷定身 -${dmg}`,
+        color: '#fb7185',
+        ttl: 0.65,
+      });
+      state.audioQueue.push('laser_fire');
+    } else if (idef.kind === 'tesla_coil') {
+      const dmg = Math.max(1, Math.round(def.dmg * secBonus.dmgMult * orbitalMult * eff));
+      for (const target of inRange.slice(0, 3)) {
+        target.hp -= dmg;
+        target.hurtTimer = 0.16;
+        state.laserBeams!.push({
+          x1: idef.x,
+          y1: -76,
+          x2: target.x,
+          y2: -44,
+          color: '#22d3ee',
+          ttl: 0.16,
+          width: 2.0,
+        });
+        state.floatingTexts.push({
+          x: target.x,
+          y: -76,
+          text: `⚡ -${dmg}`,
+          color: '#67e8f9',
+          ttl: 0.55,
+        });
+      }
+      idef.fatigue = Math.min(100, (idef.fatigue ?? 0) + 1.6);
+      state.audioQueue.push('shock_zap');
+    }
+  }
+}
+
+export function createRaider(state: GameState, kind: RaiderKind, x: number): Raider {
+  const isBreacher = kind === 'breacher';
+  return {
+    id: state.nextEntityId++,
+    kind,
+    x,
+    y: 0,
+    vx: 0,
+    hp: isBreacher ? 150 : 105,
+    maxHp: isBreacher ? 150 : 105,
+    fireCd: 0.8 + nextRandom(state) * 0.6,
+    hurtTimer: 0,
+    animPhase: nextRandom(state) * Math.PI * 2,
+  };
+}
+
+/** Prunes dead raiders and awards scavenged bounty immediately on the kill tick. */
+function pruneDeadRaiders(state: GameState): void {
+  if (!state.raiders) return;
+  for (let i = state.raiders.length - 1; i >= 0; i--) {
+    const r = state.raiders[i];
+    if (r.hp <= 0) {
+      awardLoot(state, {
+        gold: 25,
+        ammo: 10,
+        electronics: 3,
+        scrap: 12,
+        food: 1,
+        rarePart: r.kind === 'breacher' ? 1 : 0,
+      });
+      state.floatingTexts.push({
+        x: r.x,
+        y: -86,
+        text: '🏴‍☠️ 击退掠夺者 (+25金 +10弹)',
+        color: '#fbbf24',
+        ttl: 1.4,
+      });
+      pushLog(state, 'info', `击杀废土【${r.kind === 'breacher' ? '爆破掠夺者' : '持枪掠夺者'}】，缴获金币+25、弹药+10！`);
+      state.raiders.splice(i, 1);
+    }
+  }
+}
+
+function stepRaiders(state: GameState, dt: number): void {
+  if (!state.raiders) state.raiders = [];
+
+  // Scheduled raider incursion on Day 2+ closed phases (once per night)
+  if (
+    state.phase === 'closed' &&
+    state.day >= 2 &&
+    (state.raiderRaidDay ?? 0) < state.day &&
+    state.phaseTimer < state.phaseDuration * 0.75
+  ) {
+    state.raiderRaidDay = state.day;
+    state.raiders.push(createRaider(state, 'breacher', -840));
+    state.raiders.push(createRaider(state, 'rifleman', -940));
+    if (state.day >= 4) {
+      state.raiders.push(createRaider(state, 'rifleman', -1020));
+    }
+    state.audioQueue.push('alarm');
+    pushLog(state, 'alert', `🏴‍☠️ 警告：第 ${state.day} 夜废土人类掠夺者趁夜迫近防线，请注意枪火交锋！`);
+  }
+
+  pruneDeadRaiders(state);
+
+  const outerPassable = state.shelter.outerGateOpen || state.shelter.outerGateBreached;
+  const rockFactor = state.shelter.mountainFortressMigrated ? 0.55 : 1.0;
+  const shieldFactor = state.tech.modules.quantum_shield ? 0.75 : 1.0;
+
+  for (const r of state.raiders) {
+    r.fireCd = Math.max(0, r.fireCd - dt);
+    r.hurtTimer = Math.max(0, (r.hurtTimer ?? 0) - dt);
+    r.animPhase = (r.animPhase ?? 0) + (Math.abs(r.vx) > 5 ? 6.5 : 2.0) * dt;
+
+    const wasOutside = r.x < 0;
+    const wasLeftIso = r.x <= WORLD.ISOLATION_GATE_X;
+    const speed = r.kind === 'breacher' ? 78 : 88;
+    const standOff = r.kind === 'rifleman' ? 240 : 28;
+    const goalX =
+      state.player.x < 0 && outerPassable
+        ? state.player.x - Math.sign(state.player.x - r.x || 1) * standOff
+        : wasOutside && !outerPassable
+          ? WORLD.OUTER_GATE_X - (r.kind === 'breacher' ? 26 : 160)
+          : !state.shelter.isolationGateOpen && wasLeftIso && state.player.x > WORLD.ISOLATION_GATE_X
+            ? WORLD.ISOLATION_GATE_X - 26
+            : state.player.x - Math.sign(state.player.x - r.x || 1) * standOff;
+
+    const dx = goalX - r.x;
+    if (Math.abs(dx) > 14) {
+      r.vx = Math.sign(dx) * speed;
+      r.x += r.vx * dt;
+    } else {
+      r.vx = 0;
+    }
+
+    if (!outerPassable && wasOutside && r.x > WORLD.OUTER_GATE_X - 22) {
+      r.x = WORLD.OUTER_GATE_X - 22;
+      r.vx = 0;
+    }
+    if (!state.shelter.isolationGateOpen && wasLeftIso && r.x > WORLD.ISOLATION_GATE_X - 22) {
+      r.x = WORLD.ISOLATION_GATE_X - 22;
+      r.vx = 0;
+    }
+
+    // Intercept at interior steel barricades
+    if (!wasOutside && r.vx >= 0) {
+      for (const idef of state.shelter.interiorDefenses ?? []) {
+        if (idef.kind === 'steel_barricade' && idef.hp > 0 && r.x >= idef.x - 32 && r.x <= idef.x + 8) {
+          r.x = Math.min(r.x, idef.x - 24);
+          r.vx = 0;
+          if (r.fireCd <= 0) {
+            r.fireCd = 1.25;
+            idef.hp = Math.max(0, idef.hp - (r.kind === 'breacher' ? 32 : 12));
+            state.audioQueue.push('door_bang');
+            if (idef.hp <= 0) {
+              idef.kind = null;
+              pushLog(state, 'alert', `⚠ 掠夺者摧毁了室内拒马 ${idef.id}！`);
+            }
+          }
+        }
+      }
+    }
+
+    // Breacher attacks closed gates; Rifleman fires hostile bullets
+    if (!outerPassable && r.x >= WORLD.OUTER_GATE_X - 42 && r.x <= 0 && r.fireCd <= 0) {
+      r.fireCd = 1.3;
+      const armorFactor =
+        DEFENSE_TIERS.outer_gate.armorFactor[Math.max(1, Math.min(4, state.shelter.outerGateLevel ?? 1))] ?? 1.0;
+      const dmg = (r.kind === 'breacher' ? 28 : 9) * armorFactor * rockFactor * shieldFactor;
+      state.shelter.outerGateHp = Math.max(0, state.shelter.outerGateHp - dmg);
+      state.gateImpactTimer = 0.2;
+      state.audioQueue.push('door_bang');
+      if (state.shelter.outerGateHp <= 0) {
+        state.shelter.outerGateBreached = true;
+        state.audioQueue.push('alarm');
+        pushLog(state, 'alert', '🚨 掠夺者爆破攻破了防爆外闸！');
+      }
+      continue;
+    }
+
+    if (
+      !state.shelter.isolationGateOpen &&
+      r.x >= WORLD.ISOLATION_GATE_X - 42 &&
+      r.x <= WORLD.ISOLATION_GATE_X &&
+      r.fireCd <= 0
+    ) {
+      r.fireCd = 1.3;
+      const isoFactor =
+        DEFENSE_TIERS.isolation_gate.armorFactor[Math.max(1, Math.min(3, state.shelter.isolationGateLevel ?? 1))] ?? 0.65;
+      const dmg = (r.kind === 'breacher' ? 26 : 8) * isoFactor * rockFactor * shieldFactor;
+      state.shelter.isolationGateHp = Math.max(0, state.shelter.isolationGateHp - dmg);
+      state.audioQueue.push('door_bang');
+      if (state.shelter.isolationGateHp <= 0) {
+        state.shelter.isolationGateOpen = true;
+        pushLog(state, 'alert', '🚨 掠夺者炸穿了内部隔离闸！');
+      }
+      continue;
+    }
+
+    if (r.kind === 'rifleman' && r.fireCd <= 0 && Math.abs(state.player.x - r.x) <= 680) {
+      r.fireCd = 1.65;
+      const dir = state.player.x >= r.x ? 1 : -1;
+      state.projectiles.push({
+        id: state.nextEntityId++,
+        owner: 'enemy',
+        weapon: 'pistol',
+        x: r.x + dir * 18,
+        y: -58,
+        vx: dir * 680,
+        vy: 0,
+        damage: 14,
+        pierceArmor: false,
+        pierceIsolation: false,
+        knockback: 8,
+        life: 0.95,
+      });
+      state.tracers.push({
+        x1: r.x + dir * 18,
+        y1: -58,
+        x2: r.x + dir * 56,
+        y2: -58,
+        color: '#ef4444',
+        ttl: 0.08,
+      });
+      state.audioQueue.push('gun_pistol');
+    }
   }
 }

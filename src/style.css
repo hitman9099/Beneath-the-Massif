@@ -641,4 +641,5 @@ html, body {
 .radar-dot.z-spec { width: 5px; height: 5px; background: #facc15; }
 .radar-dot.z-howler { width: 6px; height: 6px; background: #c084fc; box-shadow: 0 0 5px #c084fc; }
 .radar-dot.z-boss { width: 8px; height: 8px; background: #ef4444; box-shadow: 0 0 7px #ef4444; z-index: 2; }
+.radar-dot.r-raider { width: 6px; height: 6px; background: #fb923c; box-shadow: 0 0 6px #ef4444; z-index: 2; }
 .radar-dot.surv-sos { width: 6px; height: 6px; background: #34d399; box-shadow: 0 0 6px #34d399; }

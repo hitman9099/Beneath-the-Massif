@@ -1,7 +1,9 @@
 import type {
   BlueprintId,
+  DecorItemId,
   DefenseFatigueKey,
   FloorId,
+  InteriorDefenseKind,
   ModuleId,
   Resources,
   RoomType,
@@ -34,6 +36,7 @@ export const WORLD = {
   BRAIN_X: 800,
   COT_X: 980,
   TRAP_XS: [-120, -60] as const,
+  INTERIOR_DEFENSE_XS: [140, 290, 560, 740] as const,
   SLOT_XS: [150, 310, 650, 890] as const,
   FLOOR_Y: {
     '0F': 0,
@@ -353,6 +356,107 @@ export const MODULES: Record<
     name: '深山岩脉勘探模块',
     desc: '打通向深山花岗岩主堡垒迁移的横向勘探通道',
     cost: { scrap: 60, electronics: 14, rarePart: 3 },
+  },
+  quantum_shield: {
+    id: 'quantum_shield',
+    name: '量子力场护盾发生器',
+    desc: '全门防御受击减伤 -25%，封闭期内缓慢自动恢复外闸与隔离闸护盾耐久（+4 HP/s）',
+    cost: { scrap: 75, electronics: 18, core: 6, rarePart: 4 },
+  },
+  orbital_relay: {
+    id: 'orbital_relay',
+    name: '轨道微脉冲火力中继',
+    desc: '全基地自动化炮塔、房顶激光炮、无人机与室内哨塔火力伤害 +35%',
+    cost: { scrap: 85, electronics: 22, core: 8, rarePart: 5 },
+  },
+};
+
+export interface InteriorDefenseDef {
+  id: InteriorDefenseKind;
+  name: string;
+  desc: string;
+  cost: Partial<Resources>;
+  powerW: number;
+  maxHp: number;
+  range: number;
+  cd: number;
+  dmg: number;
+}
+
+export const INTERIOR_DEFENSES: Record<InteriorDefenseKind, InteriorDefenseDef> = {
+  auto_sentry: {
+    id: 'auto_sentry',
+    name: '室内脉冲自动哨塔',
+    desc: '自动点射闯入 0F 室内的丧尸与掠夺者（射程 320px，耗电 8W）',
+    cost: { scrap: 24, electronics: 6 },
+    powerW: 8,
+    maxHp: 220,
+    range: 320,
+    cd: 0.45,
+    dmg: 26,
+  },
+  laser_tripwire: {
+    id: 'laser_tripwire',
+    name: '室内高能激光绊雷',
+    desc: '高伤灼烧并定身越过点位的入侵目标（耗电 4W）',
+    cost: { scrap: 18, electronics: 5 },
+    powerW: 4,
+    maxHp: 180,
+    range: 36,
+    cd: 1.4,
+    dmg: 48,
+  },
+  tesla_coil: {
+    id: 'tesla_coil',
+    name: '室内高压电弧塔',
+    desc: '同时电击附近至多 3 名室内入侵者（范围 155px，耗电 10W）',
+    cost: { scrap: 28, electronics: 8, core: 1 },
+    powerW: 10,
+    maxHp: 240,
+    range: 155,
+    cd: 0.9,
+    dmg: 22,
+  },
+  steel_barricade: {
+    id: 'steel_barricade',
+    name: '室内液压防暴拒马',
+    desc: '零功耗硬阻隔室内通道，强行挡住入侵敌人推进（耐久 420）',
+    cost: { scrap: 20 },
+    powerW: 0,
+    maxHp: 420,
+    range: 28,
+    cd: 0,
+    dmg: 0,
+  },
+};
+
+export const DECOR_ITEMS: Record<
+  DecorItemId,
+  { id: DecorItemId; name: string; desc: string; cost: Partial<Resources> }
+> = {
+  warm_rugs: {
+    id: 'warm_rugs',
+    name: '双层防潮暖绒地毯',
+    desc: '铺设于生活与指挥通道，室内精神压力恢复速度 +25%',
+    cost: { scrap: 16, gold: 40 },
+  },
+  aquarium_wall: {
+    id: 'aquarium_wall',
+    name: '恒温微光生态鱼缸墙',
+    desc: '观赏鱼群与柔和蓝绿光景，室内精神压力恢复速度 +35%',
+    cost: { scrap: 26, electronics: 6, gold: 60 },
+  },
+  coffee_bar: {
+    id: 'coffee_bar',
+    name: '热饮补给咖啡吧台',
+    desc: '提供热饮提神，亲自检修维护设备所需体力消耗 -3',
+    cost: { scrap: 20, electronics: 4, gold: 50 },
+  },
+  bookshelf_lounge: {
+    id: 'bookshelf_lounge',
+    name: '实木书柜与黑胶留声机',
+    desc: '室内精神压力恢复 +30%，且已救遇难者自动维护效率 +15%',
+    cost: { scrap: 22, gold: 70 },
   },
 };
 

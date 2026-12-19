@@ -1,7 +1,7 @@
 import type { AssetRegistry } from '../assets/manifest';
 import { ROOMS, UNDERGROUND_FLOORS, WEAPONS, WORLD } from '../core/constants';
 import { computeIntruderAlert } from '../core/simulation';
-import type { GameState, RoomSlot, UndergroundFloorId, Zombie } from '../core/types';
+import type { DecorItemId, GameState, Raider, RoomSlot, UndergroundFloorId, Zombie } from '../core/types';
 import {
   drawArticulatedPlayer,
   drawArticulatedZombie,
@@ -147,6 +147,7 @@ export class WorldRenderer {
     this.drawShelterFloors(ctx, state);
     this.drawSafeHouseAtmosphere(ctx, state);
     this.drawGatesAndShaft(ctx, state);
+    this.drawInteriorDefenses(ctx, state);
     this.drawRooftopDefenses(ctx, state);
     this.drawCombatEntities(ctx, state);
     this.drawParticles(ctx);
@@ -349,22 +350,64 @@ export class WorldRenderer {
       }
     });
 
+    // Expedition landmarks at -1680 (Military Bastion) and -2120 (Bio Research Dome)
+    ctx.save();
+    // Military Bastion at -1680
+    ctx.fillStyle = '#1f2937';
+    ctx.fillRect(-1770, -138, 180, 138);
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(-1770, -138, 180, 138);
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(-1782, -148, 204, 12);
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(-1628, -210, 6, 62); // Radio mast
+    if (Math.sin(state.elapsedTime * 4) > 0) {
+      ctx.fillStyle = '#f59e0b';
+      ctx.beginPath();
+      ctx.arc(-1625, -213, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#f59e0b';
+    ctx.font = 'bold 11px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('🎖 废弃军事前哨地标', -1680, -162);
+
+    // Bio-Research Lab Dome at -2120
+    ctx.fillStyle = '#172536';
+    ctx.beginPath();
+    ctx.arc(-2120, -16, 102, Math.PI, 0);
+    ctx.lineTo(-2018, 0);
+    ctx.lineTo(-2222, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(34, 211, 238, 0.25)';
+    ctx.fillRect(-2168, -94, 26, 64);
+    ctx.fillRect(-2102, -94, 26, 64);
+    ctx.fillStyle = '#67e8f9';
+    ctx.fillText('🧪 旧世生化研究所穹顶', -2120, -132);
+    ctx.restore();
+
     // Loot nodes (storefronts & supply crates)
     for (const node of state.lootNodes) {
-      ctx.fillStyle = node.lootedThisWindow ? '#1e293b' : '#293548';
+      const isExp = Boolean(node.isExpedition);
+      ctx.fillStyle = node.lootedThisWindow ? '#1e293b' : isExp ? '#2a2240' : '#293548';
       ctx.fillRect(node.x - 42, -96, 84, 96);
-      ctx.strokeStyle = node.lootedThisWindow ? '#334155' : '#f59e0b';
+      ctx.strokeStyle = node.lootedThisWindow ? '#334155' : isExp ? '#c084fc' : '#f59e0b';
       ctx.lineWidth = 2;
       ctx.strokeRect(node.x - 42, -96, 84, 96);
 
-      ctx.fillStyle = node.lootedThisWindow ? '#64748b' : '#fef3c7';
+      ctx.fillStyle = node.lootedThisWindow ? '#64748b' : isExp ? '#e9d5ff' : '#fef3c7';
       ctx.font = '12px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(node.label, node.x, -106);
+      ctx.fillText(isExp ? `★ ${node.label}` : node.label, node.x, -106);
 
       if (!node.lootedThisWindow) {
-        ctx.fillStyle = '#f59e0b';
-        ctx.fillText('[E] 搜刮', node.x, -44);
+        ctx.fillStyle = isExp ? '#c084fc' : '#f59e0b';
+        ctx.fillText(isExp ? '[E] 支线探索' : '[E] 搜刮', node.x, -44);
         if (node.progress > 0) {
           ctx.fillStyle = 'rgba(15,23,42,0.85)';
           ctx.fillRect(node.x - 32, -32, 64, 8);
@@ -417,20 +460,128 @@ export class WorldRenderer {
     const blackout = state.shelter.blackout;
     const emergencyFlicker = blackout && Math.sin(state.elapsedTime * 8) > 0;
 
+    const lightingTheme = state.shelter.decor?.lightingTheme ?? 'tactical';
+    const unlockedDecor: Partial<Record<DecorItemId, boolean>> = state.shelter.decor?.unlocked ?? {};
+
     // 0F interior wall
-    ctx.fillStyle = blackout ? '#1b0d12' : '#131d29';
+    ctx.fillStyle = blackout
+      ? '#1b0d12'
+      : lightingTheme === 'warm_home'
+        ? '#1f1916'
+        : lightingTheme === 'emerald_bio'
+          ? '#10201b'
+          : '#131d29';
     ctx.fillRect(0, -180, 1200, 180);
 
     // Subtle interior light pools
     if (!blackout) {
-      const zeroGlow = ctx.createRadialGradient(780, -110, 20, 780, -80, 420);
-      zeroGlow.addColorStop(0, 'rgba(56, 189, 248, 0.14)');
-      zeroGlow.addColorStop(1, 'rgba(19, 29, 41, 0)');
+      const zeroGlow = ctx.createRadialGradient(640, -110, 24, 640, -80, 520);
+      if (lightingTheme === 'warm_home') {
+        zeroGlow.addColorStop(0, 'rgba(251, 146, 60, 0.22)');
+        zeroGlow.addColorStop(1, 'rgba(31, 25, 22, 0)');
+      } else if (lightingTheme === 'emerald_bio') {
+        zeroGlow.addColorStop(0, 'rgba(52, 211, 153, 0.18)');
+        zeroGlow.addColorStop(1, 'rgba(16, 32, 27, 0)');
+      } else {
+        zeroGlow.addColorStop(0, 'rgba(56, 189, 248, 0.14)');
+        zeroGlow.addColorStop(1, 'rgba(19, 29, 41, 0)');
+      }
       ctx.fillStyle = zeroGlow;
       ctx.fillRect(0, -180, 1200, 180);
     } else if (emergencyFlicker) {
       ctx.fillStyle = 'rgba(220, 38, 38, 0.14)';
       ctx.fillRect(0, -180, 1200, 180);
+    }
+
+    // Crafted interior shelter decor (behind stations & characters)
+    if (unlockedDecor.warm_rugs) {
+      ctx.save();
+      ctx.fillStyle = '#7f1d1d';
+      ctx.fillRect(720, -6, 360, 6);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(726, -5, 348, 2);
+      ctx.restore();
+    }
+    if (unlockedDecor.aquarium_wall) {
+      ctx.save();
+      ctx.fillStyle = blackout ? '#0f172a' : '#0c4a6e';
+      ctx.fillRect(390, -134, 128, 64);
+      ctx.strokeStyle = blackout ? '#334155' : '#38bdf8';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(390, -134, 128, 64);
+      if (!blackout) {
+        const tankGlow = ctx.createRadialGradient(454, -102, 6, 454, -102, 74);
+        tankGlow.addColorStop(0, 'rgba(34, 211, 238, 0.25)');
+        tankGlow.addColorStop(1, 'rgba(34, 211, 238, 0)');
+        ctx.fillStyle = tankGlow;
+        ctx.fillRect(380, -142, 148, 82);
+        // Animated fish & rising bubbles
+        for (let f = 0; f < 4; f++) {
+          const fx = 406 + ((Math.sin(state.elapsedTime * (1.1 + f * 0.25) + f * 1.7) * 0.5 + 0.5) * 92);
+          const fy = -120 + f * 11 + Math.sin(state.elapsedTime * 2.5 + f) * 2.5;
+          ctx.fillStyle = f % 2 === 0 ? '#fb923c' : '#fde047';
+          ctx.fillRect(fx, fy, 7, 3.5);
+        }
+        ctx.fillStyle = 'rgba(186, 230, 253, 0.65)';
+        for (let b = 0; b < 5; b++) {
+          const bx = 408 + b * 22;
+          const by = -76 - ((state.elapsedTime * 16 + b * 13) % 52);
+          ctx.fillRect(bx, by, 2, 2);
+        }
+      }
+      ctx.fillStyle = '#bae6fd';
+      ctx.font = '10px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('🐠 生态水族壁', 454, -140);
+      ctx.restore();
+    }
+    if (unlockedDecor.coffee_bar) {
+      ctx.save();
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(884, -38, 60, 38);
+      ctx.fillStyle = '#92400e';
+      ctx.fillRect(880, -42, 68, 6);
+      ctx.fillStyle = '#d97706';
+      ctx.fillRect(896, -62, 26, 20);
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(928, -50, 8, 8);
+      if (!blackout) {
+        ctx.strokeStyle = 'rgba(254, 243, 199, 0.5)';
+        ctx.lineWidth = 1.5;
+        const sway = Math.sin(state.elapsedTime * 3.5) * 3;
+        ctx.beginPath();
+        ctx.moveTo(932, -52);
+        ctx.quadraticCurveTo(932 + sway, -64, 932 - sway * 0.5, -76);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#fed7aa';
+      ctx.font = '10px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('☕ 研磨咖啡吧', 914, -70);
+      ctx.restore();
+    }
+    if (unlockedDecor.bookshelf_lounge) {
+      ctx.save();
+      ctx.fillStyle = '#451a03';
+      ctx.fillRect(1046, -104, 64, 104);
+      ctx.strokeStyle = '#78350f';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(1046, -104, 64, 104);
+      const spineColors = ['#ef4444', '#38bdf8', '#fbbf24', '#34d399', '#a78bfa', '#fb7185'];
+      for (let row = 0; row < 3; row++) {
+        const sy = -98 + row * 28;
+        ctx.fillStyle = '#78350f';
+        ctx.fillRect(1048, sy + 20, 60, 3);
+        for (let b = 0; b < 6; b++) {
+          ctx.fillStyle = spineColors[(row + b) % spineColors.length];
+          ctx.fillRect(1052 + b * 9, sy + 4, 6, 16);
+        }
+      }
+      ctx.fillStyle = '#fde68a';
+      ctx.font = '10px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('📚 书架阅览角', 1078, -110);
+      ctx.restore();
     }
 
     // 0F Stations
@@ -551,6 +702,21 @@ export class WorldRenderer {
         warmGlow.addColorStop(1, 'rgba(0,0,0,0)');
         ctx.fillStyle = warmGlow;
         ctx.fillRect(0, yTop, 1200, WORLD.FLOOR_HEIGHT);
+
+        if (lightingTheme === 'warm_home') {
+          ctx.fillStyle = 'rgba(251, 146, 60, 0.06)';
+          ctx.fillRect(0, yTop, 1200, WORLD.FLOOR_HEIGHT);
+        } else if (lightingTheme === 'emerald_bio') {
+          ctx.fillStyle = 'rgba(52, 211, 153, 0.06)';
+          ctx.fillRect(0, yTop, 1200, WORLD.FLOOR_HEIGHT);
+        }
+      }
+
+      if (floor === 'B3' && unlockedDecor.warm_rugs) {
+        ctx.fillStyle = '#7f1d1d';
+        ctx.fillRect(220, yBottom - 6, 820, 6);
+        ctx.fillStyle = '#f59e0b';
+        ctx.fillRect(230, yBottom - 5, 800, 2);
       }
 
       ctx.fillStyle = blackout ? '#94a3b8' : '#cbd5e1';
@@ -809,15 +975,26 @@ export class WorldRenderer {
 
     // 3. Warm overhead shelter pendant light cones (cozy oasis vs cold apocalypse)
     if (!blackout) {
+      const lightingTheme = state.shelter.decor?.lightingTheme ?? 'tactical';
       const lampXs = [190, 460, 720, WORLD.COT_X];
       for (const lx of lampXs) {
         const isCot = lx === WORLD.COT_X;
         const radius = isCot ? 210 : 175;
         const glow = ctx.createRadialGradient(lx, -165, 6, lx, -75, radius);
         if (sealedPowered) {
-          glow.addColorStop(0, isCot ? 'rgba(253, 186, 116, 0.24)' : 'rgba(251, 191, 36, 0.16)');
-          glow.addColorStop(0.55, isCot ? 'rgba(245, 158, 11, 0.08)' : 'rgba(245, 158, 11, 0.04)');
-          glow.addColorStop(1, 'rgba(245, 158, 11, 0)');
+          if (lightingTheme === 'warm_home') {
+            glow.addColorStop(0, 'rgba(251, 146, 60, 0.28)');
+            glow.addColorStop(0.55, 'rgba(245, 158, 11, 0.11)');
+            glow.addColorStop(1, 'rgba(245, 158, 11, 0)');
+          } else if (lightingTheme === 'emerald_bio') {
+            glow.addColorStop(0, 'rgba(52, 211, 153, 0.22)');
+            glow.addColorStop(0.55, 'rgba(16, 185, 129, 0.08)');
+            glow.addColorStop(1, 'rgba(16, 185, 129, 0)');
+          } else {
+            glow.addColorStop(0, isCot ? 'rgba(253, 186, 116, 0.24)' : 'rgba(251, 191, 36, 0.16)');
+            glow.addColorStop(0.55, isCot ? 'rgba(245, 158, 11, 0.08)' : 'rgba(245, 158, 11, 0.04)');
+            glow.addColorStop(1, 'rgba(245, 158, 11, 0)');
+          }
         } else {
           glow.addColorStop(0, 'rgba(248, 113, 113, 0.11)');
           glow.addColorStop(1, 'rgba(248, 113, 113, 0)');
@@ -1235,14 +1412,19 @@ export class WorldRenderer {
       this.drawZombie(ctx, state, z);
     }
 
+    // Raiders (human marauders)
+    for (const r of state.raiders ?? []) {
+      this.drawRaider(ctx, state, r);
+    }
+
     // Player
     this.drawPlayer(ctx, state);
 
     // Projectiles, Laser Beams & Tracers
     for (const p of state.projectiles) {
-      ctx.fillStyle = WEAPONS[p.weapon].color;
+      ctx.fillStyle = p.owner === 'enemy' ? '#ef4444' : WEAPONS[p.weapon].color;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, p.weapon === 'pulse' ? 4 : 2.5, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, p.owner === 'enemy' ? 3 : p.weapon === 'pulse' ? 4 : 2.5, 0, Math.PI * 2);
       ctx.fill();
     }
     for (const beam of state.laserBeams ?? []) {
@@ -1592,6 +1774,162 @@ export class WorldRenderer {
     ctx.beginPath();
     ctx.arc(0, 6, 3.5, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
+  }
+
+  private drawInteriorDefenses(ctx: CanvasRenderingContext2D, state: GameState): void {
+    const slots = state.shelter.interiorDefenses ?? [];
+    const powered = !state.shelter.blackout;
+    const hasOrbital = Boolean(state.tech.modules.orbital_relay);
+
+    for (const slot of slots) {
+      if (!slot.kind || slot.hp <= 0) {
+        ctx.save();
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(slot.x - 16, -6, 32, 6);
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+        ctx.setLineDash([3, 3]);
+        ctx.strokeRect(slot.x - 16, -34, 32, 28);
+        ctx.setLineDash([]);
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.55)';
+        ctx.font = '9px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(slot.id, slot.x, -12);
+        ctx.restore();
+        continue;
+      }
+
+      ctx.save();
+      if (slot.kind === 'auto_sentry') {
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(slot.x - 10, -28, 20, 28);
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(slot.x - 14, -44, 28, 16);
+        ctx.fillStyle = powered ? (hasOrbital ? '#a855f7' : '#38bdf8') : '#64748b';
+        ctx.fillRect(slot.x - 24, -40, 14, 5);
+        if (powered) {
+          ctx.beginPath();
+          ctx.arc(slot.x, -36, 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (slot.kind === 'laser_tripwire') {
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(slot.x - 14, -26, 6, 26);
+        ctx.fillRect(slot.x + 8, -26, 6, 26);
+        if (powered) {
+          ctx.strokeStyle = 'rgba(244, 63, 94, 0.9)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(slot.x - 11, -20);
+          ctx.lineTo(slot.x + 11, -20);
+          ctx.stroke();
+        }
+      } else if (slot.kind === 'tesla_coil') {
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(slot.x - 11, -22, 22, 22);
+        ctx.fillStyle = '#64748b';
+        ctx.fillRect(slot.x - 5, -52, 10, 32);
+        ctx.fillStyle = '#b45309';
+        ctx.fillRect(slot.x - 10, -44, 20, 4);
+        ctx.fillRect(slot.x - 10, -34, 20, 4);
+        ctx.fillStyle = powered ? (hasOrbital ? '#e879f9' : '#38bdf8') : '#475569';
+        ctx.beginPath();
+        ctx.arc(slot.x, -56, 7, 0, Math.PI * 2);
+        ctx.fill();
+        if (powered && Math.sin(state.elapsedTime * 19 + slot.x) > 0.2) {
+          ctx.strokeStyle = '#a5f3fc';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(slot.x, -56);
+          ctx.lineTo(slot.x + Math.sin(state.elapsedTime * 37) * 18, -68);
+          ctx.stroke();
+        }
+      } else if (slot.kind === 'steel_barricade') {
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(slot.x - 14, -56, 28, 56);
+        ctx.strokeStyle = '#f59e0b';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(slot.x - 10, -8);
+        ctx.lineTo(slot.x + 10, -24);
+        ctx.moveTo(slot.x - 10, -26);
+        ctx.lineTo(slot.x + 10, -42);
+        ctx.stroke();
+      }
+
+      // Interior defense HP + Fatigue bars
+      const hpRatio = Math.max(0, Math.min(1, slot.hp / Math.max(1, slot.maxHp)));
+      ctx.fillStyle = 'rgba(0,0,0,0.65)';
+      ctx.fillRect(slot.x - 16, -68, 32, 4);
+      ctx.fillStyle = '#34d399';
+      ctx.fillRect(slot.x - 16, -68, 32 * hpRatio, 4);
+      if (slot.kind !== 'steel_barricade') {
+        const fatRatio = Math.max(0, Math.min(1, slot.fatigue / 100));
+        ctx.fillStyle = 'rgba(0,0,0,0.65)';
+        ctx.fillRect(slot.x - 16, -63, 32, 3);
+        ctx.fillStyle = slot.fatigue > 70 ? '#ef4444' : '#facc15';
+        ctx.fillRect(slot.x - 16, -63, 32 * fatRatio, 3);
+      }
+      ctx.restore();
+    }
+  }
+
+  private drawRaider(ctx: CanvasRenderingContext2D, state: GameState, r: Raider): void {
+    const stride = Math.sin(r.animPhase ?? 0) * (Math.abs(r.vx) > 5 ? 7 : 1);
+    const facing = state.player.x >= r.x ? 1 : -1;
+    const isBreacher = r.kind === 'breacher';
+
+    ctx.save();
+    // Ground shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.beginPath();
+    ctx.ellipse(r.x, 0, 14, 4, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Articulated legs
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(r.x - 6 + stride * 0.5, -24, 5, 24);
+    ctx.fillRect(r.x + 1 - stride * 0.5, -24, 5, 24);
+
+    // Coat / armor torso
+    ctx.fillStyle = (r.hurtTimer ?? 0) > 0 ? '#fca5a5' : isBreacher ? '#7c2d12' : '#334155';
+    ctx.fillRect(r.x - 10, -56, 20, 34);
+    ctx.strokeStyle = isBreacher ? '#fb923c' : '#94a3b8';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(r.x - 10, -56, 20, 34);
+
+    // Explosive backpack for breacher
+    if (isBreacher) {
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(r.x - facing * 13 - 3, -52, 7, 18);
+      if (Math.sin(state.elapsedTime * 10) > 0) {
+        ctx.fillStyle = '#fde047';
+        ctx.fillRect(r.x - facing * 13 - 1, -50, 3, 3);
+      }
+    }
+
+    // Hooded head & red night-vision visor
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.arc(r.x, -66, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(r.x + facing * 2, -68, facing * 5, 3);
+
+    // Held rifle / launcher
+    ctx.fillStyle = '#111827';
+    ctx.fillRect(r.x + facing * 4, -50, facing * 18, 4);
+
+    // HP bar + hostile tag
+    const hpRatio = Math.max(0, Math.min(1, r.hp / Math.max(1, r.maxHp)));
+    ctx.fillStyle = 'rgba(0,0,0,0.75)';
+    ctx.fillRect(r.x - 18, -82, 36, 4);
+    ctx.fillStyle = '#fb923c';
+    ctx.fillRect(r.x - 18, -82, 36 * hpRatio, 4);
+    ctx.fillStyle = isBreacher ? '#fdba74' : '#fca5a5';
+    ctx.font = 'bold 10px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(isBreacher ? '💣 爆破掠夺者' : '🏴‍☠️ 枪手掠夺者', r.x, -88);
     ctx.restore();
   }
 

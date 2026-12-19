@@ -1,7 +1,9 @@
 import {
   BLUEPRINTS,
+  DECOR_ITEMS,
   DEFENSE_TIERS,
   FLOOR_EXCAVATE_COST,
+  INTERIOR_DEFENSES,
   MODULES,
   MOUNTAIN_MIGRATION_COST,
   ROOMS,
@@ -17,9 +19,12 @@ import { computeIntruderAlert, computeShelterMetrics, getFacilityEfficiency } fr
 import type {
   ActionResult,
   BlueprintId,
+  DecorItemId,
   DefenseFatigueKey,
   DefenseUpgradeId,
   GameState,
+  InteriorDefenseKind,
+  LightingTheme,
   ModuleId,
   Resources,
   RoomType,
@@ -46,12 +51,18 @@ export interface HudCallbacks {
   onAssignSurvivor: (survivorId: string, role: SurvivorRole) => ActionResult;
   onMigrateMountain: () => ActionResult;
   onSpawnBossTest: () => ActionResult;
+  onSpawnRaiderTest: () => ActionResult;
   onBuildRoom: (slotId: string, room: RoomType) => ActionResult;
   onDemolishRoom: (slotId: string) => ActionResult;
   onToggleRoom: (slotId: string) => ActionResult;
   onMaintainRoom: (slotId: string) => ActionResult;
   onMaintainDefense: (key: DefenseFatigueKey) => ActionResult;
   onMaintainAll: () => ActionResult;
+  onDeployInteriorDefense: (slotId: string, kind: InteriorDefenseKind) => ActionResult;
+  onRepairInteriorDefense: (slotId: string) => ActionResult;
+  onDismantleInteriorDefense: (slotId: string) => ActionResult;
+  onUnlockDecor: (id: DecorItemId) => ActionResult;
+  onSetLightingTheme: (theme: LightingTheme) => ActionResult;
   onRescueTestSurvivor: () => ActionResult;
   onCraftWeapon: (id: BlueprintId) => ActionResult;
   onCraftSupplies: (kind: 'ammo' | 'smoke' | 'barricade' | 'wire_trap' | 'electronics') => ActionResult;
@@ -211,7 +222,19 @@ export class HudManager {
           this.lastModalKey = '';
           return;
         }
-      }
+      } else if (action === 'spawn-raider-test') {
+        res = this.cb.onSpawnRaiderTest();
+        if (res.ok) {
+          this.lastModalKey = '';
+          return;
+        }
+      } else if (action === 'deploy-interior') {
+        const [slotId, kind] = arg.split(':');
+        res = this.cb.onDeployInteriorDefense(slotId, kind as InteriorDefenseKind);
+      } else if (action === 'repair-interior') res = this.cb.onRepairInteriorDefense(arg);
+      else if (action === 'dismantle-interior') res = this.cb.onDismantleInteriorDefense(arg);
+      else if (action === 'unlock-decor') res = this.cb.onUnlockDecor(arg as DecorItemId);
+      else if (action === 'set-lighting') res = this.cb.onSetLightingTheme(arg as LightingTheme);
       else if (action === 'open-brain') {
         this.modalMessage = '';
         this.cb.onOpenModal('brain', null);
@@ -367,8 +390,13 @@ export class HudManager {
     const fatiguedRooms = state.shelter.slots.filter((s) => s.room && (s.fatigue ?? 0) >= 70).length;
     const shutdownRooms = state.shelter.slots.filter((s) => s.room && (s.fatigue ?? 0) >= 100).length;
     const defFatigueVals = Object.values(state.shelter.defenseFatigue ?? {});
-    const fatiguedDefs = defFatigueVals.filter((v) => v >= 70).length;
-    const shutdownDefs = defFatigueVals.filter((v) => v >= 100).length;
+    const intDefVals = (state.shelter.interiorDefenses ?? [])
+      .filter((d) => d.kind !== null)
+      .map((d) => d.fatigue ?? 0);
+    const fatiguedDefs =
+      defFatigueVals.filter((v) => v >= 70).length + intDefVals.filter((v) => v >= 70).length;
+    const shutdownDefs =
+      defFatigueVals.filter((v) => v >= 100).length + intDefVals.filter((v) => v >= 100).length;
     const totalDown = shutdownRooms + shutdownDefs;
     const totalWarn = fatiguedRooms + fatiguedDefs;
     this.elFatigue.textContent =
@@ -388,7 +416,11 @@ export class HudManager {
     this.elFood.textContent = Number.isFinite(metrics.netDaysFood)
       ? `${state.resources.food.toFixed(1)} (${metrics.netDaysFood.toFixed(1)}天)`
       : `${state.resources.food.toFixed(1)} (自给自足)`;
-    this.elZombies.textContent = String(state.zombies.length);
+    const extRaidersAll = (state.raiders ?? []).filter((r) => r.hp > 0);
+    this.elZombies.textContent =
+      extRaidersAll.length > 0
+        ? `${state.zombies.length} 丧尸 / ${extRaidersAll.length} 掠夺`
+        : String(state.zombies.length);
 
     this.elScrap.textContent = String(Math.floor(state.resources.scrap));
     this.elElec.textContent = String(Math.floor(state.resources.electronics));
@@ -405,13 +437,16 @@ export class HudManager {
     this.elGoalList.textContent = `目标进度：${cDay5} 第5天尸潮  ${cVein} 岩脉勘探  ${cSelf} 水粮电自洽`;
 
     const extZombies = state.zombies.filter((z) => z.hp > 0 && z.x < 0);
+    const extRaiders = extRaidersAll.filter((r) => r.x < 0);
     const fieldSurvs =
       state.phase === 'window' ? (state.survivors ?? []).filter((s) => !s.rescued) : [];
     this.elRadarStatus.textContent = extZombies.some((z) => z.tier === 'boss')
       ? '👑 领主逼近!'
-      : extZombies.length > 0
-        ? `外围 ${extZombies.length} 目标`
-        : '安全静默';
+      : extRaiders.length > 0
+        ? `🏴‍☠️ ${extRaiders.length} 掠夺者 / ${extZombies.length} 丧尸`
+        : extZombies.length > 0
+          ? `外围 ${extZombies.length} 目标`
+          : '安全静默';
     const radarDots: string[] = [];
     for (const z of extZombies) {
       const pct = Math.max(2, Math.min(93, ((z.x - WORLD.EXTERIOR_MIN_X) / Math.abs(WORLD.EXTERIOR_MIN_X)) * 93));
@@ -424,6 +459,10 @@ export class HudManager {
               ? 'z-spec'
               : 'z-std';
       radarDots.push(`<span class="radar-dot ${cls}" style="left:${pct.toFixed(1)}%"></span>`);
+    }
+    for (const r of extRaiders) {
+      const pct = Math.max(2, Math.min(93, ((r.x - WORLD.EXTERIOR_MIN_X) / Math.abs(WORLD.EXTERIOR_MIN_X)) * 93));
+      radarDots.push(`<span class="radar-dot r-raider" style="left:${pct.toFixed(1)}%"></span>`);
     }
     for (const s of fieldSurvs) {
       const pct = Math.max(2, Math.min(93, ((s.fieldX - WORLD.EXTERIOR_MIN_X) / Math.abs(WORLD.EXTERIOR_MIN_X)) * 93));
@@ -552,9 +591,15 @@ export class HudManager {
     ].map((v) => (v ? '1' : '0')).join('');
     const slotsKey = state.shelter.slots.map((s) => `${s.room ?? '-'}:${s.enabled ? 1 : 0}:${Math.round(s.fatigue ?? 0)}`).join(',');
     const defFatKey = Object.values(state.shelter.defenseFatigue ?? {}).map((v) => Math.round(v)).join(',');
+    const intDefKey = (state.shelter.interiorDefenses ?? [])
+      .map((d) => `${d.kind ?? '-'}:${Math.round(d.hp)}:${Math.round(d.fatigue)}`)
+      .join(',');
+    const decorKey = `${state.shelter.decor?.lightingTheme ?? 'tactical'}:${(Object.keys(DECOR_ITEMS) as DecorItemId[])
+      .filter((k) => state.shelter.decor?.unlocked?.[k])
+      .join(',')}`;
     const intelKey = ZOMBIE_TIERS.map((t) => `${state.intel?.[t]?.kills ?? 0}:${state.intel?.[t]?.analyzed ? 1 : 0}`).join(',');
     const survKey = (state.survivors ?? []).map((s) => `${s.rescued ? 1 : 0}:${s.role}:${s.taskText ?? ''}`).join(',');
-    const modalKey = `${state.activeModal}:${state.gameOverReason ?? ''}:${state.activeBuildSlotId ?? ''}:${this.modalMessage}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${Math.floor(state.resources.gold)}:${Math.floor(state.resources.ammo)}:${Math.floor(state.player.stamina)}:${floorsKey}:${excModsKey}:${slotsKey}:${defFatKey}:${intelKey}:${survKey}:${Boolean(state.shelter.mountainFortressMigrated)}:${state.shelter.turretBuilt}:${state.shelter.turretLevel}:${state.shelter.outerGateLevel}:${state.shelter.isolationGateLevel}:${state.shelter.shockGridLevel}:${state.shelter.rooftopLaserLevel}:${state.shelter.droneLevel}:${state.tech.modules.aerial_defense}:${state.tech.modules.turret_isolation}:${state.tech.modules.mountain_vein}:${state.shelter.isolationGateOpen}`;
+    const modalKey = `${state.activeModal}:${state.gameOverReason ?? ''}:${state.activeBuildSlotId ?? ''}:${this.modalMessage}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${Math.floor(state.resources.gold)}:${Math.floor(state.resources.ammo)}:${Math.floor(state.player.stamina)}:${floorsKey}:${excModsKey}:${slotsKey}:${defFatKey}:${intDefKey}:${decorKey}:${intelKey}:${survKey}:${Boolean(state.shelter.mountainFortressMigrated)}:${state.shelter.turretBuilt}:${state.shelter.turretLevel}:${state.shelter.outerGateLevel}:${state.shelter.isolationGateLevel}:${state.shelter.shockGridLevel}:${state.shelter.rooftopLaserLevel}:${state.shelter.droneLevel}:${state.tech.modules.aerial_defense}:${state.tech.modules.turret_isolation}:${state.tech.modules.mountain_vein}:${Boolean(state.tech.modules.quantum_shield)}:${Boolean(state.tech.modules.orbital_relay)}:${state.shelter.isolationGateOpen}`;
     if (modalKey === this.lastModalKey) return;
     this.lastModalKey = modalKey;
 
@@ -700,11 +745,34 @@ export class HudManager {
       })
       .join('');
 
+    const curTheme = state.shelter.decor?.lightingTheme ?? 'tactical';
+    const themeOptions: Array<{ id: LightingTheme; label: string }> = [
+      { id: 'tactical', label: '💡 冷青战术灯效' },
+      { id: 'warm_home', label: '🧡 暖橘归家灯效' },
+      { id: 'emerald_bio', label: '💚 柔绿生态微光' },
+    ];
+    const themeBtnsHtml = themeOptions
+      .map(
+        (t) => `<button class="btn ${curTheme === t.id ? 'btn-cyan' : 'btn-ghost'}" data-action="set-lighting" data-arg="${t.id}">${t.label}${curTheme === t.id ? '（当前）' : ''}</button>`,
+      )
+      .join('');
+    const decorHtml = (Object.values(DECOR_ITEMS) as Array<(typeof DECOR_ITEMS)[DecorItemId]>)
+      .map((item) => {
+        const owned = Boolean(state.shelter.decor?.unlocked?.[item.id]);
+        return `<div class="card-item">
+          <div><strong>${item.name}</strong><p>${item.desc}</p></div>
+          <div class="card-cost">${owned ? '已在避难所温馨落地' : formatCost(item.cost)}</div>
+          <button class="btn ${owned ? 'btn-ghost' : 'btn-amber'}" data-action="unlock-decor" data-arg="${item.id}" ${owned ? 'disabled' : ''}>${owned ? '已布置' : '建造软装'}</button>
+        </div>`;
+      })
+      .join('');
+
     return `
       <div class="modal-head">
         <h2>废料解析智脑台</h2>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button class="btn btn-danger" data-action="spawn-boss-test">⚔ 领主尸潮测试</button>
+          <button class="btn btn-danger" data-action="spawn-raider-test">🏴‍☠️ 掠夺者突袭测试</button>
           <button class="btn btn-amber" data-action="grant-test">🧪 测试补给（补满全资源）</button>
           <button class="btn" data-action="close-modal">关闭 [Esc]</button>
         </div>
@@ -728,6 +796,13 @@ export class HudManager {
           <button class="btn btn-amber" data-action="rescue-test">📡 搜救接引最近遇难者（测试）</button>
         </div>
         <div class="cards-grid">${survivorsHtml}</div>
+      </div>
+      <div class="modal-section">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+          <h3 style="margin:0;">六、避难所温馨软装与氛围灯光定制</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">${themeBtnsHtml}</div>
+        </div>
+        <div class="cards-grid">${decorHtml}</div>
       </div>
     `;
   }
@@ -918,6 +993,34 @@ export class HudManager {
       })
       .join('');
 
+    const interiorDefHtml = (state.shelter.interiorDefenses ?? [])
+      .map((slot) => {
+        const zone = slot.x < WORLD.ISOLATION_GATE_X ? '左侧缓冲区' : '右侧核心防区';
+        if (!slot.kind) {
+          const btns = (Object.values(INTERIOR_DEFENSES) as Array<(typeof INTERIOR_DEFENSES)[InteriorDefenseKind]>)
+            .map(
+              (def) => `<button class="btn btn-cyan" data-action="deploy-interior" data-arg="${slot.id}:${def.id}">${def.name} (${formatCost(def.cost)})</button>`,
+            )
+            .join('');
+          return `<div class="card-item">
+            <div><strong>${slot.id}（x=${slot.x} · ${zone}）</strong><p>空置室内纵深防线槽位，可选部署哨塔 / 绊雷 / 电弧塔 / 拒马。</p></div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">${btns}</div>
+          </div>`;
+        }
+        const def = INTERIOR_DEFENSES[slot.kind];
+        const fat = Math.round(slot.fatigue ?? 0);
+        const effPct = Math.round(getFacilityEfficiency(fat) * 100);
+        return `<div class="card-item">
+          <div><strong>${slot.id} · ${def.name}（${zone}）</strong><p>${def.desc}</p></div>
+          <div class="card-cost">耐久 ${Math.round(slot.hp)}/${slot.maxHp} · 疲劳 ${fat}% (效率 ${effPct}%) · 功耗 ${def.powerW}W</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn btn-amber" data-action="repair-interior" data-arg="${slot.id}" ${slot.hp >= slot.maxHp && fat < 1 ? 'disabled' : ''}>🔧 修缮维护</button>
+            <button class="btn btn-danger" data-action="dismantle-interior" data-arg="${slot.id}">拆除返50%</button>
+          </div>
+        </div>`;
+      })
+      .join('');
+
     return `
       <div class="modal-head">
         <h2>防御部署 · 工坊制造与防线升级</h2>
@@ -935,6 +1038,10 @@ export class HudManager {
       <div class="modal-section">
         <h3>基地防御武器与设施升级（闸门 / 电网 / 房顶激光炮 / 无人机）</h3>
         <div class="cards-grid">${upgradeGridHtml}</div>
+      </div>
+      <div class="modal-section">
+        <h3>避难所室内纵深防线（0F 内部 4 处布置点位）</h3>
+        <div class="cards-grid">${interiorDefHtml}</div>
       </div>
       <div class="modal-section">
         <h3>弹药与外围防御制造</h3>

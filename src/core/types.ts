@@ -37,7 +37,9 @@ export type ModuleId =
   | 'b4_excavation'
   | 'b5_excavation'
   | 'aerial_defense'
-  | 'mountain_vein';
+  | 'mountain_vein'
+  | 'quantum_shield'
+  | 'orbital_relay';
 
 export type DefenseUpgradeId =
   | 'outer_gate'
@@ -138,9 +140,48 @@ export interface Zombie {
   howlCd?: number;
 }
 
+export type InteriorDefenseKind =
+  | 'auto_sentry'
+  | 'laser_tripwire'
+  | 'tesla_coil'
+  | 'steel_barricade';
+
+export interface InteriorDefenseSlot {
+  id: string;
+  x: number;
+  kind: InteriorDefenseKind | null;
+  hp: number;
+  maxHp: number;
+  cooldown: number;
+  fatigue: number;
+}
+
+export type RaiderKind = 'rifleman' | 'breacher';
+
+export interface Raider {
+  id: number;
+  kind: RaiderKind;
+  x: number;
+  y: number;
+  vx: number;
+  hp: number;
+  maxHp: number;
+  fireCd: number;
+  hurtTimer?: number;
+  animPhase?: number;
+}
+
+export type LightingTheme = 'tactical' | 'warm_home' | 'emerald_bio';
+export type DecorItemId = 'warm_rugs' | 'aquarium_wall' | 'coffee_bar' | 'bookshelf_lounge';
+
+export interface ShelterDecorState {
+  lightingTheme: LightingTheme;
+  unlocked: Record<DecorItemId, boolean>;
+}
+
 export interface Projectile {
   id: number;
-  owner: 'player' | 'turret';
+  owner: 'player' | 'turret' | 'enemy';
   weapon: WeaponId;
   x: number;
   y: number;
@@ -161,6 +202,7 @@ export interface LootNode {
   lootedThisWindow: boolean;
   progress: number;
   table: Partial<Resources>;
+  isExpedition?: boolean;
 }
 
 export interface TrapSlot {
@@ -256,6 +298,8 @@ export interface ShelterState {
   mountainFortressMigrated?: boolean;
   slots: RoomSlot[];
   traps: TrapSlot[];
+  interiorDefenses?: InteriorDefenseSlot[];
+  decor?: ShelterDecorState;
   powerCapacity: number;
   powerLoad: number;
   batteryWh: number;
@@ -345,7 +389,9 @@ export interface GameState {
   intel: Record<ZombieTier, MonsterIntelEntry>;
   survivors: SurvivorNpc[];
   bossSpawnedDay: number;
+  raiderRaidDay?: number;
   zombies: Zombie[];
+  raiders?: Raider[];
   projectiles: Projectile[];
   lootNodes: LootNode[];
   smokeClouds: SmokeCloud[];

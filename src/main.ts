@@ -24,21 +24,27 @@ import {
   craftSupplies,
   craftWeapon,
   demolishRoom,
+  deployInteriorDefense,
+  dismantleInteriorDefense,
   excavateFloor,
   grantTestResources,
   maintainAllManual,
   maintainDefense,
   maintainRoom,
   migrateMountainFortress,
+  repairInteriorDefense,
   repairStructure,
   rescueNearestTestSurvivor,
   rescueSurvivor,
   restAtCot,
+  setLightingTheme,
   spawnBossWaveTest,
+  spawnRaiderRaidTest,
   toggleIsolationGate,
   toggleOuterGate,
   toggleRoomEnabled,
   unlockBlueprint,
+  unlockDecor,
   unlockModule,
   unlockSkill,
   upgradeDefense,
@@ -168,6 +174,11 @@ const hud = new HudManager({
     saveNow();
     return r;
   },
+  onSpawnRaiderTest: () => {
+    const r = spawnRaiderRaidTest(state);
+    saveNow();
+    return r;
+  },
   onBuildRoom: (slotId, room) => {
     const r = buildRoom(state, slotId, room);
     saveNow();
@@ -195,6 +206,31 @@ const hud = new HudManager({
   },
   onMaintainAll: () => {
     const r = maintainAllManual(state);
+    saveNow();
+    return r;
+  },
+  onDeployInteriorDefense: (slotId, kind) => {
+    const r = deployInteriorDefense(state, slotId, kind);
+    saveNow();
+    return r;
+  },
+  onRepairInteriorDefense: (slotId) => {
+    const r = repairInteriorDefense(state, slotId);
+    saveNow();
+    return r;
+  },
+  onDismantleInteriorDefense: (slotId) => {
+    const r = dismantleInteriorDefense(state, slotId);
+    saveNow();
+    return r;
+  },
+  onUnlockDecor: (id) => {
+    const r = unlockDecor(state, id);
+    saveNow();
+    return r;
+  },
+  onSetLightingTheme: (theme) => {
+    const r = setLightingTheme(state, theme);
     saveNow();
     return r;
   },

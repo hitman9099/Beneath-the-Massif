@@ -1,7 +1,9 @@
 import {
   BLUEPRINTS,
+  DECOR_ITEMS,
   DEFENSE_TIERS,
   FLOOR_EXCAVATE_COST,
+  INTERIOR_DEFENSES,
   MANUAL_MAINTAIN_STAMINA,
   MODULES,
   MOUNTAIN_MIGRATION_COST,
@@ -23,15 +25,18 @@ import {
   pushLog,
   toggleFastForward,
 } from '../core/simulation';
-import { createDefaultDefenseFatigue } from '../core/state';
+import { createDefaultDecor, createDefaultDefenseFatigue, createDefaultInteriorDefenses } from '../core/state';
 import type {
   ActionResult,
   BlueprintId,
+  DecorItemId,
   DefenseFatigueKey,
   DefenseUpgradeId,
   FloorId,
   GameState,
   InputState,
+  InteriorDefenseKind,
+  LightingTheme,
   ModuleId,
   ResourceKey,
   Resources,
@@ -375,16 +380,22 @@ export function demolishRoom(state: GameState, slotId: string): ActionResult {
   return { ok: true };
 }
 
+function getMaintainCost(state: GameState): number {
+  const discount = state.shelter.decor?.unlocked?.coffee_bar ? 3 : 0;
+  return Math.max(2, MANUAL_MAINTAIN_STAMINA - discount);
+}
+
 export function maintainRoom(state: GameState, slotId: string): ActionResult {
   if (state.player.x < 0) return { ok: false, reason: '必须在避难所内亲自维护设施' };
   const slot = state.shelter.slots.find((s) => s.id === slotId);
   if (!slot || !slot.room) return { ok: false, reason: '该槽位尚未建造设施' };
   if ((slot.fatigue ?? 0) < 1) return { ok: false, reason: '该设施状态良好，暂无疲劳磨损' };
-  if (state.player.stamina < MANUAL_MAINTAIN_STAMINA) {
-    return { ok: false, reason: `体力不足（需 ${MANUAL_MAINTAIN_STAMINA} 体力），请在床铺休息恢复` };
+  const needStam = getMaintainCost(state);
+  if (state.player.stamina < needStam) {
+    return { ok: false, reason: `体力不足（需 ${needStam} 体力），请在床铺休息恢复` };
   }
 
-  state.player.stamina = Math.max(0, state.player.stamina - MANUAL_MAINTAIN_STAMINA);
+  state.player.stamina = Math.max(0, state.player.stamina - needStam);
   slot.fatigue = 0;
   syncBlackoutFromLoad(state);
   pushLog(state, 'info', `🔧 已亲自完成 ${slot.id}【${ROOMS[slot.room].name}】检修维护，疲劳已清零！`);
@@ -403,8 +414,9 @@ export function maintainDefense(state: GameState, key: DefenseFatigueKey): Actio
   if ((state.shelter.defenseFatigue[key] ?? 0) < 1) {
     return { ok: false, reason: '该防御设备运转正常，暂无疲劳磨损' };
   }
-  if (state.player.stamina < MANUAL_MAINTAIN_STAMINA) {
-    return { ok: false, reason: `体力不足（需 ${MANUAL_MAINTAIN_STAMINA} 体力），请在床铺休息恢复` };
+  const needStam = getMaintainCost(state);
+  if (state.player.stamina < needStam) {
+    return { ok: false, reason: `体力不足（需 ${needStam} 体力），请在床铺休息恢复` };
   }
 
   const names: Record<DefenseFatigueKey, string> = {
@@ -413,7 +425,7 @@ export function maintainDefense(state: GameState, key: DefenseFatigueKey): Actio
     rooftop_laser: '房顶高能激光炮',
     drone: '侦察攻击无人机',
   };
-  state.player.stamina = Math.max(0, state.player.stamina - MANUAL_MAINTAIN_STAMINA);
+  state.player.stamina = Math.max(0, state.player.stamina - needStam);
   state.shelter.defenseFatigue[key] = 0;
   pushLog(state, 'info', `🔧 已亲自完成【${names[key]}】检修校准，疲劳度清零！`);
   return { ok: true };
@@ -430,19 +442,143 @@ export function maintainAllManual(state: GameState): ActionResult {
   if ((state.shelter.rooftopLaserLevel ?? 0) > 0) builtKeys.push('rooftop_laser');
   if ((state.shelter.droneLevel ?? 0) > 0) builtKeys.push('drone');
   const dirtyDefs = builtKeys.filter((k) => (state.shelter.defenseFatigue![k] ?? 0) >= 1);
+  const dirtyInts = (state.shelter.interiorDefenses ?? []).filter((d) => d.kind && d.fatigue >= 1);
 
-  const count = dirtySlots.length + dirtyDefs.length;
+  const count = dirtySlots.length + dirtyDefs.length + dirtyInts.length;
   if (count === 0) return { ok: false, reason: '所有基地设备状态良好，无需维护' };
-  if (state.player.stamina < MANUAL_MAINTAIN_STAMINA) {
-    return { ok: false, reason: `体力不足（至少需 ${MANUAL_MAINTAIN_STAMINA} 体力），请在床铺休息恢复` };
+  const needStam = getMaintainCost(state);
+  if (state.player.stamina < needStam) {
+    return { ok: false, reason: `体力不足（至少需 ${needStam} 体力），请在床铺休息恢复` };
   }
 
-  const staminaCost = Math.min(state.player.stamina, Math.max(MANUAL_MAINTAIN_STAMINA, count * 6));
+  const staminaCost = Math.min(state.player.stamina, Math.max(needStam, count * Math.max(3, needStam - 2)));
   state.player.stamina = Math.max(0, state.player.stamina - staminaCost);
   for (const s of dirtySlots) s.fatigue = 0;
   for (const k of dirtyDefs) state.shelter.defenseFatigue[k] = 0;
+  for (const d of dirtyInts) d.fatigue = 0;
   syncBlackoutFromLoad(state);
   pushLog(state, 'info', `🔧 亲自全面维护完工：共检修 ${count} 台设备（消耗体力 ${Math.round(staminaCost)}），全数恢复正常运转！`);
+  return { ok: true };
+}
+
+export function deployInteriorDefense(
+  state: GameState,
+  slotId: string,
+  kind: InteriorDefenseKind,
+): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内布置室内防线' };
+  if (!state.shelter.interiorDefenses) {
+    state.shelter.interiorDefenses = createDefaultInteriorDefenses();
+  }
+  const slot = state.shelter.interiorDefenses.find((d) => d.id === slotId);
+  if (!slot) return { ok: false, reason: '无效室内防线点位' };
+  if (slot.kind !== null) return { ok: false, reason: '该点位已有室内防御，请先拆除或维护' };
+  const def = INTERIOR_DEFENSES[kind];
+  if (!canAfford(state.resources, def.cost)) return { ok: false, reason: '部署室内防线材料不足' };
+
+  spendCost(state.resources, def.cost);
+  slot.kind = kind;
+  slot.hp = def.maxHp;
+  slot.maxHp = def.maxHp;
+  slot.cooldown = 0;
+  slot.fatigue = 0;
+  syncBlackoutFromLoad(state);
+  pushLog(state, 'info', `在 0F 室内 ${slot.id} 部署完成：【${def.name}】`);
+  return { ok: true };
+}
+
+export function repairInteriorDefense(state: GameState, slotId: string): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内修缮室内防线' };
+  const slot = (state.shelter.interiorDefenses ?? []).find((d) => d.id === slotId);
+  if (!slot || !slot.kind) return { ok: false, reason: '该点位尚未布置室内防御' };
+  if (slot.hp >= slot.maxHp && slot.fatigue < 1) return { ok: false, reason: '该室内防线耐久与状态已满' };
+
+  if (slot.hp < slot.maxHp) {
+    const repairCost: Partial<Resources> = { scrap: 6 };
+    if (!canAfford(state.resources, repairCost)) return { ok: false, reason: '废料不足以修复防线（需废料6）' };
+    spendCost(state.resources, repairCost);
+    slot.hp = slot.maxHp;
+  }
+  slot.fatigue = 0;
+  syncBlackoutFromLoad(state);
+  pushLog(state, 'info', `已修缮校准 0F 室内防线 ${slot.id}【${INTERIOR_DEFENSES[slot.kind].name}】！`);
+  return { ok: true };
+}
+
+export function dismantleInteriorDefense(state: GameState, slotId: string): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内操作' };
+  const slot = (state.shelter.interiorDefenses ?? []).find((d) => d.id === slotId);
+  if (!slot || !slot.kind) return { ok: false, reason: '该点位为空' };
+  const def = INTERIOR_DEFENSES[slot.kind];
+  if (def.cost.scrap) state.resources.scrap += Math.floor(def.cost.scrap * 0.5);
+  if (def.cost.electronics) state.resources.electronics += Math.floor(def.cost.electronics * 0.5);
+
+  const oldName = def.name;
+  slot.kind = null;
+  slot.hp = 0;
+  slot.maxHp = 0;
+  slot.cooldown = 0;
+  slot.fatigue = 0;
+  syncBlackoutFromLoad(state);
+  pushLog(state, 'warn', `已拆除室内防线 ${slot.id}【${oldName}】，返还 50% 材料`);
+  return { ok: true };
+}
+
+export function unlockDecor(state: GameState, id: DecorItemId): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内布置软装家具' };
+  if (!state.shelter.decor) state.shelter.decor = createDefaultDecor();
+  if (state.shelter.decor.unlocked[id]) return { ok: false, reason: '已布置该软装设施' };
+  const def = DECOR_ITEMS[id];
+  if (!canAfford(state.resources, def.cost)) return { ok: false, reason: '材料或金币不足以布置该软装' };
+
+  spendCost(state.resources, def.cost);
+  state.shelter.decor.unlocked[id] = true;
+  pushLog(state, 'info', `🛋 避难所软装完工：【${def.name}】让安全屋更有家的温暖！`);
+  return { ok: true };
+}
+
+export function setLightingTheme(state: GameState, theme: LightingTheme): ActionResult {
+  if (!state.shelter.decor) state.shelter.decor = createDefaultDecor();
+  state.shelter.decor.lightingTheme = theme;
+  const label: Record<LightingTheme, string> = {
+    tactical: '冷青战术照明',
+    warm_home: '暖橘归家灯效',
+    emerald_bio: '柔绿生态微光',
+  };
+  pushLog(state, 'info', `💡 已切换避难所室内灯光主题：【${label[theme]}】`);
+  return { ok: true };
+}
+
+export function spawnRaiderRaidTest(state: GameState): ActionResult {
+  state.phase = 'closed';
+  state.phaseDuration = getClosedDuration(state.day);
+  state.phaseTimer = state.phaseDuration;
+  state.raiderRaidDay = state.day;
+  state.activeModal = null;
+  if (!state.shelter.outerGateBreached) {
+    state.shelter.outerGateOpen = false;
+  }
+  if (!state.raiders) state.raiders = [];
+  const mk = (kind: 'breacher' | 'rifleman', x: number) => ({
+    id: state.nextEntityId++,
+    kind,
+    x,
+    y: 0,
+    vx: 0,
+    hp: kind === 'breacher' ? 150 : 105,
+    maxHp: kind === 'breacher' ? 150 : 105,
+    fireCd: 0.6,
+    hurtTimer: 0,
+    animPhase: 0,
+  });
+  state.raiders.push(
+    mk('breacher', -340),
+    mk('breacher', -410),
+    mk('rifleman', -470),
+    mk('rifleman', -540),
+  );
+  state.audioQueue.push('alarm');
+  pushLog(state, 'alert', '🏴‍☠️ 已触发测试掠夺者突袭：2名爆破手与2名持枪掠夺者正在攻向闸门！');
   return { ok: true };
 }
 

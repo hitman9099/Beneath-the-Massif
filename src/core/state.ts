@@ -14,13 +14,39 @@ import {
 import type {
   DefenseFatigueKey,
   GameState,
+  InteriorDefenseSlot,
   LootNode,
   MonsterIntelEntry,
   Resources,
   RoomSlot,
+  ShelterDecorState,
   SurvivorNpc,
   ZombieTier,
 } from './types';
+
+export function createDefaultInteriorDefenses(): InteriorDefenseSlot[] {
+  return WORLD.INTERIOR_DEFENSE_XS.map((x, idx) => ({
+    id: `int-${idx + 1}`,
+    x,
+    kind: null,
+    hp: 0,
+    maxHp: 0,
+    cooldown: 0,
+    fatigue: 0,
+  }));
+}
+
+export function createDefaultDecor(): ShelterDecorState {
+  return {
+    lightingTheme: 'tactical',
+    unlocked: {
+      warm_rugs: false,
+      aquarium_wall: false,
+      coffee_bar: false,
+      bookshelf_lounge: false,
+    },
+  };
+}
 
 export function createDefaultDefenseFatigue(): Record<DefenseFatigueKey, number> {
   return {
@@ -157,6 +183,26 @@ export function createDefaultLootNodes(): LootNode[] {
       progress: 0,
       table: { rarePart: 3, core: 5, electronics: 8, gold: 45, water: 2 },
     },
+    {
+      id: 'loot-expedition-milbase',
+      zone: 'hazard',
+      x: -1680,
+      label: '🏛 废弃军事据点军械库',
+      lootedThisWindow: false,
+      progress: 0,
+      isExpedition: true,
+      table: { ammo: 45, electronics: 12, core: 4, rarePart: 4, gold: 80, scrap: 30 },
+    },
+    {
+      id: 'loot-expedition-biolab',
+      zone: 'hazard',
+      x: -2120,
+      label: '🧬 深层生化研究所核心库',
+      lootedThisWindow: false,
+      progress: 0,
+      isExpedition: true,
+      table: { rarePart: 6, core: 8, electronics: 16, gold: 100, food: 4, water: 4 },
+    },
   ];
 }
 
@@ -264,6 +310,8 @@ export function createInitialState(seed = 20261219): GameState {
         { id: 'trap-1', x: WORLD.TRAP_XS[0], hp: 0, maxHp: 120, kind: null },
         { id: 'trap-2', x: WORLD.TRAP_XS[1], hp: 0, maxHp: 120, kind: null },
       ],
+      interiorDefenses: createDefaultInteriorDefenses(),
+      decor: createDefaultDecor(),
       powerCapacity: BASE_SHELTER_POWER_W,
       powerLoad: 0,
       batteryWh: 0,
@@ -296,6 +344,8 @@ export function createInitialState(seed = 20261219): GameState {
         b5_excavation: false,
         aerial_defense: false,
         mountain_vein: false,
+        quantum_shield: false,
+        orbital_relay: false,
       },
       craftedWeapons: {
         pistol: true,
@@ -307,7 +357,9 @@ export function createInitialState(seed = 20261219): GameState {
     intel: createDefaultIntel(),
     survivors: createDefaultSurvivors(),
     bossSpawnedDay: 0,
+    raiderRaidDay: 0,
     zombies: [],
+    raiders: [],
     projectiles: [],
     lootNodes: createDefaultLootNodes(),
     smokeClouds: [],
@@ -437,6 +489,33 @@ export function deserializeState(raw: string): GameState | null {
       if (typeof parsed.tech.modules.b3_excavation !== 'boolean') parsed.tech.modules.b3_excavation = false;
       if (typeof parsed.tech.modules.b4_excavation !== 'boolean') parsed.tech.modules.b4_excavation = false;
       if (typeof parsed.tech.modules.b5_excavation !== 'boolean') parsed.tech.modules.b5_excavation = false;
+      if (typeof parsed.tech.modules.quantum_shield !== 'boolean') parsed.tech.modules.quantum_shield = false;
+      if (typeof parsed.tech.modules.orbital_relay !== 'boolean') parsed.tech.modules.orbital_relay = false;
+    }
+    if (!Array.isArray(shelter.interiorDefenses) || shelter.interiorDefenses.length === 0) {
+      shelter.interiorDefenses = createDefaultInteriorDefenses();
+    } else {
+      const defInt = createDefaultInteriorDefenses();
+      for (const d of defInt) {
+        if (!shelter.interiorDefenses.some((x) => x.id === d.id)) {
+          shelter.interiorDefenses.push(d);
+        }
+      }
+    }
+    if (!shelter.decor || typeof shelter.decor !== 'object') {
+      shelter.decor = createDefaultDecor();
+    } else {
+      const defDecor = createDefaultDecor();
+      shelter.decor = {
+        lightingTheme: shelter.decor.lightingTheme ?? defDecor.lightingTheme,
+        unlocked: { ...defDecor.unlocked, ...(shelter.decor.unlocked ?? {}) },
+      };
+    }
+    const defaultNodes = createDefaultLootNodes();
+    for (const node of defaultNodes) {
+      if (node.isExpedition && !parsed.lootNodes.some((n) => n.id === node.id)) {
+        parsed.lootNodes.push(node);
+      }
     }
     for (const slot of shelter.slots) {
       if (typeof slot.fatigue !== 'number') {
@@ -492,6 +571,8 @@ export function deserializeState(raw: string): GameState | null {
       intel: baseIntel,
       survivors,
       bossSpawnedDay: typeof parsed.bossSpawnedDay === 'number' ? parsed.bossSpawnedDay : 0,
+      raiderRaidDay: typeof parsed.raiderRaidDay === 'number' ? parsed.raiderRaidDay : 0,
+      raiders: Array.isArray(parsed.raiders) ? parsed.raiders : [],
       bgmMuted: Boolean(parsed.bgmMuted),
       gameOverReason: parsed.gameOverReason ?? '',
       intruderAlarmCooldown: parsed.intruderAlarmCooldown ?? 0,

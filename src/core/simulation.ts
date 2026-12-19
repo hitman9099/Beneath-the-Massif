@@ -4,6 +4,7 @@ import {
   BASE_STORAGE_CAPS,
   DEFENSE_FATIGUE_PASSIVE_PER_SEC,
   DEFENSE_TIERS,
+  INTERIOR_DEFENSES,
   ROOMS,
   ROOM_DOMAIN,
   ROOM_FATIGUE_CLOSED_PER_SEC,
@@ -18,7 +19,13 @@ import {
   getClosedDuration,
   getWindowDuration,
 } from './constants';
-import { captureWindowSnapshot, createDefaultDefenseFatigue, emptyResources } from './state';
+import {
+  captureWindowSnapshot,
+  createDefaultDecor,
+  createDefaultDefenseFatigue,
+  createDefaultInteriorDefenses,
+  emptyResources,
+} from './state';
 import type {
   DefenseFatigueKey,
   GameState,
@@ -59,7 +66,9 @@ export interface IntruderAlertState {
 }
 
 export function computeIntruderAlert(state: GameState): IntruderAlertState {
-  const insideCount = state.zombies.filter((z) => z.hp > 0 && z.x >= 0).length;
+  const insideZombies = state.zombies.filter((z) => z.hp > 0 && z.x >= 0).length;
+  const insideRaiders = (state.raiders ?? []).filter((r) => r.hp > 0 && r.x >= 0).length;
+  const insideCount = insideZombies + insideRaiders;
   const gateOpen = state.shelter.outerGateOpen || state.shelter.outerGateBreached;
   if (insideCount > 0) {
     return {
@@ -67,11 +76,16 @@ export function computeIntruderAlert(state: GameState): IntruderAlertState {
       insideCount,
       gateOpen,
       wallStrobe: true,
-      message: `🚨 警报！已有 ${insideCount} 只丧尸侵入安全屋内，请立即清除！`,
+      message:
+        insideRaiders > 0
+          ? `🚨 警报！已有 ${insideCount} 名敌对目标侵入安全屋内，请立即清除！`
+          : `🚨 警报！已有 ${insideCount} 只丧尸侵入安全屋内，请立即清除！`,
     };
   }
   if (gateOpen) {
-    const nearDoor = state.zombies.some((z) => z.hp > 0 && z.x >= -220 && z.x < 0);
+    const nearDoor =
+      state.zombies.some((z) => z.hp > 0 && z.x >= -220 && z.x < 0) ||
+      (state.raiders ?? []).some((r) => r.hp > 0 && r.x >= -220 && r.x < 0);
     return {
       level: 'warn',
       insideCount: 0,
@@ -166,6 +180,12 @@ export function computeShelterMetrics(state: GameState): ShelterMetrics {
     if (slot.room === 'workshop') hasWorkshop = true;
   }
 
+  for (const idef of state.shelter.interiorDefenses ?? []) {
+    if (!idef.kind || idef.hp <= 0) continue;
+    if (getFacilityEfficiency(idef.fatigue ?? 0) <= 0) continue;
+    powerLoad += INTERIOR_DEFENSES[idef.kind].powerW;
+  }
+
   state.player.maxHp = 100 + livingPodCount * 15;
   state.player.hp = Math.min(state.player.hp, state.player.maxHp);
 
@@ -248,6 +268,7 @@ export function startWindowPhase(state: GameState): void {
   state.smokeClouds = [];
   state.projectiles = [];
   state.zombies = state.zombies.slice(0, 3);
+  state.raiders = (state.raiders ?? []).filter((r) => r.x >= 0).slice(0, 2);
   state.player.lastAirlockWindow = 0;
 
   for (const node of state.lootNodes) {
@@ -345,6 +366,13 @@ export function triggerDeathRewind(state: GameState, reason: string): void {
   const preservedDefFatigue = JSON.parse(
     JSON.stringify(state.shelter.defenseFatigue ?? createDefaultDefenseFatigue()),
   );
+  const preservedIntDef = JSON.parse(
+    JSON.stringify(state.shelter.interiorDefenses ?? createDefaultInteriorDefenses()),
+  );
+  const preservedDecor = JSON.parse(
+    JSON.stringify(state.shelter.decor ?? createDefaultDecor()),
+  );
+  const preservedRaidDay = state.raiderRaidDay ?? 0;
   const preservedVictory = JSON.parse(JSON.stringify(state.victory));
   const preservedSmoke = state.player.smokeCount;
   const preservedLogs = state.logs.slice(-20);
@@ -377,6 +405,9 @@ export function triggerDeathRewind(state: GameState, reason: string): void {
   state.shelter.rooftopLaserLevel = preservedLaserLvl;
   state.shelter.droneLevel = preservedDroneLvl;
   state.shelter.defenseFatigue = preservedDefFatigue;
+  state.shelter.interiorDefenses = preservedIntDef;
+  state.shelter.decor = preservedDecor;
+  state.raiderRaidDay = preservedRaidDay;
   state.victory = preservedVictory;
   state.day = currentDay;
   state.phase = 'window';
@@ -391,6 +422,7 @@ export function triggerDeathRewind(state: GameState, reason: string): void {
   state.shelter.outerGateHp = Math.max(state.shelter.outerGateHp, Math.round(state.shelter.outerGateMaxHp * 0.6));
   state.bag = emptyResources();
   state.zombies = [];
+  state.raiders = [];
   state.projectiles = [];
   state.smokeClouds = [];
   state.tracers = [];
@@ -517,8 +549,16 @@ export function stepSimulation(
           state.shelter.defenseFatigue[dk] = Math.min(100, prev + DEFENSE_FATIGUE_PASSIVE_PER_SEC * simDt);
         }
       }
+      for (const idef of state.shelter.interiorDefenses ?? []) {
+        if (!idef.kind || idef.kind === 'steel_barricade' || idef.hp <= 0) continue;
+        if (idef.fatigue < 100) {
+          idef.fatigue = Math.min(100, idef.fatigue + DEFENSE_FATIGUE_PASSIVE_PER_SEC * simDt);
+        }
+      }
     }
   }
+
+  const decorMaintMult = state.shelter.decor?.unlocked?.bookshelf_lounge ? 1.15 : 1.0;
 
   for (const surv of state.survivors ?? []) {
     if (!surv.rescued) continue;
@@ -536,11 +576,20 @@ export function stepSimulation(
       if (targetKey && (state.shelter.defenseFatigue[targetKey] ?? 0) > 0) {
         state.shelter.defenseFatigue[targetKey] = Math.max(
           0,
-          state.shelter.defenseFatigue[targetKey] - 7.0 * simDt,
+          state.shelter.defenseFatigue[targetKey] - 7.0 * decorMaintMult * simDt,
         );
         surv.taskText = `维护 ${DEFENSE_LABEL_MAP[targetKey]} (${Math.round(state.shelter.defenseFatigue[targetKey])}%)`;
       } else {
-        surv.taskText = targetKey ? '防线值守协同 (全绿)' : '0F 警戒巡逻';
+        const dirtyInt = (state.shelter.interiorDefenses ?? [])
+          .filter((d) => d.kind && d.fatigue > 0)
+          .sort((a, b) => b.fatigue - a.fatigue)[0];
+        if (dirtyInt && dirtyInt.kind) {
+          dirtyInt.fatigue = Math.max(0, dirtyInt.fatigue - 6.5 * decorMaintMult * simDt);
+          surv.x = dirtyInt.x;
+          surv.taskText = `维护 ${INTERIOR_DEFENSES[dirtyInt.kind].name} (${Math.round(dirtyInt.fatigue)}%)`;
+        } else {
+          surv.taskText = targetKey ? '防线值守协同 (全绿)' : '0F 警戒巡逻';
+        }
       }
       continue;
     }
@@ -562,7 +611,7 @@ export function stepSimulation(
     if (target) {
       surv.floor = target.floor;
       surv.x = target.x;
-      const healRate = surv.role === 'engineering' ? 5.5 : 6.5;
+      const healRate = (surv.role === 'engineering' ? 5.5 : 6.5) * decorMaintMult;
       if ((target.fatigue ?? 0) > 0) {
         target.fatigue = Math.max(0, (target.fatigue ?? 0) - healRate * simDt);
         surv.taskText = `维护 ${ROOMS[target.room].name} (${Math.round(target.fatigue)}%)`;
@@ -613,6 +662,26 @@ export function stepSimulation(
         if (trap.kind && trap.hp > 0 && trap.hp < trap.maxHp) {
           trap.hp = Math.min(trap.maxHp, trap.hp + 3 * engCount * simDt);
         }
+      }
+      for (const idef of state.shelter.interiorDefenses ?? []) {
+        if (idef.kind && idef.hp > 0 && idef.hp < idef.maxHp) {
+          idef.hp = Math.min(idef.maxHp, idef.hp + 4 * engCount * simDt);
+        }
+      }
+    }
+
+    if (!state.shelter.blackout && state.tech.modules.quantum_shield) {
+      if (!state.shelter.outerGateBreached && state.shelter.outerGateHp < state.shelter.outerGateMaxHp) {
+        state.shelter.outerGateHp = Math.min(
+          state.shelter.outerGateMaxHp,
+          state.shelter.outerGateHp + 4 * simDt,
+        );
+      }
+      if (state.shelter.isolationGateHp < state.shelter.isolationGateMaxHp) {
+        state.shelter.isolationGateHp = Math.min(
+          state.shelter.isolationGateMaxHp,
+          state.shelter.isolationGateHp + 4 * simDt,
+        );
       }
     }
 
@@ -706,7 +775,13 @@ export function stepSimulation(
           : state.player.floor === 'B1' || state.player.floor === 'B2'
             ? 3.2
             : 1.8;
-      const recovery = floorRecovery * comfortMult;
+      const dUnlocked = state.shelter.decor?.unlocked;
+      const decorMult =
+        1 +
+        (dUnlocked?.warm_rugs ? 0.25 : 0) +
+        (dUnlocked?.aquarium_wall ? 0.35 : 0) +
+        (dUnlocked?.bookshelf_lounge ? 0.3 : 0);
+      const recovery = floorRecovery * comfortMult * decorMult;
       const shockDiv = state.player.neuralShockDays > 0 ? 0.5 : 1.0;
       state.player.stress = Math.max(0, state.player.stress - recovery * shockDiv * simDt);
     }
