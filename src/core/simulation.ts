@@ -1,0 +1,419 @@
+import {
+  BASE_SHELTER_POWER_W,
+  BASE_SHELTER_VENT,
+  BASE_STORAGE_CAPS,
+  ROOMS,
+  SURVIVOR_DAILY_FOOD,
+  SURVIVOR_DAILY_WATER,
+  TIMING,
+  TURRET_POWER_W,
+  WORLD,
+  getClosedDuration,
+  getWindowDuration,
+} from './constants';
+import { captureWindowSnapshot, emptyResources } from './state';
+import type {
+  GameState,
+  InputState,
+  ResourceKey,
+  ShelterMetrics,
+} from './types';
+
+export function pushLog(
+  state: GameState,
+  level: 'info' | 'warn' | 'alert',
+  text: string,
+): void {
+  const sec = Math.max(0, Math.ceil(state.phaseTimer));
+  state.logs.push({
+    id: state.nextLogId++,
+    time: `D${state.day} ${sec}s`,
+    level,
+    text,
+  });
+  if (state.logs.length > 60) {
+    state.logs.splice(0, state.logs.length - 60);
+  }
+}
+
+export function clampDt(rawDt: number): number {
+  if (!Number.isFinite(rawDt) || rawDt <= 0) return 0;
+  return Math.min(TIMING.MAX_DT, rawDt);
+}
+
+export function computeShelterMetrics(state: GameState): ShelterMetrics {
+  let powerCapacity = BASE_SHELTER_POWER_W;
+  let powerLoad = state.shelter.turretBuilt ? TURRET_POWER_W : 0;
+  let ventCapacity = BASE_SHELTER_VENT;
+  let ventLoad = 0;
+  let batteryMaxWh = 0;
+  let roomWater = 0;
+  let roomFood = 0;
+  let warehouseCount = 0;
+  let scrapSorterCount = 0;
+  let hasWorkshop = false;
+
+  for (const slot of state.shelter.slots) {
+    if (!slot.room || !slot.enabled) continue;
+    const def = ROOMS[slot.room];
+    if (def.powerW < 0) powerCapacity += -def.powerW;
+    else powerLoad += def.powerW;
+
+    if (def.vent < 0) ventCapacity += -def.vent;
+    else ventLoad += def.vent;
+
+    batteryMaxWh += def.batteryWh;
+    roomWater += def.waterPerDay;
+    roomFood += def.foodPerDay;
+
+    if (slot.room === 'warehouse') warehouseCount += 1;
+    if (slot.room === 'scrap_sorter') scrapSorterCount += 1;
+    if (slot.room === 'workshop') hasWorkshop = true;
+  }
+
+  state.shelter.powerCapacity = powerCapacity;
+  state.shelter.powerLoad = powerLoad;
+  state.shelter.ventCapacity = ventCapacity;
+  state.shelter.ventLoad = ventLoad;
+  state.shelter.batteryMaxWh = batteryMaxWh;
+  if (state.shelter.batteryWh > batteryMaxWh) {
+    state.shelter.batteryWh = batteryMaxWh;
+  }
+
+  const poweredWater = state.shelter.blackout ? 0 : roomWater;
+  const poweredFood = state.shelter.blackout ? 0 : roomFood;
+  const waterNetPerDay = poweredWater - SURVIVOR_DAILY_WATER;
+  const foodNetPerDay = poweredFood - SURVIVOR_DAILY_FOOD;
+
+  const netDaysWater =
+    waterNetPerDay >= 0 ? Infinity : state.resources.water / Math.abs(waterNetPerDay);
+  const netDaysFood =
+    foodNetPerDay >= 0 ? Infinity : state.resources.food / Math.abs(foodNetPerDay);
+
+  const airQualityTarget =
+    ventCapacity >= ventLoad
+      ? Math.min(100, 88 + (ventCapacity - ventLoad) * 0.25)
+      : Math.max(20, 88 - (ventLoad - ventCapacity) * 1.6);
+
+  return {
+    powerCapacity,
+    powerLoad,
+    ventCapacity,
+    ventLoad,
+    waterNetPerDay,
+    foodNetPerDay,
+    storageCapMultiplier: 1 + warehouseCount * 0.6,
+    scrapBonus: 1 + scrapSorterCount * 0.25,
+    repairDiscount: hasWorkshop ? 0.3 : 0,
+    netDaysWater,
+    netDaysFood,
+    airQualityTarget,
+  };
+}
+
+export function bankBagLoot(state: GameState): boolean {
+  if (state.player.x <= 0) return false;
+  const metrics = computeShelterMetrics(state);
+  const keys = Object.keys(state.bag) as ResourceKey[];
+  const gained: string[] = [];
+
+  for (const key of keys) {
+    const amount = state.bag[key];
+    if (amount > 0) {
+      const cap = Math.round(BASE_STORAGE_CAPS[key] * metrics.storageCapMultiplier);
+      state.resources[key] = Math.min(cap, state.resources[key] + amount);
+      state.bag[key] = 0;
+      gained.push(`${key}+${amount}`);
+    }
+  }
+
+  if (gained.length > 0) {
+    pushLog(state, 'info', `战利品已安全入库：${gained.join('、')}`);
+    return true;
+  }
+  return false;
+}
+
+export function startWindowPhase(state: GameState): void {
+  if (state.phase === 'closed') {
+    state.day += 1;
+    state.player.neuralShockDays = Math.max(0, state.player.neuralShockDays - 1);
+  }
+  state.phase = 'window';
+  state.phaseDuration = getWindowDuration(state.day);
+  state.phaseTimer = state.phaseDuration;
+  state.fastForward = false;
+  state.shelter.outerGateOpen = true;
+  state.hordeWarning = state.day === 3 || state.day === 5 || (state.day > 5 && state.day % 2 === 1);
+  state.smokeClouds = [];
+  state.projectiles = [];
+  state.zombies = state.zombies.slice(0, 3);
+  state.player.lastAirlockWindow = 0;
+
+  for (const node of state.lootNodes) {
+    node.lootedThisWindow = false;
+    node.progress = 0;
+  }
+
+  state.windowStartSnapshot = captureWindowSnapshot(state);
+  state.audioQueue.push('window_open');
+  pushLog(
+    state,
+    state.hordeWarning ? 'warn' : 'info',
+    state.hordeWarning
+      ? `第 ${state.day} 天探索窗口开启（${state.phaseDuration}s）！智脑预警：今晚将迎来高强度大尸潮，请抓紧搜集防御材料。`
+      : `第 ${state.day} 天探索窗口开启（${state.phaseDuration}s），防爆外闸已解锁。`,
+  );
+}
+
+export function enterClosedPhase(state: GameState): void {
+  const wasOpen = state.shelter.outerGateOpen;
+  state.phase = 'closed';
+  state.phaseDuration = getClosedDuration(state.day);
+  state.phaseTimer = state.phaseDuration;
+  state.fastForward = false;
+  state.hordeWarning = state.day === 3 || state.day === 5 || (state.day > 5 && state.day % 2 === 1);
+
+  if (!state.shelter.outerGateBreached) {
+    state.shelter.outerGateOpen = false;
+    if (wasOpen) {
+      state.audioQueue.push('gate_slam');
+    }
+  }
+  bankBagLoot(state);
+  pushLog(
+    state,
+    state.hordeWarning ? 'alert' : 'info',
+    state.hordeWarning
+      ? `防爆闸门已锁闭，第 ${state.day} 夜大尸潮正在逼近！`
+      : `防爆闸门已锁闭，进入第 ${state.day} 夜安全封闭期。`,
+  );
+}
+
+export function toggleFastForward(state: GameState, active?: boolean): boolean {
+  if (state.phase !== 'prep' && state.phase !== 'closed') {
+    state.fastForward = false;
+    return false;
+  }
+  state.fastForward = active ?? !state.fastForward;
+  return state.fastForward;
+}
+
+export function triggerDeathRewind(state: GameState, reason: string): void {
+  const preservedTech = JSON.parse(JSON.stringify(state.tech));
+  const preservedSlots = JSON.parse(JSON.stringify(state.shelter.slots));
+  const preservedFloors = JSON.parse(JSON.stringify(state.shelter.unlockedFloors));
+  const preservedTurret = state.shelter.turretBuilt;
+  const preservedVictory = JSON.parse(JSON.stringify(state.victory));
+  const preservedLogs = state.logs.slice(-20);
+  const currentDay = state.day;
+
+  if (state.windowStartSnapshot) {
+    try {
+      const snap = JSON.parse(state.windowStartSnapshot) as GameState;
+      Object.assign(state, snap);
+    } catch {
+      // fallback to keeping current baseline
+    }
+  }
+
+  state.tech = preservedTech;
+  state.shelter.slots = preservedSlots;
+  state.shelter.unlockedFloors = preservedFloors;
+  state.shelter.turretBuilt = preservedTurret;
+  state.victory = preservedVictory;
+  state.day = currentDay;
+  state.phase = 'window';
+  state.phaseDuration = getWindowDuration(state.day);
+  state.phaseTimer = state.phaseDuration;
+  state.fastForward = false;
+  state.activeModal = null;
+  state.activeBuildSlotId = null;
+  state.shelter.outerGateOpen = true;
+  state.shelter.outerGateBreached = false;
+  state.shelter.outerGateHp = Math.max(state.shelter.outerGateHp, Math.round(state.shelter.outerGateMaxHp * 0.6));
+  state.bag = emptyResources();
+  state.zombies = [];
+  state.projectiles = [];
+  state.smokeClouds = [];
+  state.tracers = [];
+  state.floatingTexts = [];
+  state.resources.water = Math.max(2, state.resources.water);
+  state.resources.food = Math.max(2, state.resources.food);
+
+  state.player.x = WORLD.MONITOR_X;
+  state.player.y = WORLD.FLOOR_Y['0F'];
+  state.player.floor = '0F';
+  state.player.hp = state.player.maxHp;
+  state.player.stamina = state.player.maxStamina;
+  state.player.stress = 48;
+  state.player.elevatorTarget = null;
+  state.player.elevatorProgress = 0;
+  state.player.neuralShockDays = 1;
+
+  state.logs = preservedLogs;
+  state.nextLogId = (preservedLogs[preservedLogs.length - 1]?.id ?? 0) + 1;
+  state.windowStartSnapshot = captureWindowSnapshot(state);
+  computeShelterMetrics(state);
+  pushLog(
+    state,
+    'alert',
+    `重生时间回溯（${reason}）：未入库背包物资已清空，智脑科技与基建已保留，当前附带 1 天神经震荡状态。`,
+  );
+}
+
+function checkVictoryConditions(state: GameState, metrics: ShelterMetrics): boolean {
+  return (
+    state.day >= 5 &&
+    state.tech.modules.mountain_vein &&
+    metrics.waterNetPerDay >= 0 &&
+    metrics.foodNetPerDay >= 0 &&
+    !state.shelter.blackout &&
+    metrics.powerCapacity >= metrics.powerLoad
+  );
+}
+
+export function stepSimulation(state: GameState, rawDt: number, input: InputState): void {
+  void input;
+  const realDt = clampDt(rawDt);
+  if (realDt <= 0) return;
+
+  if (state.activeModal !== null) return;
+  if (state.victory.achieved && !state.victory.continuingEndless) return;
+
+  const scale =
+    state.fastForward && (state.phase === 'prep' || state.phase === 'closed')
+      ? TIMING.FAST_FORWARD_SCALE
+      : 1;
+  const simDt = realDt * scale;
+  state.elapsedTime += simDt;
+
+  const metrics = computeShelterMetrics(state);
+
+  // Power overload -> battery buffer -> blackout
+  if (metrics.powerLoad > metrics.powerCapacity) {
+    const overload = metrics.powerLoad - metrics.powerCapacity;
+    const drain = (overload / 60) * simDt * 12;
+    state.shelter.batteryWh = Math.max(0, state.shelter.batteryWh - drain);
+    if (state.shelter.batteryWh <= 0 && !state.shelter.blackout) {
+      state.shelter.blackout = true;
+      state.fastForward = false;
+      state.audioQueue.push('blackout');
+      pushLog(state, 'alert', '电力过载且电池耗尽！避难所陷入停电，炮塔与生产舱停止运转！');
+    }
+  } else {
+    state.shelter.blackout = false;
+    const spare = metrics.powerCapacity - metrics.powerLoad;
+    state.shelter.batteryWh = Math.min(
+      state.shelter.batteryMaxWh,
+      state.shelter.batteryWh + spare * 0.25 * simDt,
+    );
+  }
+
+  // Air quality drifts toward ventilation target
+  state.shelter.airQuality += (metrics.airQualityTarget - state.shelter.airQuality) * Math.min(1, simDt * 0.6);
+
+  // Continuous nightly economy during Closed Phase
+  if (state.phase === 'closed') {
+    const dayFrac = simDt / state.phaseDuration;
+    state.resources.food = Math.max(0, state.resources.food - SURVIVOR_DAILY_FOOD * dayFrac);
+    state.resources.water = Math.max(0, state.resources.water - SURVIVOR_DAILY_WATER * dayFrac);
+
+    if (!state.shelter.blackout) {
+      for (const slot of state.shelter.slots) {
+        if (!slot.room || !slot.enabled) continue;
+        const def = ROOMS[slot.room];
+        if (def.waterPerDay > 0) {
+          state.resources.water += def.waterPerDay * dayFrac;
+        } else if (def.waterPerDay < 0) {
+          const needed = Math.abs(def.waterPerDay) * dayFrac;
+          if (state.resources.water >= needed * 0.1) {
+            state.resources.water = Math.max(0, state.resources.water - needed);
+            state.resources.food += def.foodPerDay * dayFrac;
+          }
+          continue;
+        }
+        if (def.foodPerDay > 0) {
+          state.resources.food += def.foodPerDay * dayFrac;
+        }
+      }
+    }
+
+    if (state.tech.skills.regen && state.player.x >= 0) {
+      state.player.hp = Math.min(state.player.maxHp, state.player.hp + 1.8 * simDt);
+    }
+  }
+
+  // Stress & physiology
+  if (state.player.x < 0) {
+    const urgency = state.phaseTimer < 30 ? 2.2 : 1.0;
+    const shock = state.player.neuralShockDays > 0 ? 1.4 : 1.0;
+    state.player.stress = Math.min(100, state.player.stress + 1.5 * urgency * shock * simDt);
+  } else {
+    const hydroComfort =
+      !state.shelter.blackout &&
+      state.shelter.slots.some((s) => s.enabled && s.room === 'hydroponics')
+        ? 1.4
+        : 1.0;
+    if (state.shelter.blackout || state.shelter.airQuality < 60) {
+      state.player.stress = Math.min(100, state.player.stress + 1.2 * simDt);
+    } else {
+      const recovery = (state.player.floor === 'B1' || state.player.floor === 'B2' ? 3.2 : 1.8) * hydroComfort;
+      const shockDiv = state.player.neuralShockDays > 0 ? 0.5 : 1.0;
+      state.player.stress = Math.max(0, state.player.stress - recovery * shockDiv * simDt);
+    }
+  }
+
+  // Phase countdown & fast-forward safety interrupts
+  state.phaseTimer = Math.max(0, state.phaseTimer - simDt);
+
+  if (state.fastForward) {
+    const gatePct = state.shelter.outerGateHp / state.shelter.outerGateMaxHp;
+    if (gatePct < 0.4 || state.shelter.blackout || state.phaseTimer <= TIMING.FAST_FORWARD_INTERRUPT_SEC) {
+      state.fastForward = false;
+      if (gatePct < 0.4) {
+        pushLog(state, 'alert', '警报：外闸耐久低于 40%，时间推演已自动中断！');
+      } else if (state.phaseTimer <= TIMING.FAST_FORWARD_INTERRUPT_SEC) {
+        pushLog(state, 'warn', '智脑预警：距离下次探索窗口不足 15 秒，推演已自动停靠。');
+      }
+    }
+  }
+
+  if (state.phaseTimer <= 0) {
+    if (state.phase === 'prep') {
+      startWindowPhase(state);
+    } else if (state.phase === 'window') {
+      if (state.player.x >= 0) {
+        enterClosedPhase(state);
+      } else {
+        state.phase = 'locked_out';
+        state.phaseTimer = 0;
+        state.shelter.outerGateOpen = false;
+        state.audioQueue.push('gate_slam');
+        state.audioQueue.push('alarm');
+        pushLog(state, 'alert', '探索窗口超时！防爆闸门已强制锁死，狂暴尸潮正在合围！');
+      }
+    } else if (state.phase === 'closed') {
+      const afterMetrics = computeShelterMetrics(state);
+      if (!state.victory.achieved && checkVictoryConditions(state, afterMetrics)) {
+        const grade =
+          state.shelter.outerGateHp >= state.shelter.outerGateMaxHp * 0.75 && state.tech.modules.turret_isolation
+            ? 'S'
+            : state.shelter.outerGateHp >= state.shelter.outerGateMaxHp * 0.4
+              ? 'A'
+              : 'B';
+        state.victory = {
+          achieved: true,
+          continuingEndless: false,
+          daysSurvived: state.day,
+          selfSufficient: true,
+          securityGrade: grade,
+        };
+        state.activeModal = 'victory';
+        pushLog(state, 'info', '深山堡垒雏形已成！水粮电实现自给自足，岩脉勘探完成！');
+      } else {
+        startWindowPhase(state);
+      }
+    }
+  }
+}
