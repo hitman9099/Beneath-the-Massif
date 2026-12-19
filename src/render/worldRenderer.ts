@@ -305,15 +305,15 @@ export class WorldRenderer {
       ctx.save();
       const cloudColor =
         wKind === 'blizzard'
-          ? `rgba(148, 163, 184, ${(0.35 * wInt).toFixed(2)})`
-          : `rgba(15, 23, 42, ${(0.58 * wInt).toFixed(2)})`;
+          ? `rgba(148, 163, 184, ${(0.22 * wInt).toFixed(2)})`
+          : `rgba(15, 23, 42, ${(0.36 * wInt).toFixed(2)})`;
       ctx.fillStyle = cloudColor;
       const drift = (state.elapsedTime * 18) % 360;
       for (let c = -2700; c < 1700; c += 300) {
         const cx = c - drift;
         ctx.beginPath();
-        ctx.ellipse(cx, -500, 190, 62, 0, 0, Math.PI * 2);
-        ctx.ellipse(cx + 120, -470, 170, 54, 0, 0, Math.PI * 2);
+        ctx.ellipse(cx, -505, 225, 68, 0, 0, Math.PI * 2);
+        ctx.ellipse(cx + 140, -472, 200, 58, 0, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
@@ -2200,9 +2200,9 @@ export class WorldRenderer {
         ctx.stroke();
       }
     } else if (wKind === 'blizzard' && wInt > 0.05) {
-      // Drifting icy haze exterior
-      ctx.fillStyle = `rgba(226, 232, 240, ${(0.1 * wInt).toFixed(2)})`;
-      ctx.fillRect(-2900, -720, 2900, 760);
+      // Drifting icy haze seamlessly across exterior and above-roof sky
+      ctx.fillStyle = `rgba(226, 232, 240, ${(0.09 * wInt).toFixed(2)})`;
+      ctx.fillRect(-2900, -720, 4650, 760);
 
       for (let i = 0; i < 155; i++) {
         const driftX = ((i * 179 - state.elapsedTime * (210 + (i % 4) * 35)) % 4200 + 4200) % 4200;
