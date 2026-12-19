@@ -1,0 +1,313 @@
+import {
+  BASE_SHELTER_POWER_W,
+  BASE_SHELTER_VENT,
+  SAVE_VERSION,
+  STORAGE_KEY,
+  TIMING,
+  WEAPONS,
+  WORLD,
+} from './constants';
+import type { GameState, LootNode, Resources, RoomSlot } from './types';
+
+export function emptyResources(): Resources {
+  return {
+    food: 0,
+    water: 0,
+    scrap: 0,
+    electronics: 0,
+    core: 0,
+    rarePart: 0,
+    gold: 0,
+    ammo: 0,
+  };
+}
+
+export function createDefaultLootNodes(): LootNode[] {
+  return [
+    {
+      id: 'loot-near-van',
+      zone: 'near',
+      x: -360,
+      label: '翻倒货车补给箱',
+      lootedThisWindow: false,
+      progress: 0,
+      table: { food: 2, water: 2, scrap: 10, ammo: 10, gold: 8 },
+    },
+    {
+      id: 'loot-near-shack',
+      zone: 'near',
+      x: -680,
+      label: '路边岗亭工具箱',
+      lootedThisWindow: false,
+      progress: 0,
+      table: { scrap: 14, electronics: 3, ammo: 12, gold: 10 },
+    },
+    {
+      id: 'loot-block-mart',
+      zone: 'blocks',
+      x: -1080,
+      label: '废弃便利店后仓',
+      lootedThisWindow: false,
+      progress: 0,
+      table: { food: 4, water: 4, scrap: 16, electronics: 3, gold: 16 },
+    },
+    {
+      id: 'loot-block-gas',
+      zone: 'blocks',
+      x: -1460,
+      label: '加油站维修间',
+      lootedThisWindow: false,
+      progress: 0,
+      table: { scrap: 20, electronics: 5, ammo: 18, core: 2, gold: 22 },
+    },
+    {
+      id: 'loot-hazard-outpost',
+      zone: 'hazard',
+      x: -1920,
+      label: '废弃警备哨所军械箱',
+      lootedThisWindow: false,
+      progress: 0,
+      table: { ammo: 24, electronics: 7, rarePart: 2, core: 3, gold: 34 },
+    },
+    {
+      id: 'loot-hazard-lab',
+      zone: 'hazard',
+      x: -2260,
+      label: '高危生化采样点',
+      lootedThisWindow: false,
+      progress: 0,
+      table: { rarePart: 3, core: 5, electronics: 8, gold: 45, water: 2 },
+    },
+  ];
+}
+
+function createRoomSlots(): RoomSlot[] {
+  const slots: RoomSlot[] = [];
+  WORLD.SLOT_XS.forEach((x, idx) => {
+    slots.push({ id: `B1-${idx + 1}`, floor: 'B1', x, room: null, enabled: true });
+  });
+  WORLD.SLOT_XS.forEach((x, idx) => {
+    slots.push({ id: `B2-${idx + 1}`, floor: 'B2', x, room: null, enabled: true });
+  });
+  return slots;
+}
+
+export function createInitialState(seed = 20261219): GameState {
+  const safeSeed = Number.isFinite(seed) ? Math.floor(Math.abs(seed)) || 1 : 20261219;
+  const state: GameState = {
+    version: SAVE_VERSION,
+    seed: safeSeed,
+    rngState: safeSeed >>> 0,
+    day: 1,
+    phase: 'prep',
+    phaseTimer: TIMING.PREP_DURATION,
+    phaseDuration: TIMING.PREP_DURATION,
+    fastForward: false,
+    hordeWarning: false,
+    activeModal: null,
+    activeBuildSlotId: null,
+    resources: {
+      food: 4,
+      water: 4,
+      scrap: 24,
+      electronics: 4,
+      core: 0,
+      rarePart: 0,
+      gold: 20,
+      ammo: 36,
+    },
+    bag: emptyResources(),
+    player: {
+      x: WORLD.BRAIN_X,
+      y: WORLD.FLOOR_Y['0F'],
+      floor: '0F',
+      vx: 0,
+      facing: -1,
+      aimAngle: Math.PI,
+      hp: 100,
+      maxHp: 100,
+      stamina: 100,
+      maxStamina: 100,
+      stress: 12,
+      weapon: 'pistol',
+      mag: {
+        pistol: WEAPONS.pistol.magSize,
+        crossbow: WEAPONS.crossbow.magSize,
+        shotgun: WEAPONS.shotgun.magSize,
+        pulse: WEAPONS.pulse.magSize,
+      },
+      reloadTimer: 0,
+      fireCd: 0,
+      shoveCd: 0,
+      smokeCount: 0,
+      elevatorTarget: null,
+      elevatorProgress: 0,
+      neuralShockDays: 0,
+      airlockTimer: 0,
+      lastAirlockWindow: 0,
+    },
+    shelter: {
+      outerGateHp: 300,
+      outerGateMaxHp: 300,
+      outerGateOpen: false,
+      outerGateBreached: false,
+      isolationGateHp: 450,
+      isolationGateMaxHp: 450,
+      isolationGateOpen: true,
+      turretBuilt: false,
+      turretCooldown: 0,
+      unlockedFloors: { B1: false, B2: false },
+      slots: createRoomSlots(),
+      traps: [
+        { id: 'trap-1', x: WORLD.TRAP_XS[0], hp: 0, maxHp: 120, kind: null },
+        { id: 'trap-2', x: WORLD.TRAP_XS[1], hp: 0, maxHp: 120, kind: null },
+      ],
+      powerCapacity: BASE_SHELTER_POWER_W,
+      powerLoad: 0,
+      batteryWh: 0,
+      batteryMaxWh: 0,
+      ventCapacity: BASE_SHELTER_VENT,
+      ventLoad: 0,
+      airQuality: 96,
+      blackout: false,
+    },
+    tech: {
+      skills: {
+        stamina: false,
+        regen: false,
+        fast_reload: false,
+        heavy_shove: false,
+        smoke: false,
+        weak_point: false,
+      },
+      blueprints: {
+        crossbow: false,
+        shotgun: false,
+        pulse: false,
+      },
+      modules: {
+        b1_excavation: false,
+        turret_isolation: false,
+        b2_excavation: false,
+        mountain_vein: false,
+      },
+      craftedWeapons: {
+        pistol: true,
+        crossbow: false,
+        shotgun: false,
+        pulse: false,
+      },
+    },
+    zombies: [],
+    projectiles: [],
+    lootNodes: createDefaultLootNodes(),
+    smokeClouds: [],
+    tracers: [],
+    floatingTexts: [],
+    audioQueue: [],
+    logs: [
+      {
+        id: 1,
+        time: 'D1 醒来',
+        level: 'info',
+        text: '重生醒来，废料解析智脑已激活。先巡检地面安全屋或按 E 使用智脑台，随时可跳过准备开启第一次外出窗口。',
+      },
+    ],
+    nextLogId: 2,
+    windowStartSnapshot: '',
+    victory: {
+      achieved: false,
+      continuingEndless: false,
+      daysSurvived: 1,
+      selfSufficient: false,
+      securityGrade: 'B',
+    },
+    elapsedTime: 0,
+    spawnTimer: 1.5,
+    nextEntityId: 100,
+    muted: false,
+  };
+  return state;
+}
+
+export function captureWindowSnapshot(state: GameState): string {
+  const clone: GameState = JSON.parse(JSON.stringify(state));
+  clone.windowStartSnapshot = '';
+  clone.tracers = [];
+  clone.floatingTexts = [];
+  clone.audioQueue = [];
+  return JSON.stringify(clone);
+}
+
+export function serializeState(state: GameState): string {
+  return JSON.stringify({
+    ...state,
+    tracers: [],
+    floatingTexts: [],
+    audioQueue: [],
+  });
+}
+
+export function deserializeState(raw: string): GameState | null {
+  try {
+    const parsed = JSON.parse(raw) as Partial<GameState>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (parsed.version !== SAVE_VERSION) return null;
+    if (!parsed.player || !parsed.shelter || !parsed.tech || !parsed.resources) return null;
+    if (!Array.isArray(parsed.shelter.slots) || !Array.isArray(parsed.lootNodes)) return null;
+    return {
+      ...parsed,
+      tracers: [],
+      floatingTexts: [],
+      audioQueue: [],
+    } as GameState;
+  } catch {
+    return null;
+  }
+}
+
+export function loadOrCreateState(
+  storage: Pick<Storage, 'getItem' | 'removeItem'>,
+  search: string,
+): GameState {
+  const params = new URLSearchParams(search);
+  const seedRaw = params.get('seed');
+  const parsedSeed = seedRaw !== null && seedRaw.trim() !== '' ? Number(seedRaw) : undefined;
+  const forceNew = params.has('new');
+
+  if (forceNew) {
+    try {
+      storage.removeItem(STORAGE_KEY);
+    } catch {
+      // ignore storage errors in restricted environments
+    }
+    return createInitialState(parsedSeed);
+  }
+
+  try {
+    const raw = storage.getItem(STORAGE_KEY);
+    if (raw) {
+      const loaded = deserializeState(raw);
+      if (loaded) {
+        if (parsedSeed !== undefined && Number.isFinite(parsedSeed)) {
+          loaded.seed = Math.floor(Math.abs(parsedSeed)) || 1;
+          loaded.rngState = loaded.seed >>> 0;
+        }
+        return loaded;
+      }
+      storage.removeItem(STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  return createInitialState(parsedSeed);
+}
+
+export function saveState(storage: Pick<Storage, 'setItem'>, state: GameState): void {
+  try {
+    storage.setItem(STORAGE_KEY, serializeState(state));
+  } catch {
+    // ignore quota errors
+  }
+}

@@ -1,0 +1,269 @@
+export type FloorId = '0F' | 'B1' | 'B2';
+
+export type Phase = 'prep' | 'window' | 'closed' | 'locked_out';
+
+export type ModalId = 'brain' | 'build' | 'workshop' | 'victory' | null;
+
+export type ResourceKey =
+  | 'food'
+  | 'water'
+  | 'scrap'
+  | 'electronics'
+  | 'core'
+  | 'rarePart'
+  | 'gold'
+  | 'ammo';
+
+export type Resources = Record<ResourceKey, number>;
+
+export type WeaponId = 'pistol' | 'crossbow' | 'shotgun' | 'pulse';
+
+export type SkillId =
+  | 'stamina'
+  | 'regen'
+  | 'fast_reload'
+  | 'heavy_shove'
+  | 'smoke'
+  | 'weak_point';
+
+export type BlueprintId = 'crossbow' | 'shotgun' | 'pulse';
+
+export type ModuleId =
+  | 'b1_excavation'
+  | 'turret_isolation'
+  | 'b2_excavation'
+  | 'mountain_vein';
+
+export type B1RoomType = 'warehouse' | 'water_purifier' | 'scrap_sorter' | 'workshop';
+export type B2RoomType = 'hydroponics' | 'mushroom' | 'generator' | 'battery' | 'air_filter';
+export type RoomType = B1RoomType | B2RoomType;
+
+export interface RoomSlot {
+  id: string;
+  floor: 'B1' | 'B2';
+  x: number;
+  room: RoomType | null;
+  enabled: boolean;
+}
+
+export type ZombieTier = 'white' | 'green' | 'runner' | 'armored' | 'acid';
+
+export interface Zombie {
+  id: number;
+  tier: ZombieTier;
+  x: number;
+  y: number;
+  vx: number;
+  hp: number;
+  maxHp: number;
+  speed: number;
+  damage: number;
+  attackCd: number;
+  corroding: boolean;
+  stunnedUntil: number;
+}
+
+export interface Projectile {
+  id: number;
+  owner: 'player' | 'turret';
+  weapon: WeaponId;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  damage: number;
+  pierceArmor: boolean;
+  pierceIsolation: boolean;
+  knockback: number;
+  life: number;
+}
+
+export interface LootNode {
+  id: string;
+  zone: 'near' | 'blocks' | 'hazard';
+  x: number;
+  label: string;
+  lootedThisWindow: boolean;
+  progress: number;
+  table: Partial<Resources>;
+}
+
+export interface TrapSlot {
+  id: string;
+  x: number;
+  hp: number;
+  maxHp: number;
+  kind: 'barricade' | 'wire_trap' | null;
+}
+
+export interface SmokeCloud {
+  id: number;
+  x: number;
+  remaining: number;
+  radius: number;
+}
+
+export interface TracerEffect {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  color: string;
+  ttl: number;
+}
+
+export interface FloatingText {
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  ttl: number;
+}
+
+export interface LogEntry {
+  id: number;
+  time: string;
+  level: 'info' | 'warn' | 'alert';
+  text: string;
+}
+
+export interface PlayerState {
+  x: number;
+  y: number;
+  floor: FloorId;
+  vx: number;
+  facing: 1 | -1;
+  aimAngle: number;
+  hp: number;
+  maxHp: number;
+  stamina: number;
+  maxStamina: number;
+  stress: number;
+  weapon: WeaponId;
+  mag: Record<WeaponId, number>;
+  reloadTimer: number;
+  fireCd: number;
+  shoveCd: number;
+  smokeCount: number;
+  elevatorTarget: FloorId | null;
+  elevatorProgress: number;
+  neuralShockDays: number;
+  airlockTimer: number;
+  lastAirlockWindow: number;
+}
+
+export interface ShelterState {
+  outerGateHp: number;
+  outerGateMaxHp: number;
+  outerGateOpen: boolean;
+  outerGateBreached: boolean;
+  isolationGateHp: number;
+  isolationGateMaxHp: number;
+  isolationGateOpen: boolean;
+  turretBuilt: boolean;
+  turretCooldown: number;
+  unlockedFloors: Record<'B1' | 'B2', boolean>;
+  slots: RoomSlot[];
+  traps: TrapSlot[];
+  powerCapacity: number;
+  powerLoad: number;
+  batteryWh: number;
+  batteryMaxWh: number;
+  ventCapacity: number;
+  ventLoad: number;
+  airQuality: number;
+  blackout: boolean;
+}
+
+export interface TechState {
+  skills: Record<SkillId, boolean>;
+  blueprints: Record<BlueprintId, boolean>;
+  modules: Record<ModuleId, boolean>;
+  craftedWeapons: Record<WeaponId, boolean>;
+}
+
+export interface VictoryStats {
+  achieved: boolean;
+  continuingEndless: boolean;
+  daysSurvived: number;
+  selfSufficient: boolean;
+  securityGrade: 'S' | 'A' | 'B';
+}
+
+export interface ActionResult {
+  ok: boolean;
+  reason?: string;
+}
+
+export interface ShelterMetrics {
+  powerCapacity: number;
+  powerLoad: number;
+  ventCapacity: number;
+  ventLoad: number;
+  waterNetPerDay: number;
+  foodNetPerDay: number;
+  storageCapMultiplier: number;
+  scrapBonus: number;
+  repairDiscount: number;
+  netDaysWater: number;
+  netDaysFood: number;
+  airQualityTarget: number;
+}
+
+export interface CombatEvents {
+  firedWeapon: WeaponId | null;
+  gateBanged: boolean;
+  gateBreached: boolean;
+  turretFired: boolean;
+  zombieKilled: boolean;
+  hitPlayer: boolean;
+}
+
+export interface InputState {
+  left: boolean;
+  right: boolean;
+  up: boolean;
+  down: boolean;
+  sprint: boolean;
+  interact: boolean;
+  fire: boolean;
+  reload: boolean;
+  shove: boolean;
+  smoke: boolean;
+  aimX: number;
+  aimY: number;
+}
+
+export interface GameState {
+  version: number;
+  seed: number;
+  rngState: number;
+  day: number;
+  phase: Phase;
+  phaseTimer: number;
+  phaseDuration: number;
+  fastForward: boolean;
+  hordeWarning: boolean;
+  activeModal: ModalId;
+  activeBuildSlotId: string | null;
+  resources: Resources;
+  bag: Resources;
+  player: PlayerState;
+  shelter: ShelterState;
+  tech: TechState;
+  zombies: Zombie[];
+  projectiles: Projectile[];
+  lootNodes: LootNode[];
+  smokeClouds: SmokeCloud[];
+  tracers: TracerEffect[];
+  floatingTexts: FloatingText[];
+  audioQueue: string[];
+  logs: LogEntry[];
+  nextLogId: number;
+  windowStartSnapshot: string;
+  victory: VictoryStats;
+  elapsedTime: number;
+  spawnTimer: number;
+  nextEntityId: number;
+  muted: boolean;
+}
