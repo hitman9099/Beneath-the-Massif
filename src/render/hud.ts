@@ -1,8 +1,10 @@
 import {
   BLUEPRINTS,
+  BOT_HUB_TIERS,
   DECOR_ITEMS,
   DEFENSE_TIERS,
   FLOOR_EXCAVATE_COST,
+  FLOOR_TEMPLATES,
   INTERIOR_DEFENSES,
   MODULES,
   MOUNTAIN_MIGRATION_COST,
@@ -21,10 +23,12 @@ import {
   computeIntruderAlert,
   computeShelterMetrics,
   getFacilityEfficiency,
+  getSlotAreaMult,
 } from '../core/simulation';
 import type {
   ActionResult,
   BlueprintId,
+  BotMode,
   DecorItemId,
   DefenseFatigueKey,
   DefenseUpgradeId,
@@ -32,6 +36,7 @@ import type {
   InteriorDefenseKind,
   LightingTheme,
   ModuleId,
+  PlannerTool,
   Resources,
   RoomType,
   SkillId,
@@ -72,6 +77,22 @@ export interface HudCallbacks {
   onSetLightingTheme: (theme: LightingTheme) => ActionResult;
   onSetWeatherTest: (kind: WeatherKind) => ActionResult;
   onTriggerLightning: () => ActionResult;
+  onTogglePlanner: () => void;
+  onSetPlannerTool: (tool: PlannerTool) => void;
+  onApplyFloorTemplate: (floor: UndergroundFloorId) => ActionResult;
+  onUpgradeBotHub: () => ActionResult;
+  onBuyBot: () => ActionResult;
+  onSetBotMode: (botId: string, mode: BotMode) => ActionResult;
+  onBuildCustomZone: (
+    floor: UndergroundFloorId,
+    colStart: number,
+    colEnd: number,
+    room: RoomType,
+  ) => ActionResult;
+  getPlannerState: () => {
+    tool: PlannerTool;
+    pendingZone: { floor: UndergroundFloorId; colStart: number; colEnd: number } | null;
+  };
   onRescueTestSurvivor: () => ActionResult;
   onCraftWeapon: (id: BlueprintId) => ActionResult;
   onCraftSupplies: (kind: 'ammo' | 'smoke' | 'barricade' | 'wire_trap' | 'electronics') => ActionResult;
@@ -128,6 +149,12 @@ export class HudManager {
   private btnCommitWindow = document.getElementById('btn-commit-window') as HTMLButtonElement;
   private btnFf = document.getElementById('btn-ff') as HTMLButtonElement;
   private btnOpenBrain = document.getElementById('btn-open-brain') as HTMLButtonElement;
+  private btnPlanner = document.getElementById('btn-planner') as HTMLButtonElement;
+  private elPlannerToolbar = document.getElementById('planner-toolbar')!;
+  private btnToolDig = document.getElementById('btn-tool-dig') as HTMLButtonElement;
+  private btnToolZone = document.getElementById('btn-tool-zone') as HTMLButtonElement;
+  private elPlannerBotStatus = document.getElementById('planner-bot-status')!;
+  private btnPlannerExit = document.getElementById('btn-planner-exit') as HTMLButtonElement;
   private btnOpenWorkshop = document.getElementById('btn-open-workshop') as HTMLButtonElement;
   private btnBgm = document.getElementById('btn-bgm') as HTMLButtonElement;
   private btnMute = document.getElementById('btn-mute') as HTMLButtonElement;
@@ -192,6 +219,16 @@ export class HudManager {
       this.modalMessage = '';
       this.cb.onOpenModal('brain', null);
     });
+    this.btnPlanner.addEventListener('click', () => this.cb.onTogglePlanner());
+    this.btnToolDig.addEventListener('click', () => this.cb.onSetPlannerTool('dig'));
+    this.btnToolZone.addEventListener('click', () => this.cb.onSetPlannerTool('zone'));
+    this.btnPlannerExit.addEventListener('click', () => this.cb.onSetPlannerTool('none'));
+    this.elPlannerToolbar.querySelectorAll<HTMLElement>('[data-tpl]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const floor = el.dataset.tpl as UndergroundFloorId;
+        this.cb.onApplyFloorTemplate(floor);
+      });
+    });
     this.btnOpenWorkshop.addEventListener('click', () => {
       this.modalMessage = '';
       this.cb.onOpenModal('workshop', null);
@@ -251,6 +288,24 @@ export class HudManager {
         res = this.cb.onTriggerLightning();
         if (res.ok) {
           this.lastModalKey = '';
+          return;
+        }
+      } else if (action === 'apply-template') res = this.cb.onApplyFloorTemplate(arg as UndergroundFloorId);
+      else if (action === 'upgrade-bot-hub') res = this.cb.onUpgradeBotHub();
+      else if (action === 'buy-bot') res = this.cb.onBuyBot();
+      else if (action === 'set-bot-mode') {
+        const [botId, mode] = arg.split(':');
+        res = this.cb.onSetBotMode(botId, mode as BotMode);
+      } else if (action === 'build-custom-zone') {
+        const [floor, c1, c2, room] = arg.split(':');
+        res = this.cb.onBuildCustomZone(
+          floor as UndergroundFloorId,
+          Number(c1),
+          Number(c2),
+          room as RoomType,
+        );
+        if (res.ok) {
+          this.cb.onOpenModal(null, null);
           return;
         }
       }
@@ -400,7 +455,20 @@ export class HudManager {
     this.btnFf.classList.toggle('active', state.fastForward);
     this.btnFf.textContent = state.fastForward ? '推演中 8x' : '8x 推演';
     this.btnOpenBrain.disabled = state.player.x < 0;
+    this.btnPlanner.disabled = state.player.x < 0;
     this.btnOpenWorkshop.disabled = state.player.x < 0;
+
+    const pState = this.cb.getPlannerState();
+    const planning = pState.tool !== 'none' && state.player.x >= 0;
+    this.btnPlanner.classList.toggle('active', planning);
+    this.elPlannerToolbar.classList.toggle('hidden', !planning);
+    if (planning) {
+      this.btnToolDig.classList.toggle('active', pState.tool === 'dig');
+      this.btnToolZone.classList.toggle('active', pState.tool === 'zone');
+      const bots = state.shelter.bots ?? [];
+      const busy = bots.filter((b) => b.activity === 'digging' || b.activity === 'maintaining').length;
+      this.elPlannerBotStatus.textContent = `🤖 ${bots.length}台 (${busy}作业中) · ${bots[0]?.taskText ?? '待命'}`;
+    }
     this.btnBgm.textContent = state.bgmMuted ? '音乐: 关' : '音乐: 开';
     this.btnMute.textContent = state.muted ? '音效: 关' : '音效: 开';
     this.elZoom.textContent = `${this.cb.getZoom().toFixed(2)}x`;
@@ -636,7 +704,12 @@ export class HudManager {
       .join(',')}`;
     const intelKey = ZOMBIE_TIERS.map((t) => `${state.intel?.[t]?.kills ?? 0}:${state.intel?.[t]?.analyzed ? 1 : 0}`).join(',');
     const survKey = (state.survivors ?? []).map((s) => `${s.rescued ? 1 : 0}:${s.role}:${s.taskText ?? ''}`).join(',');
-    const modalKey = `${state.activeModal}:${state.gameOverReason ?? ''}:${state.activeBuildSlotId ?? ''}:${this.modalMessage}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${Math.floor(state.resources.gold)}:${Math.floor(state.resources.ammo)}:${Math.floor(state.player.stamina)}:${floorsKey}:${excModsKey}:${slotsKey}:${defFatKey}:${intDefKey}:${decorKey}:${intelKey}:${survKey}:${Boolean(state.shelter.mountainFortressMigrated)}:${state.shelter.turretBuilt}:${state.shelter.turretLevel}:${state.shelter.outerGateLevel}:${state.shelter.isolationGateLevel}:${state.shelter.shockGridLevel}:${state.shelter.rooftopLaserLevel}:${state.shelter.droneLevel}:${state.tech.modules.aerial_defense}:${state.tech.modules.turret_isolation}:${state.tech.modules.mountain_vein}:${Boolean(state.tech.modules.quantum_shield)}:${Boolean(state.tech.modules.orbital_relay)}:${state.shelter.isolationGateOpen}:${state.weather?.kind ?? 'clear'}`;
+    const botsKey = (state.shelter.bots ?? [])
+      .map((b) => `${b.id}:${b.mode}:${b.activity}:${b.floor}`)
+      .join(',');
+    const pz = this.cb.getPlannerState().pendingZone;
+    const pzKey = pz ? `${pz.floor}:${pz.colStart}:${pz.colEnd}` : '';
+    const modalKey = `${state.activeModal}:${state.gameOverReason ?? ''}:${state.activeBuildSlotId ?? ''}:${pzKey}:${this.modalMessage}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${Math.floor(state.resources.gold)}:${Math.floor(state.resources.ammo)}:${Math.floor(state.player.stamina)}:${floorsKey}:${excModsKey}:${slotsKey}:${defFatKey}:${intDefKey}:${decorKey}:${intelKey}:${survKey}:${botsKey}:${state.shelter.botHubLevel ?? 1}:${(state.shelter.plannedZones ?? []).length}:${Boolean(state.shelter.mountainFortressMigrated)}:${state.shelter.turretBuilt}:${state.shelter.turretLevel}:${state.shelter.outerGateLevel}:${state.shelter.isolationGateLevel}:${state.shelter.shockGridLevel}:${state.shelter.rooftopLaserLevel}:${state.shelter.droneLevel}:${state.tech.modules.aerial_defense}:${state.tech.modules.turret_isolation}:${state.tech.modules.mountain_vein}:${Boolean(state.tech.modules.quantum_shield)}:${Boolean(state.tech.modules.orbital_relay)}:${state.shelter.isolationGateOpen}:${state.weather?.kind ?? 'clear'}`;
     if (modalKey === this.lastModalKey) return;
     this.lastModalKey = modalKey;
 
@@ -782,6 +855,37 @@ export class HudManager {
       })
       .join('');
 
+    const templateBtns = UNDERGROUND_FLOORS.map(
+      (floor) =>
+        `<button class="btn btn-cyan" data-action="apply-template" data-arg="${floor}">📋 套用 ${FLOOR_TEMPLATES[floor].name}</button>`,
+    ).join('');
+
+    const hubLvl = Math.max(1, Math.min(BOT_HUB_TIERS.maxLevel, state.shelter.botHubLevel ?? 1));
+    const bots = state.shelter.bots ?? [];
+    const botCap = BOT_HUB_TIERS.maxBots[hubLvl] ?? 1;
+    const botSpd = BOT_HUB_TIERS.speedMult[hubLvl] ?? 1;
+    const botMaxed = hubLvl >= BOT_HUB_TIERS.maxLevel;
+    const hubUpgradeCost = !botMaxed ? formatCost(BOT_HUB_TIERS.upgradeCosts[hubLvl + 1]) : '已满级';
+    const buyCostText = formatCost(BOT_HUB_TIERS.buyBotCost);
+    const botsListHtml = bots
+      .map((b) => {
+        const modes: Array<{ id: BotMode; label: string }> = [
+          { id: 'auto', label: '自动(掘进+维护)' },
+          { id: 'dig', label: '仅掘进' },
+          { id: 'maintain', label: '仅维护' },
+        ];
+        const modeBtns = modes
+          .map(
+            (m) =>
+              `<button class="btn ${b.mode === m.id ? 'btn-cyan' : 'btn-ghost'}" data-action="set-bot-mode" data-arg="${b.id}:${m.id}">${m.label}</button>`,
+          )
+          .join('');
+        return `<div class="card-item">
+          <div><strong>🤖 ${b.name} (${b.floor})</strong><p style="color:#fde68a;">状态：${b.taskText}</p></div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">${modeBtns}</div>
+        </div>`;
+      })
+      .join('');
     const curTheme = state.shelter.decor?.lightingTheme ?? 'tactical';
     const curWeather = state.weather?.kind ?? 'clear';
     const weatherBtnsHtml = (['clear', 'storm', 'blizzard'] as WeatherKind[])
@@ -825,11 +929,22 @@ export class HudManager {
       <div class="modal-msg">${this.modalMessage}</div>
       <div class="modal-section">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
-          <h3 style="margin:0;">地下层掘进与房间总览（B1 – B5）</h3>
+          <h3 style="margin:0;">地下层掘进与房间总览（B1 – B5 · 可按 [G] 手动框选岩层/划定面积）</h3>
           <button class="btn btn-cyan" data-action="maintain-all">🔧 亲自维护全部疲劳设备</button>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">${excavateBtns}</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">${templateBtns}</div>
         <div>${slotsByFloorHtml}</div>
+      </div>
+      <div class="modal-section">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+          <h3 style="margin:0;">🤖 工程机器人中枢 · ${BOT_HUB_TIERS.names[hubLvl]}（${bots.length}/${botCap} 台 · 作业速度 ${botSpd}x）</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn ${botMaxed ? 'btn-ghost' : 'btn-cyan'}" data-action="upgrade-bot-hub" ${botMaxed ? 'disabled' : ''}>${botMaxed ? '中枢已满级' : `升级机器人中枢 (${hubUpgradeCost})`}</button>
+            <button class="btn ${bots.length >= botCap ? 'btn-ghost' : 'btn-amber'}" data-action="buy-bot" ${bots.length >= botCap ? 'disabled' : ''}>购买新机器人 (${buyCostText})</button>
+          </div>
+        </div>
+        <div class="cards-grid">${botsListHtml}</div>
       </div>
       <div class="modal-section"><h3>一、战斗技能线（废料 + 晶核）</h3><div class="cards-grid">${skillsHtml}</div></div>
       <div class="modal-section"><h3>二、武器蓝图线（高阶残骸 + 金币）</h3><div class="cards-grid">${bpHtml}</div></div>
@@ -857,6 +972,32 @@ export class HudManager {
   }
 
   private buildSlotHtml(state: GameState): string {
+    const pendingZone = this.cb.getPlannerState().pendingZone;
+    if (pendingZone && !state.activeBuildSlotId) {
+      const c1 = Math.min(pendingZone.colStart, pendingZone.colEnd);
+      const c2 = Math.max(pendingZone.colStart, pendingZone.colEnd);
+      const span = c2 - c1 + 1;
+      const mult = getSlotAreaMult({ colSpan: span });
+      const availRooms = Object.values(ROOMS).filter((r) => r.floor === pendingZone.floor);
+      const cards = availRooms
+        .map(
+          (r) => `<div class="card-item">
+            <div><strong>${r.name}</strong><p>${r.desc}</p></div>
+            <div class="card-cost">${formatCost(r.cost)} · 面积 ${span * 80}㎡ (效率 ${Math.round(mult * 100)}%)</div>
+            <button class="btn btn-amber" data-action="build-custom-zone" data-arg="${pendingZone.floor}:${c1}:${c2}:${r.id}">建造于框选区域</button>
+          </div>`,
+        )
+        .join('');
+      return `
+        <div class="modal-head">
+          <h2>📐 自定义区域规划建造 · ${pendingZone.floor} 第 ${c1 + 1}–${c2 + 1} 格 (${span * 80}㎡ · 效率 ${Math.round(mult * 100)}%)</h2>
+          <button class="btn" data-action="close-modal">关闭 [Esc]</button>
+        </div>
+        <div class="modal-msg">${this.modalMessage}</div>
+        <div class="cards-grid">${cards}</div>
+      `;
+    }
+
     const slot = state.shelter.slots.find((s) => s.id === state.activeBuildSlotId) ?? state.shelter.slots[0];
     const availRooms = Object.values(ROOMS).filter((r) => r.floor === slot.floor);
 

@@ -3,6 +3,8 @@ import {
   BASE_SHELTER_VENT,
   ISOLATION_GATE_MAX_HP,
   OUTER_GATE_MAX_HP,
+  ROCK_FLOOR_HP,
+  ROCK_FLOOR_SCRAP,
   SAVE_VERSION,
   STORAGE_KEY,
   TIMING,
@@ -18,13 +20,59 @@ import type {
   LootNode,
   MonsterIntelEntry,
   Resources,
+  RockCell,
+  RockOreType,
   RoomSlot,
+  ShelterBot,
   ShelterDecorState,
   SurvivorNpc,
   WeatherKind,
   WeatherState,
   ZombieTier,
 } from './types';
+
+export function createDefaultRockGrid(): RockCell[] {
+  const cells: RockCell[] = [];
+  UNDERGROUND_FLOORS.forEach((floor, fIdx) => {
+    const maxHp = ROCK_FLOOR_HP[floor];
+    const baseScrap = ROCK_FLOOR_SCRAP[floor];
+    for (let col = 0; col < WORLD.ROCK_COLS; col++) {
+      let oreType: RockOreType = 'stone';
+      if (col !== WORLD.ELEVATOR_COL) {
+        if ((fIdx * 17 + col * 7) % 11 === 0) oreType = 'crystal_vein';
+        else if ((fIdx * 13 + col * 5) % 6 === 0) oreType = 'scrap_vein';
+      }
+      cells.push({
+        floor,
+        col,
+        state: 'solid',
+        hp: maxHp,
+        maxHp,
+        yieldScrap: baseScrap,
+        oreType,
+      });
+    }
+  });
+  return cells;
+}
+
+export function createDefaultBots(): ShelterBot[] {
+  return [
+    {
+      id: 'bot-1',
+      name: '掘进维护机 MK-1',
+      mode: 'auto',
+      floor: '0F',
+      x: 740,
+      y: 0,
+      targetFloor: '0F',
+      targetX: 740,
+      activity: 'idle',
+      taskText: '待命中（框选岩层即可掘进）',
+      animPhase: 0,
+    },
+  ];
+}
 
 export function createDefaultWeather(kind: WeatherKind = 'clear'): WeatherState {
   return {
@@ -326,6 +374,10 @@ export function createInitialState(seed = 20261219): GameState {
       ],
       interiorDefenses: createDefaultInteriorDefenses(),
       decor: createDefaultDecor(),
+      rockGrid: createDefaultRockGrid(),
+      bots: createDefaultBots(),
+      botHubLevel: 1,
+      plannedZones: [],
       powerCapacity: BASE_SHELTER_POWER_W,
       powerLoad: 0,
       batteryWh: 0,
@@ -558,6 +610,25 @@ export function deserializeState(raw: string): GameState | null {
     }
     if (typeof shelter.mountainFortressMigrated !== 'boolean') {
       shelter.mountainFortressMigrated = false;
+    }
+    if (!Array.isArray(shelter.rockGrid) || shelter.rockGrid.length === 0) {
+      const grid = createDefaultRockGrid();
+      for (const cell of grid) {
+        if (shelter.unlockedFloors[cell.floor]) {
+          cell.state = 'dug';
+          cell.hp = 0;
+        }
+      }
+      shelter.rockGrid = grid;
+    }
+    if (!Array.isArray(shelter.bots) || shelter.bots.length === 0) {
+      shelter.bots = createDefaultBots();
+    }
+    if (typeof shelter.botHubLevel !== 'number') {
+      shelter.botHubLevel = 1;
+    }
+    if (!Array.isArray(shelter.plannedZones)) {
+      shelter.plannedZones = [];
     }
     const baseIntel = createDefaultIntel();
     if (parsed.intel && typeof parsed.intel === 'object') {

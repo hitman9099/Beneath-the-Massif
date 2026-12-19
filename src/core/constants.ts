@@ -39,6 +39,9 @@ export const WORLD = {
   TRAP_XS: [-120, -60] as const,
   INTERIOR_DEFENSE_XS: [140, 290, 560, 740] as const,
   SLOT_XS: [150, 310, 650, 890] as const,
+  ROCK_COLS: 15,
+  ROCK_CELL_W: 80,
+  ELEVATOR_COL: 5,
   FLOOR_Y: {
     '0F': 0,
     B1: 200,
@@ -979,4 +982,107 @@ export const FLOOR_EXCAVATE_COST: Record<UndergroundFloorId, Partial<Resources>>
   B3: { scrap: 36, electronics: 4 },
   B4: { scrap: 52, electronics: 8, core: 1 },
   B5: { scrap: 72, electronics: 12, core: 2 },
+};
+
+export const ROCK_FLOOR_HP: Record<UndergroundFloorId, number> = {
+  B1: 90,
+  B2: 120,
+  B3: 155,
+  B4: 195,
+  B5: 240,
+};
+
+export const ROCK_FLOOR_SCRAP: Record<UndergroundFloorId, number> = {
+  B1: 4,
+  B2: 6,
+  B3: 8,
+  B4: 10,
+  B5: 12,
+};
+
+export const LIGHTNING_ZOMBIE_STRIKE_CHANCE = 0.12;
+export const LIGHTNING_ZOMBIE_DMG = 240;
+export const LIGHTNING_SPLASH_DMG = 45;
+
+export const BOT_HUB_TIERS = {
+  maxLevel: 4,
+  maxBots: [0, 1, 2, 3, 5] as readonly number[],
+  speedMult: [0, 1.0, 1.3, 1.6, 2.0] as readonly number[],
+  names: [
+    '',
+    '智脑初级工程中枢 Lv.1',
+    '双机协同掘进中枢 Lv.2',
+    '三联重型工程中枢 Lv.3',
+    '深山全自动工程矩阵 Lv.4',
+  ] as readonly string[],
+  upgradeCosts: [
+    {},
+    {},
+    { scrap: 40, electronics: 10, core: 1 },
+    { scrap: 68, electronics: 16, core: 3 },
+    { scrap: 95, electronics: 24, core: 5, rarePart: 2 },
+  ] as readonly Partial<Resources>[],
+  buyBotCost: { scrap: 36, electronics: 10, gold: 60 } as Partial<Resources>,
+} as const;
+
+export interface FloorTemplateDef {
+  floor: UndergroundFloorId;
+  name: string;
+  desc: string;
+  zones: Array<{ colStart: number; colSpan: number; room: RoomType }>;
+}
+
+export const FLOOR_TEMPLATES: Record<UndergroundFloorId, FloorTemplateDef> = {
+  B1: {
+    floor: 'B1',
+    name: 'B1 标准工业物流模板',
+    desc: '仓储 + 净水 + 分拣台 + 武器工坊均衡规划（自动标记挖掘与施工）',
+    zones: [
+      { colStart: 1, colSpan: 2, room: 'warehouse' },
+      { colStart: 3, colSpan: 2, room: 'water_purifier' },
+      { colStart: 7, colSpan: 2, room: 'scrap_sorter' },
+      { colStart: 10, colSpan: 2, room: 'workshop' },
+    ],
+  },
+  B2: {
+    floor: 'B2',
+    name: 'B2 生态自给自足模板',
+    desc: '水培种植 + 发电机 + 空气过滤 + 储能电池标准化配置',
+    zones: [
+      { colStart: 1, colSpan: 2, room: 'hydroponics' },
+      { colStart: 3, colSpan: 2, room: 'generator' },
+      { colStart: 7, colSpan: 2, room: 'air_filter' },
+      { colStart: 10, colSpan: 2, room: 'battery' },
+    ],
+  },
+  B3: {
+    floor: 'B3',
+    name: 'B3 温馨生活疗养模板',
+    desc: '3格大休眠舱 + 3格恒温休闲室 + 3格循环养殖（均享 +20% 面积效率加成）',
+    zones: [
+      { colStart: 1, colSpan: 3, room: 'living_pod' },
+      { colStart: 7, colSpan: 3, room: 'lounge' },
+      { colStart: 10, colSpan: 3, room: 'aquaculture' },
+    ],
+  },
+  B4: {
+    floor: 'B4',
+    name: 'B4 地热核心机房模板',
+    desc: '3格地热核心（+20%产能）+ 超容阵列 + 3格辐射过滤核心',
+    zones: [
+      { colStart: 1, colSpan: 3, room: 'geothermal_reactor' },
+      { colStart: 7, colSpan: 2, room: 'super_capacitor' },
+      { colStart: 10, colSpan: 3, room: 'rad_scrubber' },
+    ],
+  },
+  B5: {
+    floor: 'B5',
+    name: 'B5 秘密科研战备模板',
+    desc: '3格医疗隔离舱 + 3格智脑超算阵列 + 3格战备军火库',
+    zones: [
+      { colStart: 1, colSpan: 3, room: 'med_bay' },
+      { colStart: 7, colSpan: 3, room: 'brain_cluster' },
+      { colStart: 10, colSpan: 3, room: 'armory_vault' },
+    ],
+  },
 };

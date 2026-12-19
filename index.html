@@ -25,12 +25,32 @@
             <button id="btn-commit-window" class="btn btn-cyan hidden" type="button">结束窗口进入守夜</button>
             <button id="btn-ff" class="btn btn-ghost" type="button">8x 推演</button>
             <button id="btn-open-brain" class="btn btn-cyan" type="button">智脑台 [B]</button>
+            <button id="btn-planner" class="btn btn-amber" type="button">⛏ 掘进规划 [G]</button>
             <button id="btn-open-workshop" class="btn btn-ghost" type="button">防线/工坊</button>
             <button id="btn-bgm" class="btn btn-ghost" type="button">音乐: 开</button>
             <button id="btn-mute" class="btn btn-ghost" type="button">音效: 开</button>
             <span id="hud-zoom" class="zoom-label">1.00x</span>
           </div>
         </header>
+
+        <div id="planner-toolbar" class="hud-panel planner-toolbar hidden">
+          <div class="planner-tools">
+            <strong class="planner-title">地下城掘进与区域规划</strong>
+            <button id="btn-tool-dig" class="btn btn-amber active" type="button">⛏ 框选掘进岩层</button>
+            <button id="btn-tool-zone" class="btn btn-cyan" type="button">📐 划定房间面积</button>
+            <span class="planner-hint">一键模板：</span>
+            <button class="btn btn-ghost btn-mini" data-tpl="B1" type="button">B1模板</button>
+            <button class="btn btn-ghost btn-mini" data-tpl="B2" type="button">B2模板</button>
+            <button class="btn btn-ghost btn-mini" data-tpl="B3" type="button">B3模板</button>
+            <button class="btn btn-ghost btn-mini" data-tpl="B4" type="button">B4模板</button>
+            <button class="btn btn-ghost btn-mini" data-tpl="B5" type="button">B5模板</button>
+            <span id="planner-bot-status" class="badge">🤖 MK-1 待命</span>
+          </div>
+          <div class="planner-tools">
+            <span class="planner-hint">左键拖拽框选 · 右键取消标记</span>
+            <button id="btn-planner-exit" class="btn btn-danger btn-mini" type="button">退出规划 [G]</button>
+          </div>
+        </div>
 
         <aside id="security-monitor" class="hud-panel">
         <div class="panel-head">

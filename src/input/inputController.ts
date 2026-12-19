@@ -10,6 +10,14 @@ export class InputController {
   private pendingShove = false;
   private pendingSmoke = false;
   private firstGestureDone = false;
+  private plannerActive = false;
+  private plannerDragging = false;
+  private plannerHandlers: {
+    onDragStart: (w: { x: number; y: number }) => void;
+    onDragMove: (w: { x: number; y: number }) => void;
+    onDragEnd: (w: { x: number; y: number }) => void;
+    onRightClick: (w: { x: number; y: number }) => void;
+  } | null = null;
 
   private canvas: HTMLCanvasElement;
   private renderer: WorldRenderer;
@@ -21,17 +29,37 @@ export class InputController {
   private onMouseMoveBound = (e: MouseEvent) => {
     this.mouseClientX = e.clientX;
     this.mouseClientY = e.clientY;
+    if (this.plannerActive) {
+      this.plannerHandlers?.onDragMove(this.renderer.screenToWorld(e.clientX, e.clientY));
+    }
   };
   private onMouseDownBound = (e: MouseEvent) => {
     this.triggerGesture();
     if (e.button === 0 && e.target === this.canvas) {
-      this.mouseDown = true;
       this.mouseClientX = e.clientX;
       this.mouseClientY = e.clientY;
+      if (this.plannerActive) {
+        this.plannerDragging = true;
+        this.plannerHandlers?.onDragStart(this.renderer.screenToWorld(e.clientX, e.clientY));
+        return;
+      }
+      this.mouseDown = true;
     }
   };
   private onMouseUpBound = (e: MouseEvent) => {
-    if (e.button === 0) this.mouseDown = false;
+    if (e.button === 0) {
+      this.mouseDown = false;
+      if (this.plannerDragging) {
+        this.plannerDragging = false;
+        this.plannerHandlers?.onDragEnd(this.renderer.screenToWorld(e.clientX, e.clientY));
+      }
+    }
+  };
+  private onContextMenuBound = (e: MouseEvent) => {
+    if (this.plannerActive && e.target === this.canvas) {
+      e.preventDefault();
+      this.plannerHandlers?.onRightClick(this.renderer.screenToWorld(e.clientX, e.clientY));
+    }
   };
   private onWheelBound = (e: WheelEvent) => {
     if (e.target === this.canvas) {
@@ -64,6 +92,25 @@ export class InputController {
     window.addEventListener('blur', this.onBlurBound);
     document.addEventListener('visibilitychange', this.onVisibilityChangeBound);
     canvas.addEventListener('wheel', this.onWheelBound, { passive: false });
+    canvas.addEventListener('contextmenu', this.onContextMenuBound);
+  }
+
+  setPlannerMode(
+    active: boolean,
+    handlers?: {
+      onDragStart: (w: { x: number; y: number }) => void;
+      onDragMove: (w: { x: number; y: number }) => void;
+      onDragEnd: (w: { x: number; y: number }) => void;
+      onRightClick: (w: { x: number; y: number }) => void;
+    },
+  ): void {
+    this.plannerActive = active;
+    if (handlers) this.plannerHandlers = handlers;
+    if (active) {
+      this.mouseDown = false;
+    } else {
+      this.plannerDragging = false;
+    }
   }
 
   private clearInputs(): void {
@@ -96,6 +143,7 @@ export class InputController {
     else if (
       e.code === 'KeyE' ||
       e.code === 'KeyB' ||
+      e.code === 'KeyG' ||
       e.code === 'Escape' ||
       e.code === 'Digit1' ||
       e.code === 'Digit2' ||
@@ -165,5 +213,6 @@ export class InputController {
     window.removeEventListener('blur', this.onBlurBound);
     document.removeEventListener('visibilitychange', this.onVisibilityChangeBound);
     this.canvas.removeEventListener('wheel', this.onWheelBound);
+    this.canvas.removeEventListener('contextmenu', this.onContextMenuBound);
   }
 }

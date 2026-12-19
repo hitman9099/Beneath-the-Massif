@@ -1,8 +1,10 @@
 import {
   BLUEPRINTS,
+  BOT_HUB_TIERS,
   DECOR_ITEMS,
   DEFENSE_TIERS,
   FLOOR_EXCAVATE_COST,
+  FLOOR_TEMPLATES,
   INTERIOR_DEFENSES,
   MANUAL_MAINTAIN_STAMINA,
   MODULES,
@@ -19,22 +21,28 @@ import {
   getClosedDuration,
 } from '../core/constants';
 import {
+  applyLightningStrike,
   bankBagLoot,
   computeShelterMetrics,
   ejectInteriorZombiesOnGateClose,
   enterClosedPhase,
+  getSlotColRange,
   pushLog,
   toggleFastForward,
+  tryAutoBuildPlannedZones,
 } from '../core/simulation';
 import {
+  createDefaultBots,
   createDefaultDecor,
   createDefaultDefenseFatigue,
   createDefaultInteriorDefenses,
+  createDefaultRockGrid,
   createDefaultWeather,
 } from '../core/state';
 import type {
   ActionResult,
   BlueprintId,
+  BotMode,
   DecorItemId,
   DefenseFatigueKey,
   DefenseUpgradeId,
@@ -347,7 +355,239 @@ export function excavateFloor(state: GameState, floor: UndergroundFloorId): Acti
 
   spendCost(state.resources, cost);
   state.shelter.unlockedFloors[floor] = true;
+  if (!state.shelter.rockGrid) state.shelter.rockGrid = createDefaultRockGrid();
+  for (const cell of state.shelter.rockGrid) {
+    if (cell.floor === floor) {
+      cell.state = 'dug';
+      cell.hp = 0;
+    }
+  }
+  tryAutoBuildPlannedZones(state, floor);
   pushLog(state, 'info', `地下 ${floor} 层掘进贯通，现可乘电梯井前往并划分功能房间！`);
+  return { ok: true };
+}
+
+export function markRockCells(
+  state: GameState,
+  floor: UndergroundFloorId,
+  colStart: number,
+  colEnd: number,
+  mark = true,
+): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内框选规划岩层' };
+  const meta = FLOOR_EXCAVATE_META[floor];
+  if (floor !== 'B1') {
+    if (!state.tech.modules[meta.reqModule]) {
+      return { ok: false, reason: `请先在智脑解锁【${MODULES[meta.reqModule].name}】后再掘进 ${floor}` };
+    }
+    if (meta.prevFloor && !state.shelter.unlockedFloors[meta.prevFloor]) {
+      return { ok: false, reason: `需先掘通 ${meta.prevFloor} 层并贯通电梯井` };
+    }
+  }
+  if (!state.shelter.rockGrid) state.shelter.rockGrid = createDefaultRockGrid();
+
+  const c1 = Math.max(0, Math.min(WORLD.ROCK_COLS - 1, Math.min(colStart, colEnd)));
+  const c2 = Math.max(0, Math.min(WORLD.ROCK_COLS - 1, Math.max(colStart, colEnd)));
+  let changed = 0;
+  for (const cell of state.shelter.rockGrid) {
+    if (cell.floor === floor && cell.col >= c1 && cell.col <= c2) {
+      if (mark && cell.state === 'solid') {
+        cell.state = 'marked';
+        changed += 1;
+      } else if (!mark && cell.state === 'marked') {
+        cell.state = 'solid';
+        changed += 1;
+      }
+    }
+  }
+  if (mark && !state.shelter.unlockedFloors[floor]) {
+    const elev = state.shelter.rockGrid.find(
+      (rc) => rc.floor === floor && rc.col === WORLD.ELEVATOR_COL,
+    );
+    if (elev && elev.state === 'solid') {
+      elev.state = 'marked';
+      changed += 1;
+    }
+  }
+  if (changed === 0) {
+    return { ok: false, reason: mark ? '所选区域没有可标记的未掘岩层' : '所选区域没有待撤销标记' };
+  }
+  pushLog(
+    state,
+    'info',
+    mark
+      ? `⛏ 已标记 ${floor} 第 ${c1 + 1}–${c2 + 1} 格岩层（共 ${changed} 块），工程机器人将自动前往挖掘。`
+      : `已取消 ${floor} 第 ${c1 + 1}–${c2 + 1} 格掘进标记。`,
+  );
+  return { ok: true };
+}
+
+export function createCustomRoomZone(
+  state: GameState,
+  floor: UndergroundFloorId,
+  colStart: number,
+  colEnd: number,
+  room: RoomType,
+): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内划定房间区域' };
+  const def = ROOMS[room];
+  if (def.floor !== floor) return { ok: false, reason: `【${def.name}】仅可规划建造在 ${def.floor} 层` };
+  if (!state.shelter.rockGrid) state.shelter.rockGrid = createDefaultRockGrid();
+
+  const c1 = Math.max(0, Math.min(WORLD.ROCK_COLS - 1, Math.min(colStart, colEnd)));
+  const c2 = Math.max(0, Math.min(WORLD.ROCK_COLS - 1, Math.max(colStart, colEnd)));
+  const span = c2 - c1 + 1;
+  if (span < 1 || span > 4) {
+    return { ok: false, reason: '单间房间面积需为 1–4 格（80–320㎡）' };
+  }
+  if (c1 <= WORLD.ELEVATOR_COL && c2 >= WORLD.ELEVATOR_COL) {
+    return { ok: false, reason: '房间区域不能覆盖第 6 格电梯井通道' };
+  }
+
+  for (let c = c1; c <= c2; c++) {
+    const cell = state.shelter.rockGrid.find((rc) => rc.floor === floor && rc.col === c);
+    if (!cell || cell.state !== 'dug') {
+      return { ok: false, reason: `${floor} 第 ${c + 1} 格尚未挖掘完工，请先框选岩层等待机器人掘通` };
+    }
+  }
+
+  const conflict = state.shelter.slots.find((s) => {
+    if (s.floor !== floor || !s.room) return false;
+    const r = getSlotColRange(s);
+    return !(c2 < r.start || c1 > r.end);
+  });
+  if (conflict) {
+    return { ok: false, reason: `所选区域与已有设施【${ROOMS[conflict.room!].name}】重叠，请先拆除或避开` };
+  }
+
+  if (!canAfford(state.resources, def.cost)) return { ok: false, reason: '建造该设施所需材料不足' };
+
+  spendCost(state.resources, def.cost);
+  state.shelter.unlockedFloors[floor] = true;
+  state.shelter.slots = state.shelter.slots.filter((s) => {
+    if (s.floor !== floor || s.room !== null) return true;
+    const r = getSlotColRange(s);
+    return c2 < r.start || c1 > r.end;
+  });
+  state.shelter.slots.push({
+    id: `${floor}-z${c1 + 1}`,
+    floor,
+    x: (c1 + span / 2) * WORLD.ROCK_CELL_W,
+    colStart: c1,
+    colSpan: span,
+    room,
+    enabled: true,
+    fatigue: 0,
+  });
+  syncBlackoutFromLoad(state);
+  pushLog(state, 'info', `📐 已在 ${floor} 第 ${c1 + 1}–${c2 + 1} 格（${span * 80}㎡）建成【${def.name}】！`);
+  return { ok: true };
+}
+
+export function applyFloorTemplate(state: GameState, floor: UndergroundFloorId): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内套用楼层规划模板' };
+  const meta = FLOOR_EXCAVATE_META[floor];
+  if (floor !== 'B1') {
+    if (!state.tech.modules[meta.reqModule]) {
+      return { ok: false, reason: `请先在智脑解锁【${MODULES[meta.reqModule].name}】` };
+    }
+    if (meta.prevFloor && !state.shelter.unlockedFloors[meta.prevFloor]) {
+      return { ok: false, reason: `需先掘通 ${meta.prevFloor} 层后再套用 ${floor} 模板` };
+    }
+  }
+  if (!state.shelter.rockGrid) state.shelter.rockGrid = createDefaultRockGrid();
+  if (!state.shelter.plannedZones) state.shelter.plannedZones = [];
+
+  const tpl = FLOOR_TEMPLATES[floor];
+  state.shelter.plannedZones = state.shelter.plannedZones.filter((z) => z.floor !== floor);
+
+  const elev = state.shelter.rockGrid.find(
+    (rc) => rc.floor === floor && rc.col === WORLD.ELEVATOR_COL,
+  );
+  if (elev && elev.state === 'solid') elev.state = 'marked';
+
+  tpl.zones.forEach((z, idx) => {
+    state.shelter.plannedZones!.push({
+      id: `tpl-${floor}-${idx + 1}`,
+      floor,
+      colStart: z.colStart,
+      colSpan: z.colSpan,
+      room: z.room,
+    });
+    for (let c = z.colStart; c < z.colStart + z.colSpan; c++) {
+      const cell = state.shelter.rockGrid!.find((rc) => rc.floor === floor && rc.col === c);
+      if (cell && cell.state === 'solid') cell.state = 'marked';
+    }
+  });
+
+  const built = tryAutoBuildPlannedZones(state, floor);
+  pushLog(
+    state,
+    'info',
+    `📋 已套用【${tpl.name}】：机器人将自动挖开岩层并落位设备${built > 0 ? `（已立即施工 ${built} 座）` : ''}！`,
+  );
+  return { ok: true };
+}
+
+export function upgradeBotHub(state: GameState): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内升级工程中枢' };
+  const cur = state.shelter.botHubLevel ?? 1;
+  if (cur >= BOT_HUB_TIERS.maxLevel) return { ok: false, reason: '工程机器人中枢已升至满级' };
+  const next = cur + 1;
+  const cost = BOT_HUB_TIERS.upgradeCosts[next];
+  if (!canAfford(state.resources, cost)) return { ok: false, reason: '升级机器人中枢所需材料不足' };
+
+  spendCost(state.resources, cost);
+  state.shelter.botHubLevel = next;
+  pushLog(
+    state,
+    'info',
+    `🤖 智脑已升级至【${BOT_HUB_TIERS.names[next]}】（机器人上限 ${BOT_HUB_TIERS.maxBots[next]} 台 · 作业速度 ${BOT_HUB_TIERS.speedMult[next]}x）！`,
+  );
+  return { ok: true };
+}
+
+export function buyShelterBot(state: GameState): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '必须在避难所内购买工程机器人' };
+  if (!state.shelter.bots) state.shelter.bots = createDefaultBots();
+  const hubLvl = Math.max(1, Math.min(BOT_HUB_TIERS.maxLevel, state.shelter.botHubLevel ?? 1));
+  const cap = BOT_HUB_TIERS.maxBots[hubLvl] ?? 1;
+  if (state.shelter.bots.length >= cap) {
+    return { ok: false, reason: `当前机器人上限为 ${cap} 台，请先升级智脑工程中枢扩容` };
+  }
+  if (!canAfford(state.resources, BOT_HUB_TIERS.buyBotCost)) {
+    return { ok: false, reason: '购买工程机器人所需废料/电子/金币不足' };
+  }
+
+  spendCost(state.resources, BOT_HUB_TIERS.buyBotCost);
+  const num = state.shelter.bots.length + 1;
+  state.shelter.bots.push({
+    id: `bot-${num}`,
+    name: `掘进维护机 MK-${num}`,
+    mode: 'auto',
+    floor: '0F',
+    x: WORLD.BRAIN_X - 60,
+    y: 0,
+    targetFloor: '0F',
+    targetX: WORLD.BRAIN_X - 60,
+    activity: 'idle',
+    taskText: '待命中（框选岩层即可掘进）',
+    animPhase: 0,
+  });
+  pushLog(state, 'info', `🤖 购置并激活新助手：【掘进维护机 MK-${num}】加入自动掘进与设备维护队列！`);
+  return { ok: true };
+}
+
+export function setBotMode(state: GameState, botId: string, mode: BotMode): ActionResult {
+  const bot = (state.shelter.bots ?? []).find((b) => b.id === botId);
+  if (!bot) return { ok: false, reason: '未找到指定工程机器人' };
+  bot.mode = mode;
+  const label: Record<BotMode, string> = {
+    auto: '全能自动（优先掘进，空闲维护）',
+    dig: '专注掘进模式',
+    maintain: '专注设备维护模式',
+  };
+  pushLog(state, 'info', `🤖 【${bot.name}】切换为：${label[mode]}`);
   return { ok: true };
 }
 
@@ -606,15 +846,14 @@ export function setWeatherTest(state: GameState, kind: WeatherKind): ActionResul
   return { ok: true };
 }
 
-export function triggerLightningNow(state: GameState): ActionResult {
+export function triggerLightningNow(state: GameState, forceHitZombie = false): ActionResult {
   if (!state.weather) state.weather = createDefaultWeather('storm');
   state.weather.kind = 'storm';
   state.weather.intensity = Math.max(0.85, state.weather.intensity);
-  state.weather.lightningFlash = 1.0;
-  state.weather.lightningX = -460 - Math.round((state.elapsedTime * 197) % 900);
-  state.weather.thunderDelay = 0.25;
-  state.weather.lightningCooldown = 5.5;
-  pushLog(state, 'warn', '⚡ 窗外一道炸裂闪电劈过废墟！紧随其后的雷鸣震彻外墙！');
+  const struckZombie = applyLightningStrike(state, forceHitZombie);
+  if (!struckZombie) {
+    pushLog(state, 'warn', '⚡ 窗外一道炸裂闪电劈过废墟！紧随其后的雷鸣震彻外墙！');
+  }
   return { ok: true };
 }
 

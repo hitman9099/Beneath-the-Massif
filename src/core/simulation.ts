@@ -2,9 +2,13 @@ import {
   BASE_SHELTER_POWER_W,
   BASE_SHELTER_VENT,
   BASE_STORAGE_CAPS,
+  BOT_HUB_TIERS,
   DEFENSE_FATIGUE_PASSIVE_PER_SEC,
   DEFENSE_TIERS,
   INTERIOR_DEFENSES,
+  LIGHTNING_SPLASH_DMG,
+  LIGHTNING_ZOMBIE_DMG,
+  LIGHTNING_ZOMBIE_STRIKE_CHANCE,
   ROOMS,
   ROOM_DOMAIN,
   ROOM_FATIGUE_CLOSED_PER_SEC,
@@ -17,27 +21,140 @@ import {
   TURRET_POWER_W,
   WEATHER_META,
   WORLD,
+  ZOMBIE_TYPES,
   getClosedDuration,
   getWindowDuration,
 } from './constants';
 import { nextRandom } from './rng';
 import {
   captureWindowSnapshot,
+  createDefaultBots,
   createDefaultDecor,
   createDefaultDefenseFatigue,
   createDefaultInteriorDefenses,
+  createDefaultRockGrid,
   createDefaultWeather,
   emptyResources,
 } from './state';
 import type {
   DefenseFatigueKey,
+  FloorId,
   GameState,
   InputState,
   ResourceKey,
+  Resources,
+  RockCell,
   RoomSlot,
+  ShelterBot,
   ShelterMetrics,
+  UndergroundFloorId,
   WeatherKind,
 } from './types';
+
+export function getSlotAreaMult(slot: Pick<RoomSlot, 'colSpan'>): number {
+  const span = slot.colSpan ?? 2;
+  if (span <= 1) return 0.85;
+  if (span === 2) return 1.0;
+  if (span === 3) return 1.2;
+  return 1.4;
+}
+
+export function getSlotColRange(slot: Pick<RoomSlot, 'x' | 'colStart' | 'colSpan'>): {
+  start: number;
+  end: number;
+} {
+  const span = slot.colSpan ?? 2;
+  const start =
+    slot.colStart !== undefined
+      ? slot.colStart
+      : Math.max(0, Math.round((slot.x - (span * WORLD.ROCK_CELL_W) / 2) / WORLD.ROCK_CELL_W));
+  return { start, end: start + span - 1 };
+}
+
+function canAffordCost(res: Resources, cost: Partial<Resources>): boolean {
+  for (const [k, v] of Object.entries(cost) as [ResourceKey, number][]) {
+    if (res[k] < (v ?? 0)) return false;
+  }
+  return true;
+}
+
+function spendResourceCost(res: Resources, cost: Partial<Resources>): void {
+  for (const [k, v] of Object.entries(cost) as [ResourceKey, number][]) {
+    res[k] -= v ?? 0;
+  }
+}
+
+export function tryAutoBuildPlannedZones(
+  state: GameState,
+  floor?: UndergroundFloorId,
+): number {
+  const zones = state.shelter.plannedZones;
+  if (!zones || zones.length === 0 || !state.shelter.rockGrid) return 0;
+
+  let builtCount = 0;
+  const remaining = [];
+  for (const zone of zones) {
+    if (floor && zone.floor !== floor) {
+      remaining.push(zone);
+      continue;
+    }
+
+    let allDug = true;
+    for (let c = zone.colStart; c < zone.colStart + zone.colSpan; c++) {
+      const cell = state.shelter.rockGrid.find((rc) => rc.floor === zone.floor && rc.col === c);
+      if (!cell || cell.state !== 'dug') {
+        allDug = false;
+        break;
+      }
+    }
+    if (!allDug) {
+      remaining.push(zone);
+      continue;
+    }
+
+    const zStart = zone.colStart;
+    const zEnd = zone.colStart + zone.colSpan - 1;
+    const hasOverlap = state.shelter.slots.some((s) => {
+      if (s.floor !== zone.floor || !s.room) return false;
+      const r = getSlotColRange(s);
+      return !(zEnd < r.start || zStart > r.end);
+    });
+    if (hasOverlap) continue; // Discard obsolete plan overlapped by an already-built room
+
+    const def = ROOMS[zone.room];
+    if (!canAffordCost(state.resources, def.cost)) {
+      remaining.push(zone);
+      continue;
+    }
+
+    spendResourceCost(state.resources, def.cost);
+    state.shelter.slots = state.shelter.slots.filter((s) => {
+      if (s.floor !== zone.floor || s.room !== null) return true;
+      const r = getSlotColRange(s);
+      return zEnd < r.start || zStart > r.end;
+    });
+    state.shelter.slots.push({
+      id: `${zone.floor}-z${zStart + 1}`,
+      floor: zone.floor,
+      x: (zStart + zone.colSpan / 2) * WORLD.ROCK_CELL_W,
+      colStart: zStart,
+      colSpan: zone.colSpan,
+      room: zone.room,
+      enabled: true,
+      fatigue: 0,
+    });
+    state.shelter.unlockedFloors[zone.floor] = true;
+    builtCount += 1;
+    pushLog(
+      state,
+      'info',
+      `🤖 模板自动施工完成：【${zone.floor}】${def.name} (${zone.colSpan * 80}㎡)`,
+    );
+  }
+  state.shelter.plannedZones = remaining;
+  if (builtCount > 0) computeShelterMetrics(state);
+  return builtCount;
+}
 
 export interface DaylightInfo {
   daylight: number;
@@ -136,12 +253,61 @@ function stepWeather(state: GameState, dt: number): void {
   if (w.kind === 'storm') {
     w.lightningCooldown -= dt;
     if (w.lightningCooldown <= 0) {
-      w.lightningFlash = 1.0;
-      w.lightningX = -160 - nextRandom(state) * 1600;
-      w.thunderDelay = 0.22 + nextRandom(state) * 0.3;
-      w.lightningCooldown = 5.0 + nextRandom(state) * 6.5;
+      applyLightningStrike(state, false);
     }
   }
+}
+
+export function applyLightningStrike(state: GameState, forceHitZombie = false): boolean {
+  if (!state.weather) state.weather = createDefaultWeather('storm');
+  const w = state.weather;
+  w.lightningFlash = 1.0;
+  w.thunderDelay = 0.22 + nextRandom(state) * 0.28;
+  w.lightningCooldown = 5.0 + nextRandom(state) * 6.5;
+
+  const extZombies = state.zombies.filter((z) => z.hp > 0 && z.x < 0);
+  if (
+    extZombies.length > 0 &&
+    (forceHitZombie || nextRandom(state) < LIGHTNING_ZOMBIE_STRIKE_CHANCE)
+  ) {
+    const idx = Math.floor(nextRandom(state) * extZombies.length);
+    const victim = extZombies[Math.min(extZombies.length - 1, Math.max(0, idx))];
+    w.lightningX = victim.x;
+
+    victim.hp -= LIGHTNING_ZOMBIE_DMG;
+    victim.hurtTimer = 0.45;
+    victim.stunnedUntil = Math.max(victim.stunnedUntil, state.elapsedTime + 1.5);
+    for (const z of extZombies) {
+      if (z.id !== victim.id && Math.abs(z.x - victim.x) <= 65) {
+        z.hp -= LIGHTNING_SPLASH_DMG;
+        z.hurtTimer = 0.3;
+        z.stunnedUntil = Math.max(z.stunnedUntil, state.elapsedTime + 0.7);
+      }
+    }
+
+    state.audioQueue.push('shock_zap');
+    if (state.sonicPulses) {
+      state.sonicPulses.push({
+        x: victim.x,
+        y: -38,
+        radius: 14,
+        maxRadius: 96,
+        ttl: 0.38,
+      });
+    }
+    state.floatingTexts.push({
+      x: victim.x,
+      y: -96,
+      text: `⚡ 天雷劈中! -${LIGHTNING_ZOMBIE_DMG}`,
+      color: '#e0f2fe',
+      ttl: 1.5,
+    });
+    pushLog(state, 'warn', `⚡ 轰隆！一道天雷精准劈中门外的【${ZOMBIE_TYPES[victim.tier].label}】！`);
+    return true;
+  }
+
+  w.lightningX = -160 - nextRandom(state) * 1600;
+  return false;
 }
 
 export function getFacilityEfficiency(fatigue: number): number {
@@ -270,21 +436,22 @@ export function computeShelterMetrics(state: GameState): ShelterMetrics {
     if (eff <= 0) continue;
 
     const def = ROOMS[slot.room];
+    const areaMult = getSlotAreaMult(slot);
     const farmMult = ROOM_DOMAIN[slot.room] === 'farming' ? 1 + farmingCount * 0.25 : 1;
     const powMult = def.powerW < 0 ? 1 + powerCount * 0.15 : 1;
-    if (def.powerW < 0) powerCapacity += (-def.powerW) * eff * powMult;
+    if (def.powerW < 0) powerCapacity += (-def.powerW) * eff * powMult * areaMult;
     else powerLoad += def.powerW * eff;
 
-    if (def.vent < 0) ventCapacity += (-def.vent) * eff;
+    if (def.vent < 0) ventCapacity += (-def.vent) * eff * areaMult;
     else ventLoad += def.vent * eff;
 
-    batteryMaxWh += def.batteryWh * eff;
-    roomWater += (def.waterPerDay > 0 ? def.waterPerDay * farmMult : def.waterPerDay) * eff;
-    roomFood += (def.foodPerDay > 0 ? def.foodPerDay * farmMult : def.foodPerDay) * eff;
+    batteryMaxWh += def.batteryWh * eff * areaMult;
+    roomWater += (def.waterPerDay > 0 ? def.waterPerDay * farmMult * areaMult : def.waterPerDay) * eff;
+    roomFood += (def.foodPerDay > 0 ? def.foodPerDay * farmMult * areaMult : def.foodPerDay) * eff;
 
-    if (slot.room === 'warehouse') warehouseCount += 1;
-    if (slot.room === 'armory_vault') armoryVaultCount += 1;
-    if (slot.room === 'living_pod') livingPodCount += 1;
+    if (slot.room === 'warehouse') warehouseCount += areaMult;
+    if (slot.room === 'armory_vault') armoryVaultCount += areaMult;
+    if (slot.room === 'living_pod') livingPodCount += areaMult;
     if (slot.room === 'scrap_sorter') scrapSorterCount += 1;
     if (slot.room === 'workshop') hasWorkshop = true;
   }
@@ -295,7 +462,7 @@ export function computeShelterMetrics(state: GameState): ShelterMetrics {
     powerLoad += INTERIOR_DEFENSES[idef.kind].powerW;
   }
 
-  state.player.maxHp = 100 + livingPodCount * 15;
+  state.player.maxHp = 100 + Math.round(livingPodCount * 15);
   state.player.hp = Math.min(state.player.hp, state.player.maxHp);
 
   state.shelter.powerCapacity = powerCapacity;
@@ -486,6 +653,16 @@ export function triggerDeathRewind(state: GameState, reason: string): void {
   const preservedWeather = JSON.parse(
     JSON.stringify(state.weather ?? createDefaultWeather('clear')),
   );
+  const preservedRockGrid = JSON.parse(
+    JSON.stringify(state.shelter.rockGrid ?? createDefaultRockGrid()),
+  );
+  const preservedBots = JSON.parse(
+    JSON.stringify(state.shelter.bots ?? createDefaultBots()),
+  );
+  const preservedBotHubLevel = state.shelter.botHubLevel ?? 1;
+  const preservedPlannedZones = JSON.parse(
+    JSON.stringify(state.shelter.plannedZones ?? []),
+  );
   const preservedRaidDay = state.raiderRaidDay ?? 0;
   const preservedVictory = JSON.parse(JSON.stringify(state.victory));
   const preservedSmoke = state.player.smokeCount;
@@ -522,6 +699,10 @@ export function triggerDeathRewind(state: GameState, reason: string): void {
   state.shelter.interiorDefenses = preservedIntDef;
   state.shelter.decor = preservedDecor;
   state.weather = preservedWeather;
+  state.shelter.rockGrid = preservedRockGrid;
+  state.shelter.bots = preservedBots;
+  state.shelter.botHubLevel = preservedBotHubLevel;
+  state.shelter.plannedZones = preservedPlannedZones;
   state.raiderRaidDay = preservedRaidDay;
   state.victory = preservedVictory;
   state.day = currentDay;
@@ -745,6 +926,8 @@ export function stepSimulation(
     }
   }
 
+  stepShelterBots(state, simDt);
+
   // Continuous nightly economy during Closed Phase
   if (state.phase === 'closed') {
     const dayFrac = simDt / state.phaseDuration;
@@ -811,44 +994,45 @@ export function stepSimulation(
         const eff = getFacilityEfficiency(slot.fatigue ?? 0);
         if (eff <= 0) continue;
         const def = ROOMS[slot.room];
+        const areaMult = getSlotAreaMult(slot);
         const farmMult = ROOM_DOMAIN[slot.room] === 'farming' ? 1 + farmingCount * 0.25 : 1;
         if (def.waterPerDay > 0) {
-          state.resources.water += def.waterPerDay * farmMult * eff * dayFrac;
+          state.resources.water += def.waterPerDay * farmMult * areaMult * eff * dayFrac;
         } else if (def.waterPerDay < 0) {
           const needed = Math.abs(def.waterPerDay) * eff * dayFrac;
           if (state.resources.water >= needed * 0.1) {
             state.resources.water = Math.max(0, state.resources.water - needed);
-            state.resources.food += def.foodPerDay * farmMult * eff * dayFrac;
+            state.resources.food += def.foodPerDay * farmMult * areaMult * eff * dayFrac;
           }
           continue;
         }
         if (def.foodPerDay > 0) {
-          state.resources.food += def.foodPerDay * farmMult * eff * dayFrac;
+          state.resources.food += def.foodPerDay * farmMult * areaMult * eff * dayFrac;
         }
         if (slot.room === 'brain_cluster') {
           state.resources.scrap = Math.min(
             Math.round(BASE_STORAGE_CAPS.scrap * metrics.storageCapMultiplier),
-            state.resources.scrap + 12 * eff * dayFrac,
+            state.resources.scrap + 12 * areaMult * eff * dayFrac,
           );
           state.resources.electronics = Math.min(
             Math.round(BASE_STORAGE_CAPS.electronics * metrics.storageCapMultiplier),
-            state.resources.electronics + 3 * eff * dayFrac,
+            state.resources.electronics + 3 * areaMult * eff * dayFrac,
           );
           state.resources.core = Math.min(
             Math.round(BASE_STORAGE_CAPS.core * metrics.storageCapMultiplier),
-            state.resources.core + 1 * eff * dayFrac,
+            state.resources.core + 1 * areaMult * eff * dayFrac,
           );
         } else if (slot.room === 'armory_vault') {
           state.resources.ammo = Math.min(
             Math.round(BASE_STORAGE_CAPS.ammo * metrics.storageCapMultiplier),
-            state.resources.ammo + 18 * eff * dayFrac,
+            state.resources.ammo + 18 * areaMult * eff * dayFrac,
           );
         }
       }
 
       const medBayPower = state.shelter.slots
         .filter((s) => s.enabled && s.room === 'med_bay')
-        .reduce((acc, s) => acc + getFacilityEfficiency(s.fatigue ?? 0), 0);
+        .reduce((acc, s) => acc + getFacilityEfficiency(s.fatigue ?? 0) * getSlotAreaMult(s), 0);
       if (medBayPower > 0 && state.player.x >= 0) {
         state.player.hp = Math.min(state.player.maxHp, state.player.hp + 5 * medBayPower * simDt);
         if (state.player.neuralShockDays > 0) {
@@ -959,5 +1143,230 @@ export function stepSimulation(
         startWindowPhase(state);
       }
     }
+  }
+}
+
+function moveBotToward(
+  bot: ShelterBot,
+  targetFloor: FloorId,
+  targetX: number,
+  dt: number,
+  speedMult: number,
+): boolean {
+  const horizSpeed = 220 * speedMult;
+  const vertSpeed = 280 * speedMult;
+
+  if (bot.floor !== targetFloor) {
+    const dxShaft = WORLD.ELEVATOR_CENTER_X - bot.x;
+    if (Math.abs(dxShaft) > 8) {
+      bot.x += Math.sign(dxShaft) * Math.min(Math.abs(dxShaft), horizSpeed * dt);
+      bot.targetFloor = targetFloor;
+      bot.targetX = WORLD.ELEVATOR_CENTER_X;
+      return false;
+    }
+    bot.x = WORLD.ELEVATOR_CENTER_X;
+    const targetY = WORLD.FLOOR_Y[targetFloor];
+    const dy = targetY - bot.y;
+    if (Math.abs(dy) > 6) {
+      bot.y += Math.sign(dy) * Math.min(Math.abs(dy), vertSpeed * dt);
+      bot.targetFloor = targetFloor;
+      bot.targetX = targetX;
+      return false;
+    }
+    bot.floor = targetFloor;
+    bot.y = targetY;
+  }
+
+  bot.y = WORLD.FLOOR_Y[targetFloor];
+  bot.targetFloor = targetFloor;
+  bot.targetX = targetX;
+  const dx = targetX - bot.x;
+  if (Math.abs(dx) > 8) {
+    bot.x += Math.sign(dx) * Math.min(Math.abs(dx), horizSpeed * dt);
+    return false;
+  }
+  bot.x = targetX;
+  return true;
+}
+
+const FLOOR_RANK: Record<UndergroundFloorId, number> = { B1: 1, B2: 2, B3: 3, B4: 4, B5: 5 };
+
+/** Advances autonomous engineering bots: rock excavation (Priority 1) & equipment maintenance (Priority 2). */
+export function stepShelterBots(state: GameState, dt: number): void {
+  if (!state.shelter.rockGrid) state.shelter.rockGrid = createDefaultRockGrid();
+  if (!state.shelter.bots) state.shelter.bots = createDefaultBots();
+  if (typeof state.shelter.botHubLevel !== 'number') state.shelter.botHubLevel = 1;
+  if (!state.shelter.plannedZones) state.shelter.plannedZones = [];
+
+  const speedMult =
+    BOT_HUB_TIERS.speedMult[Math.max(1, Math.min(4, state.shelter.botHubLevel))] ?? 1.0;
+  const claimedCells = new Set<string>();
+  const claimedMaint = new Set<string>();
+
+  for (const bot of state.shelter.bots) {
+    bot.animPhase = (bot.animPhase ?? 0) + dt * 6.5 * speedMult;
+
+    // Priority 1: Drill marked rock tiles
+    if (bot.mode !== 'maintain') {
+      const marked = state.shelter.rockGrid
+        .filter((c) => c.state === 'marked' && !claimedCells.has(`${c.floor}:${c.col}`))
+        .sort((a, b) => {
+          const df = FLOOR_RANK[a.floor] - FLOOR_RANK[b.floor];
+          if (df !== 0) return df;
+          const aElev = a.col === WORLD.ELEVATOR_COL ? 0 : 1;
+          const bElev = b.col === WORLD.ELEVATOR_COL ? 0 : 1;
+          if (aElev !== bElev) return aElev - bElev;
+          const da = Math.abs(a.col * WORLD.ROCK_CELL_W + 40 - bot.x);
+          const db = Math.abs(b.col * WORLD.ROCK_CELL_W + 40 - bot.x);
+          return da - db;
+        });
+
+      const cell: RockCell | undefined = marked[0];
+      if (cell) {
+        claimedCells.add(`${cell.floor}:${cell.col}`);
+        const cellX = cell.col * WORLD.ROCK_CELL_W + WORLD.ROCK_CELL_W * 0.5;
+        const arrived = moveBotToward(bot, cell.floor, cellX, dt, speedMult);
+        if (!arrived) {
+          bot.activity = 'moving';
+          bot.taskText = `前往掘进 ${cell.floor}-${cell.col + 1}`;
+          continue;
+        }
+        bot.activity = 'digging';
+        cell.hp = Math.max(0, cell.hp - 42 * speedMult * dt);
+        const pct = Math.round(((cell.maxHp - cell.hp) / Math.max(1, cell.maxHp)) * 100);
+        bot.taskText = `⛏ 掘进 ${cell.floor}-${cell.col + 1} (${pct}%)`;
+
+        if (cell.hp <= 0) {
+          cell.state = 'dug';
+          cell.hp = 0;
+          const firstBreach = !state.shelter.unlockedFloors[cell.floor];
+          state.shelter.unlockedFloors[cell.floor] = true;
+          const elevCell = state.shelter.rockGrid.find(
+            (rc) => rc.floor === cell.floor && rc.col === WORLD.ELEVATOR_COL,
+          );
+          if (elevCell && elevCell.state !== 'dug') {
+            elevCell.state = 'dug';
+            elevCell.hp = 0;
+          }
+
+          const m = computeShelterMetrics(state);
+          const addRes = (key: ResourceKey, amount: number) => {
+            const cap = Math.round(BASE_STORAGE_CAPS[key] * m.storageCapMultiplier);
+            state.resources[key] = Math.min(cap, state.resources[key] + amount);
+          };
+          addRes('scrap', cell.yieldScrap);
+
+          let popText = `⛏ +${cell.yieldScrap}废料`;
+          if (cell.oreType === 'scrap_vein') {
+            addRes('scrap', 8);
+            addRes('electronics', 2);
+            popText = `⚙ 富矿 +${cell.yieldScrap + 8}废 +2电`;
+            pushLog(state, 'info', `${bot.name} 在 ${cell.floor}-${cell.col + 1} 挖出废铁富矿脉（额外 +8废料、+2电子）！`);
+          } else if (cell.oreType === 'crystal_vein') {
+            addRes('core', 1);
+            addRes('gold', 15);
+            popText = `💎 晶核矿 +1晶 +15金`;
+            pushLog(state, 'info', `${bot.name} 在 ${cell.floor}-${cell.col + 1} 发掘出罕见晶核矿脉（+1晶核、+15金币）！`);
+          }
+          if (firstBreach) {
+            pushLog(state, 'info', `${bot.name} 已率先掘通地下 ${cell.floor} 层并贯通电梯井！`);
+          }
+          state.floatingTexts.push({
+            x: cellX,
+            y: WORLD.FLOOR_Y[cell.floor] - 72,
+            text: popText,
+            color: cell.oreType === 'crystal_vein' ? '#38bdf8' : '#fbbf24',
+            ttl: 1.3,
+          });
+          tryAutoBuildPlannedZones(state, cell.floor);
+        }
+        continue;
+      }
+    }
+
+    // Priority 2: Automatic equipment & defense maintenance (fatigue >= 15%)
+    if (bot.mode !== 'dig' && !state.shelter.blackout) {
+      type MaintTarget = {
+        key: string;
+        floor: FloorId;
+        x: number;
+        label: string;
+        fatigue: number;
+        apply: (heal: number) => number;
+      };
+      const candidates: MaintTarget[] = [];
+
+      for (const slot of state.shelter.slots) {
+        if (!slot.room || (slot.fatigue ?? 0) < 15) continue;
+        const key = `slot:${slot.id}`;
+        if (claimedMaint.has(key)) continue;
+        candidates.push({
+          key,
+          floor: slot.floor,
+          x: slot.x,
+          label: ROOMS[slot.room].name,
+          fatigue: slot.fatigue ?? 0,
+          apply: (heal) => {
+            slot.fatigue = Math.max(0, (slot.fatigue ?? 0) - heal);
+            return slot.fatigue;
+          },
+        });
+      }
+      for (const dk of getBuiltDefenseKeys(state)) {
+        const val = state.shelter.defenseFatigue?.[dk] ?? 0;
+        if (val < 15) continue;
+        const key = `def:${dk}`;
+        if (claimedMaint.has(key)) continue;
+        candidates.push({
+          key,
+          floor: '0F',
+          x: 120,
+          label: DEFENSE_LABEL_MAP[dk],
+          fatigue: val,
+          apply: (heal) => {
+            state.shelter.defenseFatigue![dk] = Math.max(0, (state.shelter.defenseFatigue![dk] ?? 0) - heal);
+            return state.shelter.defenseFatigue![dk];
+          },
+        });
+      }
+      for (const idef of state.shelter.interiorDefenses ?? []) {
+        if (!idef.kind || idef.hp <= 0 || idef.fatigue < 15) continue;
+        const key = `int:${idef.id}`;
+        if (claimedMaint.has(key)) continue;
+        const name = INTERIOR_DEFENSES[idef.kind].name;
+        candidates.push({
+          key,
+          floor: '0F',
+          x: idef.x,
+          label: name,
+          fatigue: idef.fatigue,
+          apply: (heal) => {
+            idef.fatigue = Math.max(0, idef.fatigue - heal);
+            return idef.fatigue;
+          },
+        });
+      }
+
+      candidates.sort((a, b) => b.fatigue - a.fatigue);
+      const mt = candidates[0];
+      if (mt) {
+        claimedMaint.add(mt.key);
+        const arrived = moveBotToward(bot, mt.floor, mt.x, dt, speedMult);
+        if (!arrived) {
+          bot.activity = 'moving';
+          bot.taskText = `前往维护 ${mt.label}`;
+          continue;
+        }
+        bot.activity = 'maintaining';
+        const rem = mt.apply(9.5 * speedMult * dt);
+        bot.taskText = `🔧 维护 ${mt.label} (${Math.round(rem)}%)`;
+        continue;
+      }
+    }
+
+    // Idle return near 0F Brain Console
+    const atDock = moveBotToward(bot, '0F', WORLD.BRAIN_X - 60, dt, speedMult);
+    bot.activity = atDock ? 'idle' : 'moving';
+    bot.taskText = atDock ? '待命中（框选岩层可掘进）' : '返回智脑工位';
   }
 }

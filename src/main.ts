@@ -1,7 +1,7 @@
 import './style.css';
 import { AssetRegistry } from './assets/manifest';
 import { SoundEngine } from './audio/soundEngine';
-import { WORLD } from './core/constants';
+import { UNDERGROUND_FLOORS, WORLD } from './core/constants';
 import {
   clampDt,
   pushLog,
@@ -11,18 +11,21 @@ import {
 } from './core/simulation';
 import { stepWorld } from './core/gameLoop';
 import { createInitialState, loadOrCreateState, saveState } from './core/state';
-import type { GameState, WeaponId } from './core/types';
+import type { GameState, PlannerTool, UndergroundFloorId, WeaponId } from './core/types';
 import { InputController } from './input/inputController';
 import { HudManager } from './render/hud';
-import { WorldRenderer } from './render/worldRenderer';
+import { type PlannerOverlayState, WorldRenderer } from './render/worldRenderer';
 import {
   analyzeMonsterIntel,
+  applyFloorTemplate,
   assignSurvivorRole,
   buildRoom,
   buildTurret,
+  buyShelterBot,
   commitWindowEarly,
   craftSupplies,
   craftWeapon,
+  createCustomRoomZone,
   demolishRoom,
   deployInteriorDefense,
   dismantleInteriorDefense,
@@ -31,12 +34,14 @@ import {
   maintainAllManual,
   maintainDefense,
   maintainRoom,
+  markRockCells,
   migrateMountainFortress,
   repairInteriorDefense,
   repairStructure,
   rescueNearestTestSurvivor,
   rescueSurvivor,
   restAtCot,
+  setBotMode,
   setLightingTheme,
   setWeatherTest,
   spawnBossWaveTest,
@@ -49,6 +54,7 @@ import {
   unlockDecor,
   unlockModule,
   unlockSkill,
+  upgradeBotHub,
   upgradeDefense,
 } from './systems/shelter';
 
@@ -83,6 +89,27 @@ function getSafeStorage(): Storage {
       },
     };
   }
+}
+
+let plannerTool: PlannerTool = 'none';
+let plannerDragStart: { x: number; y: number } | null = null;
+let plannerDragCur: { x: number; y: number } | null = null;
+let plannerHoverWorld: { x: number; y: number } | null = null;
+let pendingZone: { floor: UndergroundFloorId; colStart: number; colEnd: number } | null = null;
+
+function setPlannerToolMode(tool: PlannerTool): void {
+  if (tool !== 'none' && state.player.x < 0) {
+    pushLog(state, 'warn', '请先回到避难所内再使用掘进规划');
+    return;
+  }
+  plannerTool = tool;
+  plannerDragStart = null;
+  plannerDragCur = null;
+  if (tool !== 'none') {
+    state.activeModal = null;
+    state.activeBuildSlotId = null;
+  }
+  inputController.setPlannerMode(tool !== 'none');
 }
 
 const safeStorage = getSafeStorage();
@@ -127,6 +154,12 @@ const hud = new HudManager({
     if (modal && modal !== 'victory' && state.player.x < 0) {
       pushLog(state, 'warn', '请先回到避难所内再操作终端');
       return;
+    }
+    if (modal) {
+      setPlannerToolMode('none');
+      if (slotId) pendingZone = null;
+    } else {
+      pendingZone = null;
     }
     state.activeModal = modal;
     state.activeBuildSlotId = slotId ?? null;
@@ -246,6 +279,43 @@ const hud = new HudManager({
     saveNow();
     return r;
   },
+  onTogglePlanner: () => {
+    setPlannerToolMode(plannerTool === 'none' ? 'dig' : 'none');
+  },
+  onSetPlannerTool: (tool) => {
+    setPlannerToolMode(tool);
+  },
+  onApplyFloorTemplate: (floor) => {
+    const r = applyFloorTemplate(state, floor);
+    if (!r.ok && r.reason) pushLog(state, 'warn', r.reason);
+    saveNow();
+    return r;
+  },
+  onUpgradeBotHub: () => {
+    const r = upgradeBotHub(state);
+    saveNow();
+    return r;
+  },
+  onBuyBot: () => {
+    const r = buyShelterBot(state);
+    saveNow();
+    return r;
+  },
+  onSetBotMode: (botId, mode) => {
+    const r = setBotMode(state, botId, mode);
+    saveNow();
+    return r;
+  },
+  onBuildCustomZone: (floor, colStart, colEnd, room) => {
+    const r = createCustomRoomZone(state, floor, colStart, colEnd, room);
+    if (r.ok) pendingZone = null;
+    saveNow();
+    return r;
+  },
+  getPlannerState: () => ({
+    tool: plannerTool,
+    pendingZone,
+  }),
   onRescueTestSurvivor: () => {
     const r = rescueNearestTestSurvivor(state);
     saveNow();
@@ -311,17 +381,31 @@ function handleQuickKey(code: string): void {
   if (state.activeModal === 'gameover') return;
 
   if (code === 'Escape') {
+    if (plannerTool !== 'none') {
+      setPlannerToolMode('none');
+      return;
+    }
     if (state.activeModal !== null && state.activeModal !== 'victory') {
       state.activeModal = null;
       state.activeBuildSlotId = null;
+      pendingZone = null;
+    }
+    return;
+  }
+
+  if (code === 'KeyG') {
+    if (state.activeModal === null && state.player.x >= 0) {
+      setPlannerToolMode(plannerTool === 'none' ? 'dig' : 'none');
     }
     return;
   }
 
   if (code === 'KeyB') {
     if (state.player.x >= 0) {
+      if (state.activeModal !== 'brain') setPlannerToolMode('none');
       state.activeModal = state.activeModal === 'brain' ? null : 'brain';
       state.activeBuildSlotId = null;
+      pendingZone = null;
     }
     return;
   }
@@ -393,6 +477,65 @@ const inputController = new InputController(
   handleQuickKey,
 );
 
+function worldToGridCell(w: { x: number; y: number }): { fIdx: number; col: number } | null {
+  const col = Math.floor(w.x / WORLD.ROCK_CELL_W);
+  if (col < 0 || col >= WORLD.ROCK_COLS) return null;
+  const fIdx = UNDERGROUND_FLOORS.findIndex((f) => {
+    const yB = WORLD.FLOOR_Y[f];
+    return w.y >= yB - WORLD.FLOOR_HEIGHT && w.y <= yB;
+  });
+  if (fIdx < 0) return null;
+  return { fIdx, col };
+}
+
+inputController.setPlannerMode(false, {
+  onDragStart: (w) => {
+    plannerDragStart = w;
+    plannerDragCur = w;
+  },
+  onDragMove: (w) => {
+    plannerHoverWorld = w;
+    if (plannerDragStart) plannerDragCur = w;
+  },
+  onDragEnd: (w) => {
+    const start = plannerDragStart;
+    plannerDragStart = null;
+    plannerDragCur = null;
+    if (!start || plannerTool === 'none') return;
+    const cA = worldToGridCell(start);
+    const cB = worldToGridCell(w);
+    if (!cA || !cB) return;
+
+    const cMin = Math.min(cA.col, cB.col);
+    const cMax = Math.max(cA.col, cB.col);
+    if (plannerTool === 'dig') {
+      const fMin = Math.min(cA.fIdx, cB.fIdx);
+      const fMax = Math.max(cA.fIdx, cB.fIdx);
+      let anyOk = false;
+      let errMsg = '';
+      for (let fi = fMin; fi <= fMax; fi++) {
+        const res = markRockCells(state, UNDERGROUND_FLOORS[fi], cMin, cMax, true);
+        if (res.ok) anyOk = true;
+        else if (!errMsg && res.reason) errMsg = res.reason;
+      }
+      if (!anyOk && errMsg) pushLog(state, 'warn', errMsg);
+      saveNow();
+    } else if (plannerTool === 'zone') {
+      const floor = UNDERGROUND_FLOORS[cA.fIdx];
+      pendingZone = { floor, colStart: cMin, colEnd: cMax };
+      state.activeBuildSlotId = null;
+      state.activeModal = 'build';
+    }
+  },
+  onRightClick: (w) => {
+    if (plannerTool === 'none') return;
+    const cell = worldToGridCell(w);
+    if (!cell) return;
+    markRockCells(state, UNDERGROUND_FLOORS[cell.fIdx], cell.col, cell.col, false);
+    saveNow();
+  },
+});
+
 window.addEventListener('pointerdown', () => sound.unlock(), { once: true });
 window.addEventListener('resize', () => renderer.resize());
 window.addEventListener('beforeunload', saveNow);
@@ -405,7 +548,16 @@ function tickFrame(rawDt: number): void {
   const input = inputController.readInput(state);
   stepWorld(state, dt, input);
   sound.updateMix(state);
-  renderer.render(state, dt || 0.016);
+  const plannerOverlay: PlannerOverlayState | undefined =
+    plannerTool !== 'none'
+      ? {
+          tool: plannerTool,
+          dragStart: plannerDragStart,
+          dragCur: plannerDragCur,
+          hoverWorld: plannerHoverWorld,
+        }
+      : undefined;
+  renderer.render(state, dt || 0.016, plannerOverlay);
   hud.render(state);
 
   if (state.phase !== lastPhase) {

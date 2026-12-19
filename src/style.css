@@ -205,6 +205,34 @@ html, body {
   font-size: 11px;
 }
 
+.planner-toolbar {
+  width: 100%;
+  padding: 6px 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.planner-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.planner-title {
+  color: var(--amber);
+  font-size: 12px;
+  margin-right: 4px;
+}
+
+.planner-hint {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
 #security-monitor {
   width: 248px;
   padding: 10px 12px;

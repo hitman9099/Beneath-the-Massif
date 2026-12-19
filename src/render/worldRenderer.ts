@@ -1,7 +1,23 @@
 import type { AssetRegistry } from '../assets/manifest';
 import { ROOMS, UNDERGROUND_FLOORS, WEAPONS, WORLD } from '../core/constants';
-import { computeDaylightState, computeIntruderAlert } from '../core/simulation';
-import type { DecorItemId, GameState, Raider, RoomSlot, UndergroundFloorId, Zombie } from '../core/types';
+import { computeDaylightState, computeIntruderAlert, getSlotColRange } from '../core/simulation';
+import type {
+  DecorItemId,
+  GameState,
+  PlannerTool,
+  Raider,
+  RockCell,
+  RoomSlot,
+  UndergroundFloorId,
+  Zombie,
+} from '../core/types';
+
+export interface PlannerOverlayState {
+  tool: PlannerTool;
+  dragStart: { x: number; y: number } | null;
+  dragCur: { x: number; y: number } | null;
+  hoverWorld: { x: number; y: number } | null;
+}
 
 function mixRgb(a: [number, number, number], b: [number, number, number], t: number): string {
   const k = Math.max(0, Math.min(1, t));
@@ -105,25 +121,32 @@ export class WorldRenderer {
   private getDeepestFloorY(state: GameState): number {
     for (let i = UNDERGROUND_FLOORS.length - 1; i >= 0; i--) {
       const f = UNDERGROUND_FLOORS[i];
-      if (state.shelter.unlockedFloors[f]) {
+      if (
+        state.shelter.unlockedFloors[f] ||
+        (state.shelter.rockGrid ?? []).some((c) => c.floor === f && c.state !== 'solid')
+      ) {
         return WORLD.FLOOR_Y[f];
       }
     }
     return 0;
   }
 
-  render(state: GameState, dt: number): void {
+  render(state: GameState, dt: number, plannerOverlay?: PlannerOverlayState): void {
     const ctx = this.ctx;
     const smooth = Math.min(1, dt * 8);
-    this.zoom += (this.targetZoom - this.zoom) * smooth;
+    const planning = Boolean(plannerOverlay && plannerOverlay.tool !== 'none');
+    const desiredZoom = planning ? Math.min(this.targetZoom, 0.58) : this.targetZoom;
+    this.zoom += (desiredZoom - this.zoom) * smooth;
 
     const deepestY = this.getDeepestFloorY(state);
     const overviewCamY = deepestY <= 400 ? 95 : Math.min(440, deepestY * 0.42);
-    const overviewBlend = Math.max(0, Math.min(1, (0.85 - this.zoom) / 0.35));
-    const goalCamX =
-      state.player.x * (1 - overviewBlend) + 320 * overviewBlend;
-    const goalCamY =
-      (state.player.y - 55) * (1 - overviewBlend) + overviewCamY * overviewBlend;
+    const overviewBlend = planning ? 0.92 : Math.max(0, Math.min(1, (0.85 - this.zoom) / 0.35));
+    const goalCamX = planning
+      ? 580
+      : state.player.x * (1 - overviewBlend) + 320 * overviewBlend;
+    const goalCamY = planning
+      ? 420
+      : (state.player.y - 55) * (1 - overviewBlend) + overviewCamY * overviewBlend;
     this.camX += (goalCamX - this.camX) * Math.min(1, dt * 6.5);
     this.camY += (goalCamY - this.camY) * Math.min(1, dt * 6.5);
 
@@ -160,6 +183,9 @@ export class WorldRenderer {
     this.drawCombatEntities(ctx, state);
     this.drawWeatherForeground(ctx, state);
     this.drawParticles(ctx);
+    if (plannerOverlay) {
+      this.drawPlannerOverlay(ctx, state, plannerOverlay);
+    }
 
     ctx.restore();
 
@@ -886,63 +912,148 @@ export class WorldRenderer {
       B5: { bg: '#141e26', glow: 'rgba(56,189,248,0.11)', title: 'B5 · 深层医疗科研层' },
     };
 
-    // B1 - B5 underground floors
+    // B1 - B5 underground floors (Dungeon Keeper rock grid + carved chambers + planned blueprints)
+    const rockGrid = state.shelter.rockGrid ?? [];
     UNDERGROUND_FLOORS.forEach((floor) => {
       const yBottom = WORLD.FLOOR_Y[floor];
       const yTop = yBottom - WORLD.FLOOR_HEIGHT;
       const unlocked = state.shelter.unlockedFloors[floor];
+      const floorCells = rockGrid.filter((c) => c.floor === floor);
+      const dugCols = new Set(
+        floorCells.length > 0
+          ? floorCells.filter((c) => c.state === 'dug').map((c) => c.col)
+          : unlocked
+            ? Array.from({ length: WORLD.ROCK_COLS }, (_, idx) => idx)
+            : [],
+      );
 
-      if (!unlocked) {
-        ctx.fillStyle = '#111318';
-        ctx.fillRect(0, yTop, 1200, WORLD.FLOOR_HEIGHT);
-        ctx.strokeStyle = 'rgba(148,163,184,0.2)';
-        ctx.strokeRect(12, yTop + 10, 1176, WORLD.FLOOR_HEIGHT - 20);
-        ctx.fillStyle = '#64748b';
-        ctx.font = 'bold 15px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(
-          `${floor} 未掘进岩层（智脑解锁后于智脑台掘进）`,
-          850,
-          yTop + 95,
-        );
-        return;
-      }
-
-      // Cozy warm / specialized underground interior
-      ctx.fillStyle = blackout ? '#180c10' : floorThemes[floor].bg;
+      // Base background behind floor
+      ctx.fillStyle = '#0f1218';
       ctx.fillRect(0, yTop, 1200, WORLD.FLOOR_HEIGHT);
 
-      if (!blackout) {
-        const warmGlow = ctx.createLinearGradient(0, yTop, 0, yBottom);
-        warmGlow.addColorStop(0, floorThemes[floor].glow);
-        warmGlow.addColorStop(1, 'rgba(0,0,0,0)');
-        ctx.fillStyle = warmGlow;
-        ctx.fillRect(0, yTop, 1200, WORLD.FLOOR_HEIGHT);
+      for (let col = 0; col < WORLD.ROCK_COLS; col++) {
+        const cx = col * WORLD.ROCK_CELL_W;
+        const cell: RockCell | undefined = floorCells.find((c) => c.col === col);
+        const isDug = dugCols.has(col);
 
-        if (lightingTheme === 'warm_home') {
-          ctx.fillStyle = 'rgba(251, 146, 60, 0.06)';
-          ctx.fillRect(0, yTop, 1200, WORLD.FLOOR_HEIGHT);
-        } else if (lightingTheme === 'emerald_bio') {
-          ctx.fillStyle = 'rgba(52, 211, 153, 0.06)';
-          ctx.fillRect(0, yTop, 1200, WORLD.FLOOR_HEIGHT);
+        if (isDug) {
+          ctx.fillStyle = blackout ? '#180c10' : floorThemes[floor].bg;
+          ctx.fillRect(cx, yTop, WORLD.ROCK_CELL_W, WORLD.FLOOR_HEIGHT);
+          if (!blackout) {
+            const warmGlow = ctx.createLinearGradient(0, yTop, 0, yBottom);
+            warmGlow.addColorStop(0, floorThemes[floor].glow);
+            warmGlow.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = warmGlow;
+            ctx.fillRect(cx, yTop, WORLD.ROCK_CELL_W, WORLD.FLOOR_HEIGHT);
+            if (lightingTheme === 'warm_home') {
+              ctx.fillStyle = 'rgba(251, 146, 60, 0.06)';
+              ctx.fillRect(cx, yTop, WORLD.ROCK_CELL_W, WORLD.FLOOR_HEIGHT);
+            } else if (lightingTheme === 'emerald_bio') {
+              ctx.fillStyle = 'rgba(52, 211, 153, 0.06)';
+              ctx.fillRect(cx, yTop, WORLD.ROCK_CELL_W, WORLD.FLOOR_HEIGHT);
+            }
+          }
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(cx, yTop, WORLD.ROCK_CELL_W, WORLD.FLOOR_HEIGHT);
+        } else {
+          // Solid or Marked Rock tile
+          ctx.fillStyle = '#181c26';
+          ctx.fillRect(cx + 1, yTop + 1, WORLD.ROCK_CELL_W - 2, WORLD.FLOOR_HEIGHT - 2);
+          ctx.fillStyle = '#222836';
+          ctx.fillRect(cx + 4, yTop + 4, WORLD.ROCK_CELL_W - 10, 14);
+          ctx.strokeStyle = '#0c0f15';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(cx + 16, yTop + 34);
+          ctx.lineTo(cx + 42, yTop + 68);
+          ctx.lineTo(cx + 28, yTop + 112);
+          ctx.stroke();
+
+          if (cell?.oreType === 'scrap_vein') {
+            ctx.fillStyle = '#f59e0b';
+            ctx.fillRect(cx + 18, yTop + 48, 12, 8);
+            ctx.fillRect(cx + 46, yTop + 92, 14, 10);
+          } else if (cell?.oreType === 'crystal_vein') {
+            ctx.fillStyle = '#38bdf8';
+            ctx.beginPath();
+            ctx.moveTo(cx + 38, yTop + 40);
+            ctx.lineTo(cx + 48, yTop + 64);
+            ctx.lineTo(cx + 28, yTop + 64);
+            ctx.closePath();
+            ctx.fill();
+          }
+
+          if (cell?.state === 'marked') {
+            const pulse = 0.55 + 0.35 * Math.sin(state.elapsedTime * 6 + col);
+            ctx.fillStyle = `rgba(245, 158, 11, ${(0.16 * pulse).toFixed(2)})`;
+            ctx.fillRect(cx + 2, yTop + 2, WORLD.ROCK_CELL_W - 4, WORLD.FLOOR_HEIGHT - 4);
+            ctx.strokeStyle = `rgba(251, 191, 36, ${pulse.toFixed(2)})`;
+            ctx.lineWidth = 2;
+            ctx.strokeRect(cx + 3, yTop + 3, WORLD.ROCK_CELL_W - 6, WORLD.FLOOR_HEIGHT - 6);
+            ctx.fillStyle = '#fde68a';
+            ctx.font = 'bold 11px monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText('⛏ 待掘', cx + 40, yTop + 88);
+            if (cell.hp < cell.maxHp) {
+              const frac = Math.max(0, 1 - cell.hp / Math.max(1, cell.maxHp));
+              ctx.fillStyle = 'rgba(0,0,0,0.7)';
+              ctx.fillRect(cx + 10, yTop + 100, 60, 6);
+              ctx.fillStyle = '#f59e0b';
+              ctx.fillRect(cx + 10, yTop + 100, 60 * frac, 6);
+            }
+          }
         }
       }
 
-      if (floor === 'B3' && unlockedDecor.warm_rugs) {
+      if (floor === 'B3' && unlockedDecor.warm_rugs && dugCols.size > 0) {
         ctx.fillStyle = '#7f1d1d';
         ctx.fillRect(220, yBottom - 6, 820, 6);
         ctx.fillStyle = '#f59e0b';
         ctx.fillRect(230, yBottom - 5, 800, 2);
       }
 
-      ctx.fillStyle = blackout ? '#94a3b8' : '#cbd5e1';
+      ctx.fillStyle = blackout ? '#94a3b8' : dugCols.size > 0 ? '#cbd5e1' : '#64748b';
       ctx.font = 'bold 12px monospace';
       ctx.textAlign = 'left';
-      ctx.fillText(floorThemes[floor].title, 18, yTop + 18);
+      ctx.fillText(
+        dugCols.size > 0
+          ? `${floorThemes[floor].title}（已掘 ${dugCols.size}/${WORLD.ROCK_COLS} 格）`
+          : `${floor} 未掘进岩层（按 [G] 开启掘进规划框选岩石）`,
+        18,
+        yTop + 18,
+      );
+
+      // Draw planned room blueprints from Floor Templates
+      for (const zone of (state.shelter.plannedZones ?? []).filter((z) => z.floor === floor)) {
+        const zx = zone.colStart * WORLD.ROCK_CELL_W + 4;
+        const zw = zone.colSpan * WORLD.ROCK_CELL_W - 8;
+        ctx.save();
+        ctx.fillStyle = 'rgba(14, 165, 233, 0.14)';
+        ctx.fillRect(zx, yBottom - 148, zw, 146);
+        ctx.strokeStyle = '#38bdf8';
+        ctx.setLineDash([6, 4]);
+        ctx.lineWidth = 1.8;
+        ctx.strokeRect(zx, yBottom - 148, zw, 146);
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#7dd3fc';
+        ctx.font = 'bold 11px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(`蓝图: ${ROOMS[zone.room].name}`, zx + zw * 0.5, yBottom - 76);
+        ctx.restore();
+      }
 
       state.shelter.slots
         .filter((s) => s.floor === floor)
-        .forEach((slot) => this.drawRoomSlot(ctx, slot, yBottom, blackout));
+        .forEach((slot) => {
+          if (!slot.room) {
+            const range = getSlotColRange(slot);
+            for (let c = range.start; c <= range.end; c++) {
+              if (!dugCols.has(c)) return;
+            }
+          }
+          this.drawRoomSlot(ctx, slot, yBottom, blackout);
+        });
     });
     ctx.textAlign = 'left';
   }
@@ -954,6 +1065,8 @@ export class WorldRenderer {
     blackout: boolean,
   ): void {
     const x = slot.x;
+    const span = slot.colSpan ?? 2;
+    const halfW = Math.max(34, (span * WORLD.ROCK_CELL_W) * 0.5 - 6);
     const yTop = yBottom - 150;
     ctx.strokeStyle = slot.room
       ? slot.enabled && !blackout
@@ -961,7 +1074,7 @@ export class WorldRenderer {
         : '#7f1d1d'
       : 'rgba(148,163,184,0.3)';
     ctx.lineWidth = 2;
-    ctx.strokeRect(x - 68, yTop, 136, 150);
+    ctx.strokeRect(x - halfW, yTop, halfW * 2, 150);
 
     if (!slot.room) {
       ctx.fillStyle = '#94a3b8';
@@ -974,7 +1087,7 @@ export class WorldRenderer {
     const def = ROOMS[slot.room];
     const active = slot.enabled && !blackout;
     ctx.fillStyle = active ? 'rgba(30, 41, 59, 0.85)' : 'rgba(15, 23, 42, 0.9)';
-    ctx.fillRect(x - 66, yTop + 2, 132, 146);
+    ctx.fillRect(x - halfW + 2, yTop + 2, halfW * 2 - 4, 146);
 
     // Distinct room visual motif
     if (slot.room === 'hydroponics') {
@@ -1095,10 +1208,11 @@ export class WorldRenderer {
           ? `[疲劳 ${Math.round(fatigue)}% · 效率60%]`
           : '[运行中 · E管理]';
 
+    const spanTag = (slot.colSpan ?? 2) !== 2 ? ` (${(slot.colSpan ?? 2) * 80}㎡)` : '';
     ctx.fillStyle = active && !burnedOut ? '#f8fafc' : '#fca5a5';
     ctx.font = 'bold 12px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(def.name, x, yTop + 20);
+    ctx.fillText(`${def.name}${spanTag}`, x, yTop + 20);
     ctx.font = '11px monospace';
     ctx.fillStyle = burnedOut
       ? '#f87171'
@@ -1622,6 +1736,9 @@ export class WorldRenderer {
 
     // Survivors (field SOS or inside shelter stations)
     this.drawSurvivors(ctx, state);
+
+    // Autonomous Engineering Bots (rock excavation & equipment maintenance)
+    this.drawShelterBots(ctx, state);
 
     // Zombies
     for (const z of state.zombies) {
@@ -2216,6 +2333,165 @@ export class WorldRenderer {
       }
     }
 
+    ctx.restore();
+  }
+
+  private drawShelterBots(ctx: CanvasRenderingContext2D, state: GameState): void {
+    const bots = state.shelter.bots ?? [];
+    for (const bot of bots) {
+      const bx = bot.x;
+      const by = bot.y;
+      const bob = Math.sin(bot.animPhase ?? 0) * 1.5;
+
+      ctx.save();
+      // Tracked base
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(bx - 13, by - 10, 26, 10);
+      ctx.fillStyle = '#475569';
+      for (const wx of [-9, 0, 9]) {
+        ctx.beginPath();
+        ctx.arc(bx + wx, by - 4, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Armored bot body & dome visor
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(bx - 10, by - 28 + bob, 20, 18);
+      ctx.strokeStyle = bot.activity === 'digging' ? '#f59e0b' : '#38bdf8';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(bx - 10, by - 28 + bob, 20, 18);
+
+      // Headlight / Sensor eye
+      ctx.fillStyle =
+        bot.activity === 'digging'
+          ? '#fbbf24'
+          : bot.activity === 'maintaining'
+            ? '#34d399'
+            : '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(bx, by - 21 + bob, 4, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Working drill / welding spark effects
+      if (bot.activity === 'digging') {
+        const jiggle = Math.sin((bot.animPhase ?? 0) * 6) * 2.5;
+        ctx.fillStyle = '#94a3b8';
+        ctx.beginPath();
+        ctx.moveTo(bx + 10, by - 22 + bob);
+        ctx.lineTo(bx + 22 + jiggle, by - 18 + bob);
+        ctx.lineTo(bx + 10, by - 14 + bob);
+        ctx.closePath();
+        ctx.fill();
+        if (Math.sin(state.elapsedTime * 28) > 0) {
+          ctx.fillStyle = '#fde047';
+          ctx.fillRect(bx + 22 + jiggle, by - 22 + bob, 4, 4);
+          ctx.fillRect(bx + 18 - jiggle, by - 14 + bob, 3, 3);
+        }
+      } else if (bot.activity === 'maintaining') {
+        ctx.strokeStyle = '#34d399';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(bx + 10, by - 20 + bob);
+        ctx.lineTo(bx + 20, by - 32 + Math.sin(state.elapsedTime * 18) * 4);
+        ctx.stroke();
+      }
+
+      // Label
+      ctx.fillStyle = '#fde68a';
+      ctx.font = 'bold 10px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(bot.taskText || bot.name, bx, by - 36 + bob);
+      ctx.restore();
+    }
+  }
+
+  private drawPlannerOverlay(
+    ctx: CanvasRenderingContext2D,
+    state: GameState,
+    overlay: PlannerOverlayState,
+  ): void {
+    if (overlay.tool === 'none') return;
+
+    const toCell = (w: { x: number; y: number }): { fIdx: number; col: number } | null => {
+      const col = Math.floor(w.x / WORLD.ROCK_CELL_W);
+      if (col < 0 || col >= WORLD.ROCK_COLS) return null;
+      const fIdx = UNDERGROUND_FLOORS.findIndex((f) => {
+        const yB = WORLD.FLOOR_Y[f];
+        return w.y >= yB - WORLD.FLOOR_HEIGHT && w.y <= yB;
+      });
+      if (fIdx < 0) return null;
+      return { fIdx, col };
+    };
+
+    ctx.save();
+    if (overlay.hoverWorld) {
+      const hc = toCell(overlay.hoverWorld);
+      if (hc) {
+        const floor = UNDERGROUND_FLOORS[hc.fIdx];
+        const yTop = WORLD.FLOOR_Y[floor] - WORLD.FLOOR_HEIGHT;
+        ctx.strokeStyle = overlay.tool === 'dig' ? 'rgba(251, 191, 36, 0.85)' : 'rgba(52, 211, 153, 0.85)';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(hc.col * WORLD.ROCK_CELL_W + 2, yTop + 2, WORLD.ROCK_CELL_W - 4, WORLD.FLOOR_HEIGHT - 4);
+      }
+    }
+
+    if (overlay.dragStart && overlay.dragCur) {
+      const cA = toCell(overlay.dragStart);
+      const cB = toCell(overlay.dragCur);
+      if (cA && cB) {
+        const fMin = overlay.tool === 'zone' ? cA.fIdx : Math.min(cA.fIdx, cB.fIdx);
+        const fMax = overlay.tool === 'zone' ? cA.fIdx : Math.max(cA.fIdx, cB.fIdx);
+        const colMin = Math.min(cA.col, cB.col);
+        const colMax = Math.max(cA.col, cB.col);
+        const span = colMax - colMin + 1;
+        const rx = colMin * WORLD.ROCK_CELL_W;
+        const rw = span * WORLD.ROCK_CELL_W;
+        const ryTop = WORLD.FLOOR_Y[UNDERGROUND_FLOORS[fMin]] - WORLD.FLOOR_HEIGHT;
+        const ryBot = WORLD.FLOOR_Y[UNDERGROUND_FLOORS[fMax]];
+        const rh = ryBot - ryTop;
+
+        let color = '#f59e0b';
+        let label = `⛏ 框选掘进 ${span * (fMax - fMin + 1)} 块岩层`;
+        if (overlay.tool === 'zone') {
+          const floor = UNDERGROUND_FLOORS[fMin];
+          const hitsElev = colMin <= WORLD.ELEVATOR_COL && colMax >= WORLD.ELEVATOR_COL;
+          let allDug = true;
+          for (let c = colMin; c <= colMax; c++) {
+            const cell = (state.shelter.rockGrid ?? []).find((rc) => rc.floor === floor && rc.col === c);
+            if (!cell || cell.state !== 'dug') {
+              allDug = false;
+              break;
+            }
+          }
+          const overlapsBuilt = state.shelter.slots.some((s) => {
+            if (s.floor !== floor || !s.room) return false;
+            const r = getSlotColRange(s);
+            return !(colMax < r.start || colMin > r.end);
+          });
+          const valid = allDug && span >= 1 && span <= 4 && !hitsElev && !overlapsBuilt;
+          color = valid ? '#34d399' : '#ef4444';
+          const effStr = span === 1 ? '-15%' : span === 2 ? '基准' : span === 3 ? '+20%' : span === 4 ? '+40%' : '超上限';
+          label = valid
+            ? `📐 ${floor} 第${colMin + 1}-${colMax + 1}格 · ${span * 80}㎡ (效率${effStr})`
+            : hitsElev
+              ? '❌ 不可覆盖电梯井'
+              : span > 4
+                ? '❌ 单房间最多 4 格'
+                : '❌ 需先挖空岩层且不重叠已建房间';
+        }
+
+        ctx.fillStyle = color === '#ef4444' ? 'rgba(239, 68, 68, 0.2)' : color === '#34d399' ? 'rgba(52, 211, 153, 0.22)' : 'rgba(245, 158, 11, 0.24)';
+        ctx.fillRect(rx, ryTop, rw, rh);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 3;
+        ctx.strokeRect(rx, ryTop, rw, rh);
+
+        ctx.fillStyle = color;
+        ctx.font = 'bold 14px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(label, rx + rw * 0.5, ryTop - 8);
+      }
+    }
     ctx.restore();
   }
 

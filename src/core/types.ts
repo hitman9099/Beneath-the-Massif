@@ -84,10 +84,52 @@ export type B4RoomType = 'geothermal_reactor' | 'super_capacitor' | 'rad_scrubbe
 export type B5RoomType = 'med_bay' | 'brain_cluster' | 'armory_vault';
 export type RoomType = B1RoomType | B2RoomType | B3RoomType | B4RoomType | B5RoomType;
 
+export type RockCellState = 'solid' | 'marked' | 'dug';
+export type RockOreType = 'stone' | 'scrap_vein' | 'crystal_vein';
+
+export interface RockCell {
+  floor: UndergroundFloorId;
+  col: number;
+  state: RockCellState;
+  hp: number;
+  maxHp: number;
+  yieldScrap: number;
+  oreType: RockOreType;
+}
+
+export type BotMode = 'auto' | 'dig' | 'maintain';
+export type BotActivity = 'idle' | 'moving' | 'digging' | 'maintaining';
+
+export interface ShelterBot {
+  id: string;
+  name: string;
+  mode: BotMode;
+  floor: FloorId;
+  x: number;
+  y: number;
+  targetFloor: FloorId;
+  targetX: number;
+  activity: BotActivity;
+  taskText: string;
+  animPhase: number;
+}
+
+export interface PlannedZone {
+  id: string;
+  floor: UndergroundFloorId;
+  colStart: number;
+  colSpan: number;
+  room: RoomType;
+}
+
+export type PlannerTool = 'none' | 'dig' | 'zone';
+
 export interface RoomSlot {
   id: string;
   floor: UndergroundFloorId;
   x: number;
+  colStart?: number;
+  colSpan?: number;
   room: RoomType | null;
   enabled: boolean;
   fatigue?: number;
@@ -314,6 +356,10 @@ export interface ShelterState {
   traps: TrapSlot[];
   interiorDefenses?: InteriorDefenseSlot[];
   decor?: ShelterDecorState;
+  rockGrid?: RockCell[];
+  bots?: ShelterBot[];
+  botHubLevel?: number;
+  plannedZones?: PlannedZone[];
   powerCapacity: number;
   powerLoad: number;
   batteryWh: number;
