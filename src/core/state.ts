@@ -342,6 +342,7 @@ export function createInitialState(seed = 20261219): GameState {
     hordeWarning: false,
     activeModal: null,
     activeBuildSlotId: null,
+    activeInspectTarget: null,
     resources: {
       food: 40,
       water: 40,
@@ -751,6 +752,7 @@ export function deserializeState(raw: string): GameState | null {
       stats: { ...createDefaultStats(), ...(parsed.stats ?? {}) },
       achievements: { ...createDefaultAchievements(), ...(parsed.achievements ?? {}) },
       achievementToast: parsed.achievementToast ?? null,
+      activeInspectTarget: null,
       tracers: [],
       laserBeams: [],
       sonicPulses: [],

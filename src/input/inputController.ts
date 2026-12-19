@@ -18,6 +18,10 @@ export class InputController {
     onDragEnd: (w: { x: number; y: number }) => void;
     onRightClick: (w: { x: number; y: number }) => void;
   } | null = null;
+  private worldInteractHandlers: {
+    onWorldHover: (w: { x: number; y: number } | null) => void;
+    onWorldClick: (w: { x: number; y: number }, button: 0 | 2) => boolean;
+  } | null = null;
 
   private canvas: HTMLCanvasElement;
   private renderer: WorldRenderer;
@@ -31,6 +35,10 @@ export class InputController {
     this.mouseClientY = e.clientY;
     if (this.plannerActive) {
       this.plannerHandlers?.onDragMove(this.renderer.screenToWorld(e.clientX, e.clientY));
+    } else if (e.target === this.canvas) {
+      this.worldInteractHandlers?.onWorldHover(this.renderer.screenToWorld(e.clientX, e.clientY));
+    } else {
+      this.worldInteractHandlers?.onWorldHover(null);
     }
   };
   private onMouseDownBound = (e: MouseEvent) => {
@@ -38,9 +46,13 @@ export class InputController {
     if (e.button === 0 && e.target === this.canvas) {
       this.mouseClientX = e.clientX;
       this.mouseClientY = e.clientY;
+      const worldPt = this.renderer.screenToWorld(e.clientX, e.clientY);
       if (this.plannerActive) {
         this.plannerDragging = true;
-        this.plannerHandlers?.onDragStart(this.renderer.screenToWorld(e.clientX, e.clientY));
+        this.plannerHandlers?.onDragStart(worldPt);
+        return;
+      }
+      if (this.worldInteractHandlers?.onWorldClick(worldPt, 0)) {
         return;
       }
       this.mouseDown = true;
@@ -56,9 +68,14 @@ export class InputController {
     }
   };
   private onContextMenuBound = (e: MouseEvent) => {
-    if (this.plannerActive && e.target === this.canvas) {
-      e.preventDefault();
-      this.plannerHandlers?.onRightClick(this.renderer.screenToWorld(e.clientX, e.clientY));
+    if (e.target === this.canvas) {
+      const worldPt = this.renderer.screenToWorld(e.clientX, e.clientY);
+      if (this.plannerActive) {
+        e.preventDefault();
+        this.plannerHandlers?.onRightClick(worldPt);
+      } else if (this.worldInteractHandlers?.onWorldClick(worldPt, 2)) {
+        e.preventDefault();
+      }
     }
   };
   private onWheelBound = (e: WheelEvent) => {
@@ -111,6 +128,13 @@ export class InputController {
     } else {
       this.plannerDragging = false;
     }
+  }
+
+  setWorldInteractHandlers(handlers: {
+    onWorldHover: (w: { x: number; y: number } | null) => void;
+    onWorldClick: (w: { x: number; y: number }, button: 0 | 2) => boolean;
+  }): void {
+    this.worldInteractHandlers = handlers;
   }
 
   private clearInputs(): void {

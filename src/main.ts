@@ -23,6 +23,7 @@ import type { GameState, PlannerTool, UndergroundFloorId, WeaponId } from './cor
 import { InputController } from './input/inputController';
 import { HudManager } from './render/hud';
 import { type PlannerOverlayState, WorldRenderer } from './render/worldRenderer';
+import { hitTestWorldTarget, type WorldHitResult } from './systems/worldInteract';
 import {
   analyzeMonsterIntel,
   applyFloorTemplate,
@@ -54,6 +55,7 @@ import {
   rescueSurvivor,
   resolveMountainEvent,
   restAtCot,
+  rideElevatorToFloor,
   setBotMode,
   setLightingTheme,
   setWeatherTest,
@@ -76,6 +78,7 @@ import {
   upgradeInteriorDefense,
   upgradeMountainTunnel,
   upgradeRoom,
+  useAirlockDisinfect,
 } from './systems/shelter';
 
 declare global {
@@ -118,6 +121,7 @@ let plannerHoverWorld: { x: number; y: number } | null = null;
 let plannerPanX = 0;
 let plannerPanY = 0;
 let pendingZone: { floor: UndergroundFloorId; colStart: number; colEnd: number } | null = null;
+let hoverTarget: WorldHitResult | null = null;
 
 function setPlannerToolMode(tool: PlannerTool): void {
   if (tool !== 'none' && state.player.x < 0) {
@@ -134,6 +138,9 @@ function setPlannerToolMode(tool: PlannerTool): void {
   if (tool !== 'none') {
     state.activeModal = null;
     state.activeBuildSlotId = null;
+    state.activeInspectTarget = null;
+    hoverTarget = null;
+    canvas.style.cursor = 'crosshair';
   }
   inputController.setPlannerMode(tool !== 'none');
 }
@@ -177,7 +184,7 @@ const hud = new HudManager({
   },
   onOpenModal: (modal, slotId = null) => {
     if (state.victory.achieved && !state.victory.continuingEndless) return;
-    if (modal && modal !== 'victory' && state.player.x < 0) {
+    if (modal && modal !== 'victory' && modal !== 'inspect' && state.player.x < 0) {
       pushLog(state, 'warn', '请先回到避难所内再操作终端');
       return;
     }
@@ -186,6 +193,9 @@ const hud = new HudManager({
       if (slotId) pendingZone = null;
     } else {
       pendingZone = null;
+    }
+    if (modal !== 'inspect') {
+      state.activeInspectTarget = null;
     }
     state.activeModal = modal;
     state.activeBuildSlotId = slotId ?? null;
@@ -445,8 +455,33 @@ const hud = new HudManager({
     saveNow();
     return r;
   },
+  onToggleOuterGate: () => {
+    const r = toggleOuterGate(state);
+    saveNow();
+    return r;
+  },
   onToggleIsolationGate: () => {
     const r = toggleIsolationGate(state);
+    saveNow();
+    return r;
+  },
+  onRideElevator: (floor) => {
+    const r = rideElevatorToFloor(state, floor);
+    saveNow();
+    return r;
+  },
+  onUseAirlock: () => {
+    const r = useAirlockDisinfect(state);
+    saveNow();
+    return r;
+  },
+  onRestAtCot: (fastForward) => {
+    const r = restAtCot(state, fastForward);
+    saveNow();
+    return r;
+  },
+  onMarkRockCell: (floor, col, mark) => {
+    const r = markRockCells(state, floor, col, col, mark);
     saveNow();
     return r;
   },
@@ -487,6 +522,7 @@ function handleQuickKey(code: string): void {
     if (state.activeModal !== null && state.activeModal !== 'victory') {
       state.activeModal = null;
       state.activeBuildSlotId = null;
+      state.activeInspectTarget = null;
       pendingZone = null;
     }
     return;
@@ -504,6 +540,7 @@ function handleQuickKey(code: string): void {
       if (state.activeModal !== 'brain') setPlannerToolMode('none');
       state.activeModal = state.activeModal === 'brain' ? null : 'brain';
       state.activeBuildSlotId = null;
+      state.activeInspectTarget = null;
       pendingZone = null;
     }
     return;
@@ -514,6 +551,7 @@ function handleQuickKey(code: string): void {
       if (state.activeModal !== 'mountains') setPlannerToolMode('none');
       state.activeModal = state.activeModal === 'mountains' ? null : 'mountains';
       state.activeBuildSlotId = null;
+      state.activeInspectTarget = null;
       pendingZone = null;
     }
     return;
@@ -601,6 +639,46 @@ const inputController = new InputController(
   handleQuickKey,
 );
 
+inputController.setWorldInteractHandlers({
+  onWorldHover: (w) => {
+    if (state.activeModal !== null || plannerTool !== 'none' || !w) {
+      hoverTarget = null;
+      canvas.style.cursor = 'crosshair';
+      return;
+    }
+    hoverTarget = hitTestWorldTarget(state, w.x, w.y);
+    canvas.style.cursor = hoverTarget ? 'pointer' : 'crosshair';
+  },
+  onWorldClick: (w, button) => {
+    if (state.activeModal !== null || plannerTool !== 'none') return false;
+    const hit = hitTestWorldTarget(state, w.x, w.y);
+    if (!hit) return false;
+    // During exterior outings or active interior zombie defense on 0F, keep left-click for shooting;
+    // right-click always inspects any target anywhere without interrupting combat.
+    if (button === 0) {
+      const zombiesInside =
+        state.player.floor === '0F' && state.zombies.some((z) => z.hp > 0 && z.x >= 0);
+      if (state.player.x < 0 || zombiesInside) return false;
+    }
+    if (hit.kind === 'modal') {
+      state.activeModal = hit.modal;
+      state.activeInspectTarget = null;
+      state.activeBuildSlotId = null;
+    } else if (hit.kind === 'build_slot') {
+      state.activeBuildSlotId = hit.slotId;
+      state.activeModal = 'build';
+      state.activeInspectTarget = null;
+    } else {
+      state.activeInspectTarget = hit.target;
+      state.activeModal = 'inspect';
+      state.activeBuildSlotId = null;
+    }
+    hoverTarget = null;
+    canvas.style.cursor = 'default';
+    return true;
+  },
+});
+
 function worldToGridCell(w: { x: number; y: number }): { fIdx: number; col: number } | null {
   const activeCols = getActiveRockCols(state);
   const activeFloors = getActiveUndergroundFloors(state);
@@ -680,7 +758,7 @@ function tickFrame(rawDt: number): void {
     plannerPanY = Math.max(-400, Math.min(600, plannerPanY + pan.dy * 480 * dt));
   }
   stepWorld(state, dt, input);
-  sound.updateMix(state);
+  sound.updateMix(state, renderer.getCameraPos());
   const plannerOverlay: PlannerOverlayState | undefined =
     plannerTool !== 'none'
       ? {
@@ -692,7 +770,7 @@ function tickFrame(rawDt: number): void {
           panY: plannerPanY,
         }
       : undefined;
-  renderer.render(state, dt || 0.016, plannerOverlay);
+  renderer.render(state, dt || 0.016, plannerOverlay, hoverTarget);
   hud.render(state);
 
   if (state.phase !== lastPhase) {

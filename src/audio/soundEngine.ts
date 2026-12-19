@@ -1,3 +1,4 @@
+import { WORLD } from '../core/constants';
 import type { AssetRegistry } from '../assets/manifest';
 import type { FloorId, GameState } from '../core/types';
 import { BgmComposer, computeBgmMix } from './bgmComposer';
@@ -7,6 +8,34 @@ export interface AudioMixParams {
   externalGain: number;
   shelterGain: number;
   hydroGain: number;
+}
+
+export interface ProximityMix {
+  gain: number;
+  pan: number;
+}
+
+/**
+ * Spatial attenuation and stereo pan based on the closer of the player or camera
+ * so either walking up to a machine/fence OR panning the camera near it strengthens its audio.
+ */
+export function computeProximityGain(
+  listenerX: number,
+  listenerY: number,
+  camX: number,
+  camY: number,
+  sourceX: number,
+  sourceY: number,
+  maxDist = 720,
+): ProximityMix {
+  const safeMax = Math.max(1, maxDist);
+  const dPlayer = Math.hypot(sourceX - listenerX, sourceY - listenerY);
+  const dCam = Math.hypot(sourceX - camX, sourceY - camY);
+  const d = Math.min(dPlayer, dCam);
+  const norm = Math.max(0, 1 - d / safeMax);
+  const gain = Number(Math.pow(norm, 1.6).toFixed(4));
+  const pan = Number(Math.max(-0.85, Math.min(0.85, (sourceX - camX) / (safeMax * 0.75))).toFixed(4));
+  return { gain, pan };
 }
 
 export function computeAudioMixParams(
@@ -66,6 +95,14 @@ export class SoundEngine {
   private windGain: GainNode | null = null;
   private shelterGain: GainNode | null = null;
   private hydroGain: GainNode | null = null;
+  private elevatorGain: GainNode | null = null;
+  private elevatorPan: StereoPannerNode | null = null;
+  private shockGridGain: GainNode | null = null;
+  private shockGridPan: StereoPannerNode | null = null;
+  private genProxGain: GainNode | null = null;
+  private genProxPan: StereoPannerNode | null = null;
+  private hydroProxGain: GainNode | null = null;
+  private hydroProxPan: StereoPannerNode | null = null;
   private unlocked = false;
   private muted = false;
   private lastMixKey = '';
@@ -116,11 +153,44 @@ export class SoundEngine {
     this.windGain.gain.value = 0;
     this.windGain.connect(this.externalFilter);
 
+    const elevRouted = this.createRoutedLoopGain(this.masterGain, 0);
+    this.elevatorGain = elevRouted.gain;
+    this.elevatorPan = elevRouted.panner;
+
+    const shockRouted = this.createRoutedLoopGain(this.externalFilter, 0);
+    this.shockGridGain = shockRouted.gain;
+    this.shockGridPan = shockRouted.panner;
+
+    const genRouted = this.createRoutedLoopGain(this.masterGain, 0);
+    this.genProxGain = genRouted.gain;
+    this.genProxPan = genRouted.panner;
+
+    const hydroProxRouted = this.createRoutedLoopGain(this.masterGain, 0);
+    this.hydroProxGain = hydroProxRouted.gain;
+    this.hydroProxPan = hydroProxRouted.panner;
+
     this.bgm = new BgmComposer(this.ctx, this.masterGain);
     this.bgm.start();
 
     this.unlocked = true;
     void this.assets.preloadAll(this.ctx).then(() => this.startAmbientLoops());
+  }
+
+  private createRoutedLoopGain(
+    dest: AudioNode,
+    initialGain = 0,
+  ): { gain: GainNode; panner: StereoPannerNode | null } {
+    const ctx = this.ctx!;
+    const gain = ctx.createGain();
+    gain.gain.value = initialGain;
+    if (typeof ctx.createStereoPanner === 'function') {
+      const panner = ctx.createStereoPanner();
+      gain.connect(panner);
+      panner.connect(dest);
+      return { gain, panner };
+    }
+    gain.connect(dest);
+    return { gain, panner: null };
   }
 
   private startAmbientLoops(): void {
@@ -169,48 +239,202 @@ export class SoundEngine {
       humSub.start();
     }
 
-    // 3. Hydroponic gentle water trickle
-    const hydroBuf = this.assets.getAudio('sfx_hydro_loop') ?? this.createNoiseBuffer(3, 'pink');
+    // 3. Hydroponic gentle water trickle (base floor ambient)
+    const hydroLoaded = this.assets.getAudio('sfx_hydro_loop');
     const hydroSrc = this.ctx.createBufferSource();
-    hydroSrc.buffer = hydroBuf;
+    hydroSrc.buffer = hydroLoaded ?? this.createNoiseBuffer(3, 'pink');
     hydroSrc.loop = true;
-    const hydroBp = this.ctx.createBiquadFilter();
-    hydroBp.type = 'bandpass';
-    hydroBp.frequency.value = 950;
-    hydroBp.Q.value = 1.4;
-    const hydroLevel = this.ctx.createGain();
-    hydroLevel.gain.value = 0.07;
-    hydroSrc.connect(hydroBp);
-    hydroBp.connect(hydroLevel);
-    hydroLevel.connect(this.hydroGain);
+    if (hydroLoaded) {
+      const hydroLevel = this.ctx.createGain();
+      hydroLevel.gain.value = 0.32;
+      hydroSrc.connect(hydroLevel);
+      hydroLevel.connect(this.hydroGain);
+    } else {
+      const hydroBp = this.ctx.createBiquadFilter();
+      hydroBp.type = 'bandpass';
+      hydroBp.frequency.value = 950;
+      hydroBp.Q.value = 1.4;
+      const hydroLevel = this.ctx.createGain();
+      hydroLevel.gain.value = 0.07;
+      hydroSrc.connect(hydroBp);
+      hydroBp.connect(hydroLevel);
+      hydroLevel.connect(this.hydroGain);
+    }
     hydroSrc.start();
 
-    // 4. Exterior storm rain loop (routed through externalFilter for indoor muffling)
+    // 4. Exterior storm rain loop (prefers realistic recorded OGG, falls back to filtered pink noise)
     if (this.rainGain) {
+      const rainLoaded = this.assets.getAudio('sfx_rain_loop');
       const rainSrc = this.ctx.createBufferSource();
-      rainSrc.buffer = this.createNoiseBuffer(3, 'pink');
+      rainSrc.buffer = rainLoaded ?? this.createNoiseBuffer(3, 'pink');
       rainSrc.loop = true;
-      const rainBp = this.ctx.createBiquadFilter();
-      rainBp.type = 'bandpass';
-      rainBp.frequency.value = 1500;
-      rainBp.Q.value = 0.6;
-      rainSrc.connect(rainBp);
-      rainBp.connect(this.rainGain);
+      if (rainLoaded) {
+        const g = this.ctx.createGain();
+        g.gain.value = 0.78;
+        rainSrc.connect(g);
+        g.connect(this.rainGain);
+      } else {
+        const rainBp = this.ctx.createBiquadFilter();
+        rainBp.type = 'bandpass';
+        rainBp.frequency.value = 1500;
+        rainBp.Q.value = 0.6;
+        rainSrc.connect(rainBp);
+        rainBp.connect(this.rainGain);
+      }
       rainSrc.start();
     }
 
-    // 5. Exterior blizzard wind loop (routed through externalFilter for indoor muffling)
+    // 5. Exterior blizzard wind loop (prefers realistic OGG, falls back to filtered brown noise)
     if (this.windGain) {
+      const windLoaded = this.assets.getAudio('sfx_wind_loop');
       const windSrc = this.ctx.createBufferSource();
-      windSrc.buffer = this.createNoiseBuffer(4, 'brown');
+      windSrc.buffer = windLoaded ?? this.createNoiseBuffer(4, 'brown');
       windSrc.loop = true;
-      const windBp = this.ctx.createBiquadFilter();
-      windBp.type = 'bandpass';
-      windBp.frequency.value = 360;
-      windBp.Q.value = 1.8;
-      windSrc.connect(windBp);
-      windBp.connect(this.windGain);
+      if (windLoaded) {
+        const g = this.ctx.createGain();
+        g.gain.value = 0.78;
+        windSrc.connect(g);
+        g.connect(this.windGain);
+      } else {
+        const windBp = this.ctx.createBiquadFilter();
+        windBp.type = 'bandpass';
+        windBp.frequency.value = 360;
+        windBp.Q.value = 1.8;
+        windSrc.connect(windBp);
+        windBp.connect(this.windGain);
+      }
       windSrc.start();
+    }
+
+    // 6. Elevator motor + steel cable loop (spatial proximity when moving)
+    if (this.elevatorGain) {
+      const elevLoaded = this.assets.getAudio('sfx_elevator_loop');
+      if (elevLoaded) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = elevLoaded;
+        src.loop = true;
+        const g = this.ctx.createGain();
+        g.gain.value = 0.72;
+        src.connect(g);
+        g.connect(this.elevatorGain);
+        src.start();
+      } else {
+        const o1 = this.ctx.createOscillator();
+        o1.type = 'triangle';
+        o1.frequency.value = 92;
+        const o2 = this.ctx.createOscillator();
+        o2.type = 'sine';
+        o2.frequency.value = 184;
+        const g = this.ctx.createGain();
+        g.gain.value = 0.14;
+        o1.connect(g);
+        o2.connect(g);
+        g.connect(this.elevatorGain);
+        o1.start();
+        o2.start();
+      }
+    }
+
+    // 7. High-voltage perimeter electric fence arc loop (spatial proximity)
+    if (this.shockGridGain) {
+      const shockLoaded = this.assets.getAudio('sfx_shock_grid_loop');
+      if (shockLoaded) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = shockLoaded;
+        src.loop = true;
+        const g = this.ctx.createGain();
+        g.gain.value = 0.72;
+        src.connect(g);
+        g.connect(this.shockGridGain);
+        src.start();
+      } else {
+        const hum = this.ctx.createOscillator();
+        hum.type = 'sawtooth';
+        hum.frequency.value = 60;
+        const harm = this.ctx.createOscillator();
+        harm.type = 'square';
+        harm.frequency.value = 120;
+        const buzz = this.ctx.createBufferSource();
+        buzz.buffer = this.createNoiseBuffer(2, 'pink');
+        buzz.loop = true;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 2600;
+        bp.Q.value = 1.6;
+        const gHum = this.ctx.createGain();
+        gHum.gain.value = 0.08;
+        const gBuzz = this.ctx.createGain();
+        gBuzz.gain.value = 0.12;
+        hum.connect(gHum);
+        harm.connect(gHum);
+        gHum.connect(this.shockGridGain);
+        buzz.connect(bp);
+        bp.connect(gBuzz);
+        gBuzz.connect(this.shockGridGain);
+        hum.start();
+        harm.start();
+        buzz.start();
+      }
+    }
+
+    // 8. Spatial proximity diesel/geothermal generator rumble
+    if (this.genProxGain) {
+      const genLoaded = this.assets.getAudio('sfx_generator_loop');
+      if (genLoaded) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = genLoaded;
+        src.loop = true;
+        const g = this.ctx.createGain();
+        g.gain.value = 0.75;
+        src.connect(g);
+        g.connect(this.genProxGain);
+        src.start();
+      } else {
+        const o1 = this.ctx.createOscillator();
+        o1.type = 'sawtooth';
+        o1.frequency.value = 46;
+        const lp = this.ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 160;
+        const o2 = this.ctx.createOscillator();
+        o2.type = 'triangle';
+        o2.frequency.value = 92;
+        const g1 = this.ctx.createGain();
+        g1.gain.value = 0.14;
+        const g2 = this.ctx.createGain();
+        g2.gain.value = 0.08;
+        o1.connect(lp);
+        lp.connect(g1);
+        g1.connect(this.genProxGain);
+        o2.connect(g2);
+        g2.connect(this.genProxGain);
+        o1.start();
+        o2.start();
+      }
+    }
+
+    // 9. Spatial proximity hydroponic / water circulation trickle
+    if (this.hydroProxGain) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = hydroLoaded ?? this.createNoiseBuffer(3, 'pink');
+      src.loop = true;
+      if (hydroLoaded) {
+        const g = this.ctx.createGain();
+        g.gain.value = 0.65;
+        src.connect(g);
+        g.connect(this.hydroProxGain);
+      } else {
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 1150;
+        bp.Q.value = 1.1;
+        const g = this.ctx.createGain();
+        g.gain.value = 0.12;
+        src.connect(bp);
+        bp.connect(g);
+        g.connect(this.hydroProxGain);
+      }
+      src.start();
     }
   }
 
@@ -240,7 +464,7 @@ export class SoundEngine {
     }
   }
 
-  updateMix(state: GameState): void {
+  updateMix(state: GameState, cameraPos?: { x: number; y: number }): void {
     if (this.muted !== state.muted) {
       this.setMuted(state.muted);
     }
@@ -248,6 +472,11 @@ export class SoundEngine {
       state.audioQueue.length = 0;
       return;
     }
+
+    const listenerX = state.player.x;
+    const listenerY = state.player.y - 45;
+    const camX = cameraPos?.x ?? listenerX;
+    const camY = cameraPos?.y ?? listenerY;
 
     const hasHydro = state.shelter.slots.some((s) => s.enabled && s.room === 'hydroponics');
     this.playerInsideSealed =
@@ -284,14 +513,74 @@ export class SoundEngine {
     const w = state.weather;
     const wKind = w?.kind ?? 'clear';
     const wInt = w?.intensity ?? 0;
-    const tWeather = this.ctx.currentTime;
+    const tNow = this.ctx.currentTime;
+    const extProx = computeProximityGain(listenerX, listenerY, camX, camY, -180, -80, 960);
     if (this.rainGain) {
-      const targetRain = wKind === 'storm' ? 0.24 * wInt : 0;
-      this.rainGain.gain.setTargetAtTime(targetRain, tWeather, 0.25);
+      const targetRain = wKind === 'storm' ? 0.24 * wInt * (0.75 + 0.55 * extProx.gain) : 0;
+      this.rainGain.gain.setTargetAtTime(targetRain, tNow, 0.25);
     }
     if (this.windGain) {
-      const targetWind = wKind === 'blizzard' ? 0.32 * wInt : wKind === 'storm' ? 0.1 * wInt : 0;
-      this.windGain.gain.setTargetAtTime(targetWind, tWeather, 0.25);
+      const baseWind = wKind === 'blizzard' ? 0.32 * wInt : wKind === 'storm' ? 0.1 * wInt : 0;
+      this.windGain.gain.setTargetAtTime(baseWind * (0.75 + 0.55 * extProx.gain), tNow, 0.25);
+    }
+
+    // Spatial proximity loops: elevator, electric perimeter grid, generator, hydroponics/water
+    if (this.elevatorGain) {
+      const botRiding = (state.shelter.bots ?? []).find(
+        (b) => b.floor !== b.targetFloor && Math.abs(b.x - WORLD.ELEVATOR_CENTER_X) < 42,
+      );
+      const elevActive = !state.shelter.blackout && (state.player.elevatorTarget !== null || Boolean(botRiding));
+      const elevY = state.player.elevatorTarget !== null ? state.player.y - 45 : (botRiding ? botRiding.y - 45 : state.player.y - 45);
+      const elevProx = elevActive
+        ? computeProximityGain(listenerX, listenerY, camX, camY, WORLD.ELEVATOR_CENTER_X, elevY, 640)
+        : { gain: 0, pan: 0 };
+      this.elevatorGain.gain.setTargetAtTime(elevActive ? 0.42 * elevProx.gain : 0, tNow, 0.08);
+      this.elevatorPan?.pan.setTargetAtTime(elevProx.pan, tNow, 0.08);
+    }
+
+    if (this.shockGridGain) {
+      const shockActive = !state.shelter.blackout && state.shelter.shockGridLevel > 0;
+      const shockProx = shockActive
+        ? computeProximityGain(listenerX, listenerY, camX, camY, -60, -35, 760)
+        : { gain: 0, pan: 0 };
+      const shockAmp = Math.min(0.42, 0.2 + 0.05 * state.shelter.shockGridLevel);
+      this.shockGridGain.gain.setTargetAtTime(shockActive ? shockAmp * shockProx.gain : 0, tNow, 0.12);
+      this.shockGridPan?.pan.setTargetAtTime(shockProx.pan, tNow, 0.12);
+    }
+
+    if (this.genProxGain) {
+      let bestGen: ProximityMix = { gain: 0, pan: 0 };
+      if (!state.shelter.blackout) {
+        for (const s of state.shelter.slots) {
+          if (!s.enabled || (s.room !== 'generator' && s.room !== 'geothermal_reactor')) continue;
+          const sx = s.x;
+          const sy = WORLD.FLOOR_Y[s.floor] - 55;
+          const prox = computeProximityGain(listenerX, listenerY, camX, camY, sx, sy, 680);
+          if (prox.gain > bestGen.gain) bestGen = prox;
+        }
+      }
+      this.genProxGain.gain.setTargetAtTime(bestGen.gain * 0.44, tNow, 0.14);
+      this.genProxPan?.pan.setTargetAtTime(bestGen.pan, tNow, 0.14);
+    }
+
+    if (this.hydroProxGain) {
+      let bestHydro: ProximityMix = { gain: 0, pan: 0 };
+      if (!state.shelter.blackout) {
+        for (const s of state.shelter.slots) {
+          if (
+            !s.enabled ||
+            (s.room !== 'hydroponics' && s.room !== 'water_purifier' && s.room !== 'aquaculture')
+          ) {
+            continue;
+          }
+          const sx = s.x;
+          const sy = WORLD.FLOOR_Y[s.floor] - 55;
+          const prox = computeProximityGain(listenerX, listenerY, camX, camY, sx, sy, 640);
+          if (prox.gain > bestHydro.gain) bestHydro = prox;
+        }
+      }
+      this.hydroProxGain.gain.setTargetAtTime(bestHydro.gain * 0.36, tNow, 0.14);
+      this.hydroProxPan?.pan.setTargetAtTime(bestHydro.pan, tNow, 0.14);
     }
 
     this.bgm?.update(
@@ -330,6 +619,7 @@ export class SoundEngine {
       shock_zap: 0.3,
       sonic_pulse: 0.35,
       thunder: 1.2,
+      alarm: 2.6,
     };
     const minGap = cooldowns[id] ?? 0.04;
     const prev = this.lastSfxTime.get(id) ?? -999;
@@ -345,7 +635,7 @@ export class SoundEngine {
       id === 'shock_zap' ||
       id === 'sonic_pulse' ||
       id === 'thunder' ||
-      (id === 'zombie_attack' && this.playerInsideSealed);
+      ((id === 'zombie_attack' || id === 'laser_fire') && this.playerInsideSealed);
     const dest: AudioNode = routeToExternal ? this.externalFilter : this.masterGain;
 
     if (loaded) {
@@ -353,13 +643,17 @@ export class SoundEngine {
       src.buffer = loaded;
       const g = this.ctx.createGain();
       g.gain.value =
-        id === 'zombie_bite' || id === 'player_hurt'
-          ? 0.92
-          : id === 'zombie_attack'
-            ? 0.72
-            : id === 'door_bang'
-              ? 0.65
-              : 0.85;
+        id === 'alarm' || id === 'blackout'
+          ? 0.26
+          : id === 'thunder' || id === 'orbital_strike' || id === 'gun_railgun'
+            ? 0.96
+            : id === 'zombie_bite' || id === 'player_hurt'
+              ? 0.92
+              : id === 'zombie_attack'
+                ? 0.72
+                : id === 'door_bang'
+                  ? 0.65
+                  : 0.85;
       if (['zombie_attack', 'zombie_bite', 'door_bang', 'gun_pistol', 'gun_shotgun', 'gun_pulse'].includes(id)) {
         src.playbackRate.value = 0.92 + Math.random() * 0.16;
       }
@@ -407,7 +701,7 @@ export class SoundEngine {
       this.synthTone(180, 520, 0.22, 0.18, 'sine', dest, now);
       this.synthTone(360, 90, 0.24, 0.15, 'triangle', dest, now);
     } else if (id === 'alarm' || id === 'blackout') {
-      this.synthTone(520, 380, 0.45, 0.2, 'sawtooth', dest, now);
+      this.synthTone(440, 392, 0.35, 0.08, 'sine', dest, now);
     } else if (id === 'window_open') {
       this.synthTone(220, 440, 0.3, 0.14, 'sine', dest, now);
     } else if (id === 'shove') {

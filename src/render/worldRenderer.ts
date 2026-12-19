@@ -5,6 +5,7 @@ import {
   WEAPONS,
   WORLD,
 } from '../core/constants';
+import type { WorldHitResult } from '../systems/worldInteract';
 import {
   computeDaylightState,
   computeIntruderAlert,
@@ -122,6 +123,10 @@ export class WorldRenderer {
     return this.zoom;
   }
 
+  getCameraPos(): { x: number; y: number } {
+    return { x: this.camX, y: this.camY };
+  }
+
   screenToWorld(clientX: number, clientY: number): { x: number; y: number } {
     const rect = this.canvas.getBoundingClientRect();
     const sx = clientX - rect.left;
@@ -146,7 +151,12 @@ export class WorldRenderer {
     return 0;
   }
 
-  render(state: GameState, dt: number, plannerOverlay?: PlannerOverlayState): void {
+  render(
+    state: GameState,
+    dt: number,
+    plannerOverlay?: PlannerOverlayState,
+    hoverTarget?: WorldHitResult | null,
+  ): void {
     const ctx = this.ctx;
     const smooth = Math.min(1, dt * 8);
     const planning = Boolean(plannerOverlay && plannerOverlay.tool !== 'none');
@@ -205,6 +215,8 @@ export class WorldRenderer {
     this.drawParticles(ctx);
     if (plannerOverlay) {
       this.drawPlannerOverlay(ctx, state, plannerOverlay);
+    } else if (hoverTarget && state.activeModal === null) {
+      this.drawHoverHighlight(ctx, hoverTarget);
     }
 
     ctx.restore();
@@ -362,7 +374,8 @@ export class WorldRenderer {
           : `rgba(15, 23, 42, ${(0.36 * wInt).toFixed(2)})`;
       ctx.fillStyle = cloudColor;
       const drift = (state.elapsedTime * 18) % 360;
-      for (let c = -2700; c < 1700; c += 300) {
+      const cloudRight = getActiveRockCols(state) * WORLD.ROCK_CELL_W + 1800;
+      for (let c = -2700; c < cloudRight; c += 300) {
         const cx = c - drift;
         ctx.beginPath();
         ctx.ellipse(cx, -505, 225, 68, 0, 0, Math.PI * 2);
@@ -379,7 +392,7 @@ export class WorldRenderer {
       const tileW = 1024;
       const tileH = 384;
       const parallaxX = this.camX * 0.22;
-      for (let i = -3; i <= 1; i++) {
+      for (let i = -3; i <= 4; i++) {
         const tx = i * tileW + parallaxX;
         ctx.save();
         if (Math.abs(i) % 2 === 1) {
@@ -971,31 +984,43 @@ export class WorldRenderer {
     }
 
     // 0F Stations
-    // Turret at x = 90 (scales visually Lv.1-3)
+    // Turret at x = 90 (prefers realistic sprite, preserves Lv.1-3 overlay & procedural fallback)
     const turretLvl = Math.max(state.shelter.turretLevel ?? 0, state.shelter.turretBuilt ? 1 : 0);
     if (turretLvl >= 1) {
-      ctx.fillStyle = turretLvl >= 3 ? '#0f172a' : turretLvl === 2 ? '#1e293b' : '#475569';
-      ctx.fillRect(WORLD.TURRET_X - 18 - turretLvl * 2, -114 - (turretLvl - 1) * 3, 36 + turretLvl * 4, 16 + (turretLvl - 1) * 3);
-      ctx.fillStyle = blackout ? '#64748b' : turretLvl >= 3 ? '#38bdf8' : turretLvl === 2 ? '#facc15' : '#f97316';
-      if (turretLvl === 1) {
-        ctx.fillRect(WORLD.TURRET_X - 38, -106, 26, 6);
-      } else if (turretLvl === 2) {
-        ctx.fillRect(WORLD.TURRET_X - 44, -111, 28, 4);
-        ctx.fillRect(WORLD.TURRET_X - 44, -103, 28, 4);
+      const turretImg = this.assets.getImage('sprite_turret');
+      if (turretImg) {
+        const tw = 56 + turretLvl * 6;
+        const th = 46 + turretLvl * 4;
+        ctx.drawImage(turretImg, WORLD.TURRET_X - tw * 0.52, -124 - turretLvl * 2, tw, th);
+        if (turretLvl >= 2) {
+          ctx.strokeStyle = turretLvl >= 3 ? '#38bdf8' : '#facc15';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(WORLD.TURRET_X - tw * 0.45, -120 - turretLvl * 2, tw * 0.9, th * 0.78);
+        }
       } else {
-        ctx.fillRect(WORLD.TURRET_X - 48, -114, 32, 3);
-        ctx.fillRect(WORLD.TURRET_X - 50, -108, 34, 4);
-        ctx.fillRect(WORLD.TURRET_X - 48, -101, 32, 3);
-      }
-      if (turretLvl >= 2) {
-        ctx.strokeStyle = turretLvl >= 3 ? '#38bdf8' : '#facc15';
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(WORLD.TURRET_X - 18 - turretLvl * 2, -114 - (turretLvl - 1) * 3, 36 + turretLvl * 4, 16 + (turretLvl - 1) * 3);
+        ctx.fillStyle = turretLvl >= 3 ? '#0f172a' : turretLvl === 2 ? '#1e293b' : '#475569';
+        ctx.fillRect(WORLD.TURRET_X - 18 - turretLvl * 2, -114 - (turretLvl - 1) * 3, 36 + turretLvl * 4, 16 + (turretLvl - 1) * 3);
+        ctx.fillStyle = blackout ? '#64748b' : turretLvl >= 3 ? '#38bdf8' : turretLvl === 2 ? '#facc15' : '#f97316';
+        if (turretLvl === 1) {
+          ctx.fillRect(WORLD.TURRET_X - 38, -106, 26, 6);
+        } else if (turretLvl === 2) {
+          ctx.fillRect(WORLD.TURRET_X - 44, -111, 28, 4);
+          ctx.fillRect(WORLD.TURRET_X - 44, -103, 28, 4);
+        } else {
+          ctx.fillRect(WORLD.TURRET_X - 48, -114, 32, 3);
+          ctx.fillRect(WORLD.TURRET_X - 50, -108, 34, 4);
+          ctx.fillRect(WORLD.TURRET_X - 48, -101, 32, 3);
+        }
+        if (turretLvl >= 2) {
+          ctx.strokeStyle = turretLvl >= 3 ? '#38bdf8' : '#facc15';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(WORLD.TURRET_X - 18 - turretLvl * 2, -114 - (turretLvl - 1) * 3, 36 + turretLvl * 4, 16 + (turretLvl - 1) * 3);
+        }
       }
       ctx.fillStyle = turretLvl >= 3 ? '#7dd3fc' : '#fde68a';
       ctx.font = 'bold 10px monospace';
       ctx.textAlign = 'center';
-      ctx.fillText(`炮塔 Lv.${turretLvl}`, WORLD.TURRET_X, -124);
+      ctx.fillText(`炮塔 Lv.${turretLvl}`, WORLD.TURRET_X, -126);
     } else {
       ctx.strokeStyle = 'rgba(148,163,184,0.25)';
       ctx.strokeRect(WORLD.TURRET_X - 16, -114, 32, 16);
@@ -1276,18 +1301,26 @@ export class WorldRenderer {
 
     // Distinct room visual motif scaling noticeably across Lv.1 -> Lv.2 -> Lv.3
     if (slot.room === 'hydroponics') {
-      ctx.fillStyle = active ? 'rgba(74, 222, 128, 0.22)' : 'rgba(74, 222, 128, 0.05)';
-      ctx.fillRect(x - 56, yBottom - 115, 112, 95);
-      ctx.fillStyle = active ? '#4ade80' : '#334155';
-      for (let i = -1; i <= 1; i++) {
-        ctx.fillRect(x + i * 32 - 8, yBottom - 56, 16, 36);
-        if (level >= 2) {
-          ctx.fillStyle = active ? '#a855f7' : '#334155';
-          ctx.fillRect(x + i * 32 - 12, yBottom - 108, 24, 5);
-          ctx.fillStyle = active ? '#4ade80' : '#334155';
-        }
-        if (level >= 3) {
-          ctx.fillRect(x + i * 32 - 9, yBottom - 90, 18, 26);
+      const hydroImg = this.assets.getImage('sprite_hydroponics');
+      if (hydroImg) {
+        ctx.save();
+        ctx.globalAlpha = active ? 0.96 : 0.42;
+        ctx.drawImage(hydroImg, x - 56, yBottom - 124, 112, 102);
+        ctx.restore();
+      } else {
+        ctx.fillStyle = active ? 'rgba(74, 222, 128, 0.22)' : 'rgba(74, 222, 128, 0.05)';
+        ctx.fillRect(x - 56, yBottom - 115, 112, 95);
+        ctx.fillStyle = active ? '#4ade80' : '#334155';
+        for (let i = -1; i <= 1; i++) {
+          ctx.fillRect(x + i * 32 - 8, yBottom - 56, 16, 36);
+          if (level >= 2) {
+            ctx.fillStyle = active ? '#a855f7' : '#334155';
+            ctx.fillRect(x + i * 32 - 12, yBottom - 108, 24, 5);
+            ctx.fillStyle = active ? '#4ade80' : '#334155';
+          }
+          if (level >= 3) {
+            ctx.fillRect(x + i * 32 - 9, yBottom - 90, 18, 26);
+          }
         }
       }
     } else if (slot.room === 'water_purifier') {
@@ -1305,20 +1338,32 @@ export class WorldRenderer {
         ctx.fillRect(x - 6, yBottom - 108, 12, 86);
       }
     } else if (slot.room === 'generator') {
-      ctx.fillStyle = active ? '#f59e0b' : '#475569';
-      ctx.fillRect(x - 42, yBottom - 92, 84, 72);
-      if (active) {
-        ctx.fillStyle = '#fef08a';
-        ctx.fillRect(x - 12, yBottom - 74, 24, 18);
-      }
-      if (level >= 2) {
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(x - 48, yBottom - 114, 14, 24);
-        ctx.fillRect(x + 34, yBottom - 114, 14, 24);
-      }
-      if (level >= 3 && active) {
-        ctx.fillStyle = '#38bdf8';
-        ctx.fillRect(x - 28, yBottom - 106, 56, 10);
+      const genImg = this.assets.getImage('sprite_generator');
+      if (genImg) {
+        ctx.save();
+        ctx.globalAlpha = active ? 0.96 : 0.48;
+        ctx.drawImage(genImg, x - 54, yBottom - 120, 108, 98);
+        ctx.restore();
+        if (active) {
+          ctx.fillStyle = 'rgba(250, 204, 21, 0.16)';
+          ctx.fillRect(x - 42, yBottom - 98, 84, 68);
+        }
+      } else {
+        ctx.fillStyle = active ? '#f59e0b' : '#475569';
+        ctx.fillRect(x - 42, yBottom - 92, 84, 72);
+        if (active) {
+          ctx.fillStyle = '#fef08a';
+          ctx.fillRect(x - 12, yBottom - 74, 24, 18);
+        }
+        if (level >= 2) {
+          ctx.fillStyle = '#334155';
+          ctx.fillRect(x - 48, yBottom - 114, 14, 24);
+          ctx.fillRect(x + 34, yBottom - 114, 14, 24);
+        }
+        if (level >= 3 && active) {
+          ctx.fillStyle = '#38bdf8';
+          ctx.fillRect(x - 28, yBottom - 106, 56, 10);
+        }
       }
     } else if (slot.room === 'workshop') {
       ctx.fillStyle = '#64748b';
@@ -1380,18 +1425,30 @@ export class WorldRenderer {
         }
       }
     } else if (slot.room === 'geothermal_reactor') {
-      ctx.fillStyle = '#475569';
-      ctx.fillRect(x - 48, yBottom - 112, 36, 90);
-      ctx.fillRect(x + 12, yBottom - 112, 36, 90);
-      ctx.fillStyle = active ? '#f97316' : '#334155';
-      ctx.fillRect(x - 16, yBottom - 98, 32, 76);
-      if (active) {
-        ctx.fillStyle = level >= 3 ? '#38bdf8' : '#fef08a';
-        ctx.fillRect(x - 8, yBottom - 84, 16, 48);
-      }
-      if (level >= 2) {
-        ctx.fillStyle = '#facc15';
-        ctx.fillRect(x - 50, yBottom - 118, 100, 6);
+      const geoImg = this.assets.getImage('sprite_generator');
+      if (geoImg) {
+        ctx.save();
+        ctx.globalAlpha = active ? 0.96 : 0.48;
+        ctx.drawImage(geoImg, x - 56, yBottom - 124, 112, 102);
+        ctx.restore();
+        if (active) {
+          ctx.fillStyle = level >= 3 ? 'rgba(56, 189, 248, 0.24)' : 'rgba(249, 115, 22, 0.22)';
+          ctx.fillRect(x - 20, yBottom - 98, 40, 68);
+        }
+      } else {
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(x - 48, yBottom - 112, 36, 90);
+        ctx.fillRect(x + 12, yBottom - 112, 36, 90);
+        ctx.fillStyle = active ? '#f97316' : '#334155';
+        ctx.fillRect(x - 16, yBottom - 98, 32, 76);
+        if (active) {
+          ctx.fillStyle = level >= 3 ? '#38bdf8' : '#fef08a';
+          ctx.fillRect(x - 8, yBottom - 84, 16, 48);
+        }
+        if (level >= 2) {
+          ctx.fillStyle = '#facc15';
+          ctx.fillRect(x - 50, yBottom - 118, 100, 6);
+        }
       }
     } else if (slot.room === 'super_capacitor') {
       ctx.fillStyle = '#1e293b';
@@ -2130,7 +2187,33 @@ export class WorldRenderer {
     }
   }
 
+  private drawEntitySprite(
+    ctx: CanvasRenderingContext2D,
+    img: HTMLImageElement,
+    x: number,
+    footY: number,
+    w: number,
+    h: number,
+    facing: 1 | -1,
+    opts?: { bobY?: number; tiltRad?: number; hurt?: boolean; lungeX?: number },
+  ): void {
+    const bob = opts?.bobY ?? 0;
+    const tilt = opts?.tiltRad ?? 0;
+    const lunge = opts?.lungeX ?? 0;
+    ctx.save();
+    ctx.translate(x + facing * lunge, footY + bob);
+    ctx.rotate(facing * tilt);
+    ctx.scale(facing, 1);
+    if (opts?.hurt) {
+      ctx.shadowColor = 'rgba(239, 68, 68, 0.9)';
+      ctx.shadowBlur = 12;
+    }
+    ctx.drawImage(img, -w * 0.5, -h, w, h);
+    ctx.restore();
+  }
+
   private drawSurvivors(ctx: CanvasRenderingContext2D, state: GameState): void {
+    const survImg = this.assets.getImage('sprite_survivor');
     for (const s of state.survivors ?? []) {
       if (!s.rescued) {
         if (state.phase !== 'window') continue;
@@ -2143,20 +2226,26 @@ export class WorldRenderer {
         ctx.arc(sx, -28, 22 + pulse * 8, 0, Math.PI * 2);
         ctx.stroke();
 
-        ctx.fillStyle = '#065f46';
-        ctx.fillRect(sx - 9, -46, 18, 26);
-        ctx.fillStyle = '#fde68a';
-        ctx.beginPath();
-        ctx.arc(sx, -54, 7, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#1e293b';
-        ctx.fillRect(sx - 8, -20, 6, 20);
-        ctx.fillRect(sx + 2, -20, 6, 20);
+        if (survImg) {
+          this.drawEntitySprite(ctx, survImg, sx, 0, 56, 72, state.player.x >= sx ? 1 : -1, {
+            bobY: Math.sin(state.elapsedTime * 3) * 1.5,
+          });
+        } else {
+          ctx.fillStyle = '#065f46';
+          ctx.fillRect(sx - 9, -46, 18, 26);
+          ctx.fillStyle = '#fde68a';
+          ctx.beginPath();
+          ctx.arc(sx, -54, 7, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#1e293b';
+          ctx.fillRect(sx - 8, -20, 6, 20);
+          ctx.fillRect(sx + 2, -20, 6, 20);
+        }
 
         ctx.fillStyle = '#34d399';
         ctx.font = 'bold 11px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(`🆘 ${s.name} [按E救援]`, sx, -70);
+        ctx.fillText(`🆘 ${s.name} [按E救援]`, sx, -76);
         ctx.restore();
       } else {
         const sy = WORLD.FLOOR_Y[s.floor] ?? 0;
@@ -2177,22 +2266,29 @@ export class WorldRenderer {
         } as const;
         const maintaining = Boolean(s.taskText && s.taskText.startsWith('维护'));
         ctx.save();
-        ctx.fillStyle = roleColors[s.role];
-        ctx.fillRect(sx - 7, sy - 42, 14, 24);
-        ctx.fillStyle = '#fde68a';
-        ctx.beginPath();
-        ctx.arc(sx, sy - 50, 6.5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(sx - 6, sy - 18, 5, 18);
-        ctx.fillRect(sx + 1, sy - 18, 5, 18);
+        if (survImg) {
+          const face: 1 | -1 = Math.cos(state.elapsedTime * 1.4 + s.name.length) >= 0 ? 1 : -1;
+          this.drawEntitySprite(ctx, survImg, sx, sy, 50, 66, face, {
+            bobY: Math.sin(state.elapsedTime * 2.4 + s.name.length) * 1.2,
+          });
+        } else {
+          ctx.fillStyle = roleColors[s.role];
+          ctx.fillRect(sx - 7, sy - 42, 14, 24);
+          ctx.fillStyle = '#fde68a';
+          ctx.beginPath();
+          ctx.arc(sx, sy - 50, 6.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#334155';
+          ctx.fillRect(sx - 6, sy - 18, 5, 18);
+          ctx.fillRect(sx + 1, sy - 18, 5, 18);
+        }
         ctx.fillStyle = roleColors[s.role];
         ctx.font = 'bold 10px monospace';
         ctx.textAlign = 'center';
         ctx.fillText(
           `${maintaining ? '🔧' : ''}${s.name}[${roleTags[s.role]}]`,
           sx,
-          sy - 64,
+          sy - 70,
         );
         ctx.restore();
       }
@@ -2219,16 +2315,41 @@ export class WorldRenderer {
       ctx.fill();
     }
 
-    const zImg = this.assets.getImage(getZombieSpriteId(z.tier));
-    if (!zImg || !drawPuppetZombie(ctx, state, z, zImg, this.puppetCache)) {
-      drawArticulatedZombie(ctx, state, z);
+    const bossImg = z.tier === 'boss' ? this.assets.getImage('sprite_zombie_boss') : null;
+    if (z.tier === 'boss' && bossImg) {
+      const face: 1 | -1 = z.vx !== 0 ? (z.vx >= 0 ? 1 : -1) : z.x <= 0 ? 1 : -1;
+      const stride = Math.sin(z.animPhase ?? state.elapsedTime * 3) * 2.2;
+      const lunge = (z.attackAnimTimer ?? 0) > 0 ? Math.sin(Math.min(1, (z.attackAnimTimer ?? 0) / 0.5) * Math.PI) * 8 : 0;
+      ctx.save();
+      ctx.fillStyle = 'rgba(0,0,0,0.42)';
+      ctx.beginPath();
+      ctx.ellipse(z.x, z.y, 26, 6, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      this.drawEntitySprite(ctx, bossImg, z.x, z.y, 122, 136, face, {
+        bobY: -Math.abs(stride),
+        tiltRad: stride * 0.015,
+        hurt: (z.hurtTimer ?? 0) > 0,
+        lungeX: lunge,
+      });
+      // Boss HP bar
+      const hpRatio = Math.max(0, Math.min(1, z.hp / Math.max(1, z.maxHp)));
+      ctx.fillStyle = 'rgba(0,0,0,0.75)';
+      ctx.fillRect(z.x - 32, z.y - 142, 64, 6);
+      ctx.fillStyle = '#ef4444';
+      ctx.fillRect(z.x - 32, z.y - 142, 64 * hpRatio, 6);
+    } else {
+      const zImg = this.assets.getImage(getZombieSpriteId(z.tier));
+      if (!zImg || !drawPuppetZombie(ctx, state, z, zImg, this.puppetCache)) {
+        drawArticulatedZombie(ctx, state, z);
+      }
     }
 
     if (z.tier === 'boss') {
       ctx.fillStyle = '#fef08a';
       ctx.font = 'bold 11px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('👑 深渊领主', z.x, -126);
+      ctx.fillText('👑 深渊领主', z.x, -150);
       ctx.textAlign = 'left';
     } else if (z.tier === 'howler') {
       ctx.fillStyle = '#e879f9';
@@ -2242,20 +2363,31 @@ export class WorldRenderer {
   private drawExteriorDefenses(ctx: CanvasRenderingContext2D, state: GameState): void {
     const shockLvl = state.shelter.shockGridLevel ?? 0;
     const powered = !state.shelter.blackout;
+    const pylonImg = this.assets.getImage('sprite_shock_pylon');
 
     if (shockLvl > 0) {
       // Twin High-Voltage Defense Pylons at x = -108 and x = -14 (scales Lv.1-3)
       const pylons = [-108, -14];
       const pylonH = 42 + shockLvl * 9;
       for (const px of pylons) {
-        ctx.fillStyle = shockLvl >= 3 ? '#1e293b' : '#334155';
-        ctx.fillRect(px - (3 + shockLvl), -pylonH, 6 + shockLvl * 2, pylonH);
-        ctx.fillStyle = powered ? (shockLvl >= 3 ? '#facc15' : '#22d3ee') : '#64748b';
-        ctx.fillRect(px - 6, -pylonH - 6, 12, 8);
-        if (shockLvl >= 2) {
-          ctx.beginPath();
-          ctx.arc(px, -pylonH - 8, 4 + shockLvl, 0, Math.PI * 2);
-          ctx.fill();
+        if (pylonImg) {
+          ctx.drawImage(pylonImg, px - 22, -pylonH - 10, 44, pylonH + 10);
+          if (powered) {
+            ctx.fillStyle = shockLvl >= 3 ? '#facc15' : '#22d3ee';
+            ctx.beginPath();
+            ctx.arc(px, -pylonH - 6, 4 + shockLvl, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else {
+          ctx.fillStyle = shockLvl >= 3 ? '#1e293b' : '#334155';
+          ctx.fillRect(px - (3 + shockLvl), -pylonH, 6 + shockLvl * 2, pylonH);
+          ctx.fillStyle = powered ? (shockLvl >= 3 ? '#facc15' : '#22d3ee') : '#64748b';
+          ctx.fillRect(px - 6, -pylonH - 6, 12, 8);
+          if (shockLvl >= 2) {
+            ctx.beginPath();
+            ctx.arc(px, -pylonH - 8, 4 + shockLvl, 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
       }
 
@@ -2311,28 +2443,36 @@ export class WorldRenderer {
       ctx.strokeRect(lx - 18, ly - 10, 36, 10);
 
       if (laserLvl > 0) {
+        const laserImg = this.assets.getImage('sprite_rooftop_laser');
+        const angle = state.shelter.rooftopLaserAngle ?? Math.PI;
         ctx.save();
         ctx.translate(lx, WORLD.LASER_Y);
-        ctx.rotate(state.shelter.rooftopLaserAngle ?? Math.PI);
-        // Cannon barrel + glowing charge capacitor (scales Lv.1-3)
-        ctx.fillStyle = laserLvl >= 3 ? '#0f172a' : '#334155';
-        ctx.fillRect(-10 - laserLvl * 2, -6 - laserLvl, 34 + laserLvl * 5, 12 + laserLvl * 2);
-        if (laserLvl >= 2) {
-          ctx.fillStyle = '#475569';
-          ctx.fillRect(-6, -12, 22, 4);
-          ctx.fillRect(-6, 8, 22, 4);
+        ctx.rotate(angle);
+        if (laserImg) {
+          if (Math.cos(angle) < 0) ctx.scale(1, -1);
+          const scale = 1 + (laserLvl - 1) * 0.1;
+          ctx.drawImage(laserImg, -28 * scale, -24 * scale, 60 * scale, 48 * scale);
+        } else {
+          // Cannon barrel + glowing charge capacitor (scales Lv.1-3)
+          ctx.fillStyle = laserLvl >= 3 ? '#0f172a' : '#334155';
+          ctx.fillRect(-10 - laserLvl * 2, -6 - laserLvl, 34 + laserLvl * 5, 12 + laserLvl * 2);
+          if (laserLvl >= 2) {
+            ctx.fillStyle = '#475569';
+            ctx.fillRect(-6, -12, 22, 4);
+            ctx.fillRect(-6, 8, 22, 4);
+          }
+          ctx.fillStyle = powered ? (laserLvl >= 3 ? '#38bdf8' : laserLvl === 2 ? '#facc15' : '#ef4444') : '#64748b';
+          ctx.fillRect(8, -4, 18 + laserLvl * 3, 8);
+          ctx.fillStyle = '#f8fafc';
+          ctx.beginPath();
+          ctx.arc(0, 0, 4 + laserLvl, 0, Math.PI * 2);
+          ctx.fill();
         }
-        ctx.fillStyle = powered ? (laserLvl >= 3 ? '#38bdf8' : laserLvl === 2 ? '#facc15' : '#ef4444') : '#64748b';
-        ctx.fillRect(8, -4, 18 + laserLvl * 3, 8);
-        ctx.fillStyle = '#f8fafc';
-        ctx.beginPath();
-        ctx.arc(0, 0, 4 + laserLvl, 0, Math.PI * 2);
-        ctx.fill();
         ctx.restore();
         ctx.fillStyle = '#7dd3fc';
         ctx.font = 'bold 9px monospace';
         ctx.textAlign = 'center';
-        ctx.fillText(`激光Lv.${laserLvl}`, lx, ly - 16);
+        ctx.fillText(`激光Lv.${laserLvl}`, lx, ly - 20);
       }
     }
 
@@ -2388,38 +2528,50 @@ export class WorldRenderer {
     }
 
     // Quad-rotor chassis + spinning props
+    const droneImg = this.assets.getImage('sprite_drone');
     ctx.save();
     ctx.translate(drone.x, drone.y);
     ctx.rotate(tilt);
 
-    ctx.fillStyle = level >= 3 ? '#0f172a' : '#1e293b';
-    ctx.strokeStyle = level >= 3 ? '#38bdf8' : level === 2 ? '#facc15' : '#34d399';
-    ctx.lineWidth = level >= 2 ? 2 : 1.5;
-    const bodyW = 28 + level * 5;
-    ctx.fillRect(-bodyW * 0.5, -5, bodyW, 9 + (level >= 3 ? 2 : 0));
-    ctx.strokeRect(-bodyW * 0.5, -5, bodyW, 9 + (level >= 3 ? 2 : 0));
-    if (level >= 2) {
-      ctx.fillStyle = level >= 3 ? '#38bdf8' : '#facc15';
-      ctx.fillRect(-bodyW * 0.5 - 6, -3, 6, 4);
-      ctx.fillRect(bodyW * 0.5, -3, 6, 4);
+    if (droneImg) {
+      const ds = 1 + (level - 1) * 0.12;
+      ctx.drawImage(droneImg, -30 * ds, -22 * ds, 60 * ds, 44 * ds);
+      if (powered) {
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.9)';
+        ctx.beginPath();
+        ctx.arc(0, 8 * ds, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      ctx.fillStyle = level >= 3 ? '#0f172a' : '#1e293b';
+      ctx.strokeStyle = level >= 3 ? '#38bdf8' : level === 2 ? '#facc15' : '#34d399';
+      ctx.lineWidth = level >= 2 ? 2 : 1.5;
+      const bodyW = 28 + level * 5;
+      ctx.fillRect(-bodyW * 0.5, -5, bodyW, 9 + (level >= 3 ? 2 : 0));
+      ctx.strokeRect(-bodyW * 0.5, -5, bodyW, 9 + (level >= 3 ? 2 : 0));
+      if (level >= 2) {
+        ctx.fillStyle = level >= 3 ? '#38bdf8' : '#facc15';
+        ctx.fillRect(-bodyW * 0.5 - 6, -3, 6, 4);
+        ctx.fillRect(bodyW * 0.5, -3, 6, 4);
+      }
+
+      // Rotor arms + blur blades
+      const rotorSpan = powered ? 10 + Math.sin(state.elapsedTime * 55) * 4 : 10;
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-20 - rotorSpan, -9);
+      ctx.lineTo(-20 + rotorSpan, -9);
+      ctx.moveTo(20 - rotorSpan, -9);
+      ctx.lineTo(20 + rotorSpan, -9);
+      ctx.stroke();
+
+      // Camera sensor eye + gun pod
+      ctx.fillStyle = powered ? '#ef4444' : '#64748b';
+      ctx.beginPath();
+      ctx.arc(0, 6, 3.5, 0, Math.PI * 2);
+      ctx.fill();
     }
-
-    // Rotor arms + blur blades
-    const rotorSpan = powered ? 10 + Math.sin(state.elapsedTime * 55) * 4 : 10;
-    ctx.strokeStyle = '#94a3b8';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(-20 - rotorSpan, -9);
-    ctx.lineTo(-20 + rotorSpan, -9);
-    ctx.moveTo(20 - rotorSpan, -9);
-    ctx.lineTo(20 + rotorSpan, -9);
-    ctx.stroke();
-
-    // Camera sensor eye + gun pod
-    ctx.fillStyle = powered ? '#ef4444' : '#64748b';
-    ctx.beginPath();
-    ctx.arc(0, 6, 3.5, 0, Math.PI * 2);
-    ctx.fill();
     ctx.restore();
   }
 
@@ -2541,8 +2693,9 @@ export class WorldRenderer {
 
   private drawRaider(ctx: CanvasRenderingContext2D, state: GameState, r: Raider): void {
     const stride = Math.sin(r.animPhase ?? 0) * (Math.abs(r.vx) > 5 ? 7 : 1);
-    const facing = r.facing ?? (state.player.x >= r.x ? 1 : -1);
+    const facing: 1 | -1 = (r.facing ?? (state.player.x >= r.x ? 1 : -1)) >= 0 ? 1 : -1;
     const isBreacher = r.kind === 'breacher';
+    const raiderImg = this.assets.getImage('sprite_raider');
 
     ctx.save();
     // Ground shadow
@@ -2551,50 +2704,66 @@ export class WorldRenderer {
     ctx.ellipse(r.x, 0, 14, 4, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Articulated legs
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(r.x - 6 + stride * 0.5, -24, 5, 24);
-    ctx.fillRect(r.x + 1 - stride * 0.5, -24, 5, 24);
-
-    // Coat / armor torso
-    ctx.fillStyle = (r.hurtTimer ?? 0) > 0 ? '#fca5a5' : isBreacher ? '#7c2d12' : '#334155';
-    ctx.fillRect(r.x - 10, -56, 20, 34);
-    ctx.strokeStyle = isBreacher ? '#fb923c' : '#94a3b8';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(r.x - 10, -56, 20, 34);
-
-    // Explosive backpack for breacher
-    if (isBreacher) {
-      ctx.fillStyle = '#dc2626';
-      ctx.fillRect(r.x - facing * 13 - 3, -52, 7, 18);
-      if (Math.sin(state.elapsedTime * 10) > 0) {
-        ctx.fillStyle = '#fde047';
-        ctx.fillRect(r.x - facing * 13 - 1, -50, 3, 3);
+    if (raiderImg) {
+      this.drawEntitySprite(ctx, raiderImg, r.x, 0, 64, 84, facing, {
+        bobY: Math.abs(r.vx) > 5 ? -Math.abs(stride * 0.25) : Math.sin(state.elapsedTime * 2.5 + r.x) * 1.1,
+        tiltRad: stride * 0.01,
+        hurt: (r.hurtTimer ?? 0) > 0,
+      });
+      if (isBreacher) {
+        ctx.fillStyle = '#dc2626';
+        ctx.fillRect(r.x - facing * 14 - 4, -56, 8, 16);
+        if (Math.sin(state.elapsedTime * 10) > 0) {
+          ctx.fillStyle = '#fde047';
+          ctx.fillRect(r.x - facing * 14 - 2, -54, 4, 4);
+        }
       }
+    } else {
+      // Articulated legs
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(r.x - 6 + stride * 0.5, -24, 5, 24);
+      ctx.fillRect(r.x + 1 - stride * 0.5, -24, 5, 24);
+
+      // Coat / armor torso
+      ctx.fillStyle = (r.hurtTimer ?? 0) > 0 ? '#fca5a5' : isBreacher ? '#7c2d12' : '#334155';
+      ctx.fillRect(r.x - 10, -56, 20, 34);
+      ctx.strokeStyle = isBreacher ? '#fb923c' : '#94a3b8';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(r.x - 10, -56, 20, 34);
+
+      // Explosive backpack for breacher
+      if (isBreacher) {
+        ctx.fillStyle = '#dc2626';
+        ctx.fillRect(r.x - facing * 13 - 3, -52, 7, 18);
+        if (Math.sin(state.elapsedTime * 10) > 0) {
+          ctx.fillStyle = '#fde047';
+          ctx.fillRect(r.x - facing * 13 - 1, -50, 3, 3);
+        }
+      }
+
+      // Hooded head & red night-vision visor
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(r.x, -66, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ef4444';
+      ctx.fillRect(r.x + facing * 2, -68, facing * 5, 3);
+
+      // Held rifle / launcher
+      ctx.fillStyle = '#111827';
+      ctx.fillRect(r.x + facing * 4, -50, facing * 18, 4);
     }
-
-    // Hooded head & red night-vision visor
-    ctx.fillStyle = '#0f172a';
-    ctx.beginPath();
-    ctx.arc(r.x, -66, 8, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#ef4444';
-    ctx.fillRect(r.x + facing * 2, -68, facing * 5, 3);
-
-    // Held rifle / launcher
-    ctx.fillStyle = '#111827';
-    ctx.fillRect(r.x + facing * 4, -50, facing * 18, 4);
 
     // HP bar + hostile tag
     const hpRatio = Math.max(0, Math.min(1, r.hp / Math.max(1, r.maxHp)));
     ctx.fillStyle = 'rgba(0,0,0,0.75)';
-    ctx.fillRect(r.x - 18, -82, 36, 4);
+    ctx.fillRect(r.x - 18, -86, 36, 4);
     ctx.fillStyle = '#fb923c';
-    ctx.fillRect(r.x - 18, -82, 36 * hpRatio, 4);
+    ctx.fillRect(r.x - 18, -86, 36 * hpRatio, 4);
     ctx.fillStyle = isBreacher ? '#fdba74' : '#fca5a5';
     ctx.font = 'bold 10px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(isBreacher ? '💣 爆破掠夺者' : '🏴‍☠️ 枪手掠夺者', r.x, -88);
+    ctx.fillText(isBreacher ? '💣 爆破掠夺者' : '🏴‍☠️ 枪手掠夺者', r.x, -92);
     ctx.restore();
   }
 
@@ -2677,61 +2846,73 @@ export class WorldRenderer {
   private drawShelterBots(ctx: CanvasRenderingContext2D, state: GameState): void {
     const bots = state.shelter.bots ?? [];
     const hubLvl = Math.max(1, Math.min(4, state.shelter.botHubLevel ?? 1));
+    const botImg = this.assets.getImage('sprite_bot');
     for (const bot of bots) {
       const bx = bot.x;
       const by = bot.y;
       const bob = Math.sin(bot.animPhase ?? 0) * 1.5;
-
-      ctx.save();
-      // Tracked base (expands with botHubLevel 1..4)
-      const trackHalf = 12 + hubLvl * 1.5;
-      ctx.fillStyle = hubLvl >= 4 ? '#0f172a' : '#1e293b';
-      ctx.fillRect(bx - trackHalf, by - 10, trackHalf * 2, 10);
-      ctx.fillStyle = hubLvl >= 3 ? '#38bdf8' : '#475569';
-      for (const wx of [-trackHalf + 4, 0, trackHalf - 4]) {
-        ctx.beginPath();
-        ctx.arc(bx + wx, by - 4, 3.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // Armored bot body & dome visor evolving per botHubLevel
       const bodyHalf = 9 + hubLvl * 1.5;
       const bodyH = 17 + hubLvl * 2;
-      ctx.fillStyle = hubLvl >= 4 ? '#1e293b' : hubLvl === 3 ? '#273549' : '#334155';
-      ctx.fillRect(bx - bodyHalf, by - 10 - bodyH + bob, bodyHalf * 2, bodyH);
-      ctx.strokeStyle =
-        bot.activity === 'digging'
-          ? '#f59e0b'
-          : hubLvl >= 4
-            ? '#facc15'
-            : hubLvl >= 2
-              ? '#38bdf8'
-              : '#94a3b8';
-      ctx.lineWidth = hubLvl >= 3 ? 2 : 1.5;
-      ctx.strokeRect(bx - bodyHalf, by - 10 - bodyH + bob, bodyHalf * 2, bodyH);
+      const facing: 1 | -1 = bot.targetX >= bx ? 1 : -1;
 
-      if (hubLvl >= 2) {
-        ctx.fillStyle = hubLvl >= 4 ? '#facc15' : '#38bdf8';
-        ctx.fillRect(bx - bodyHalf + 2, by - 14 + bob, bodyHalf * 2 - 4, 3);
-      }
-      if (hubLvl >= 4) {
-        // Golden master antenna crown on Lv.4 apex bots
-        ctx.fillStyle = '#facc15';
-        ctx.fillRect(bx - 2, by - 18 - bodyH + bob, 4, 8);
-      }
+      ctx.save();
+      if (botImg) {
+        const bw = 38 + hubLvl * 3;
+        const bh = 38 + hubLvl * 3;
+        this.drawEntitySprite(ctx, botImg, bx, by, bw, bh, facing, { bobY: bob });
+        if (hubLvl >= 4) {
+          ctx.fillStyle = '#facc15';
+          ctx.fillRect(bx - 2, by - bh - 6 + bob, 4, 7);
+        }
+      } else {
+        // Tracked base (expands with botHubLevel 1..4)
+        const trackHalf = 12 + hubLvl * 1.5;
+        ctx.fillStyle = hubLvl >= 4 ? '#0f172a' : '#1e293b';
+        ctx.fillRect(bx - trackHalf, by - 10, trackHalf * 2, 10);
+        ctx.fillStyle = hubLvl >= 3 ? '#38bdf8' : '#475569';
+        for (const wx of [-trackHalf + 4, 0, trackHalf - 4]) {
+          ctx.beginPath();
+          ctx.arc(bx + wx, by - 4, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
 
-      // Headlight / Sensor eye
-      ctx.fillStyle =
-        bot.activity === 'digging'
-          ? '#fbbf24'
-          : bot.activity === 'maintaining'
-            ? '#34d399'
+        // Armored bot body & dome visor evolving per botHubLevel
+        ctx.fillStyle = hubLvl >= 4 ? '#1e293b' : hubLvl === 3 ? '#273549' : '#334155';
+        ctx.fillRect(bx - bodyHalf, by - 10 - bodyH + bob, bodyHalf * 2, bodyH);
+        ctx.strokeStyle =
+          bot.activity === 'digging'
+            ? '#f59e0b'
             : hubLvl >= 4
               ? '#facc15'
-              : '#38bdf8';
-      ctx.beginPath();
-      ctx.arc(bx, by - 21 + bob, 3.5 + hubLvl * 0.4, 0, Math.PI * 2);
-      ctx.fill();
+              : hubLvl >= 2
+                ? '#38bdf8'
+                : '#94a3b8';
+        ctx.lineWidth = hubLvl >= 3 ? 2 : 1.5;
+        ctx.strokeRect(bx - bodyHalf, by - 10 - bodyH + bob, bodyHalf * 2, bodyH);
+
+        if (hubLvl >= 2) {
+          ctx.fillStyle = hubLvl >= 4 ? '#facc15' : '#38bdf8';
+          ctx.fillRect(bx - bodyHalf + 2, by - 14 + bob, bodyHalf * 2 - 4, 3);
+        }
+        if (hubLvl >= 4) {
+          // Golden master antenna crown on Lv.4 apex bots
+          ctx.fillStyle = '#facc15';
+          ctx.fillRect(bx - 2, by - 18 - bodyH + bob, 4, 8);
+        }
+
+        // Headlight / Sensor eye
+        ctx.fillStyle =
+          bot.activity === 'digging'
+            ? '#fbbf24'
+            : bot.activity === 'maintaining'
+              ? '#34d399'
+              : hubLvl >= 4
+                ? '#facc15'
+                : '#38bdf8';
+        ctx.beginPath();
+        ctx.arc(bx, by - 21 + bob, 3.5 + hubLvl * 0.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
 
       // Working drill / welding spark effects
       if (bot.activity === 'digging') {
@@ -2901,5 +3082,32 @@ export class WorldRenderer {
       ctx.fillStyle = vig;
       ctx.fillRect(0, 0, this.viewW, this.viewH);
     }
+  }
+
+  private drawHoverHighlight(ctx: CanvasRenderingContext2D, target: WorldHitResult): void {
+    const { x, y, w, h } = target.box;
+    ctx.save();
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.92)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 4]);
+    ctx.strokeRect(x, y, w, h);
+    ctx.setLineDash([]);
+
+    const label = `🖱 点击查看/配置 · ${target.label}`;
+    ctx.font = 'bold 11px sans-serif';
+    const textW = Math.min(280, ctx.measureText(label).width + 16);
+    const pillX = x + w * 0.5 - textW * 0.5;
+    const pillY = y - 24;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+    ctx.fillRect(pillX, pillY, textW, 20);
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.78)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(pillX, pillY, textW, 20);
+    ctx.fillStyle = '#e0f2fe';
+    ctx.textAlign = 'center';
+    ctx.fillText(label, x + w * 0.5, pillY + 14);
+    ctx.restore();
   }
 }

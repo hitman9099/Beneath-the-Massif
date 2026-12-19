@@ -1903,3 +1903,36 @@ export function stepPlayerMovementAndLooting(
     }
   }
 }
+
+export function rideElevatorToFloor(state: GameState, targetFloor: FloorId): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '请先进入避难所后再操作电梯' };
+  if (targetFloor !== '0F') {
+    const floorDug = (state.shelter.rockGrid ?? []).some((c) => c.floor === targetFloor && c.state === 'dug');
+    if (!state.shelter.unlockedFloors[targetFloor] && !floorDug) {
+      return { ok: false, reason: `${targetFloor} 层尚未掘进解锁，无法直达` };
+    }
+  }
+  if (state.player.floor === targetFloor && state.player.elevatorTarget === null) {
+    return { ok: false, reason: `当前已在 ${targetFloor} 层` };
+  }
+  state.player.x = WORLD.ELEVATOR_CENTER_X;
+  state.player.vx = 0;
+  state.player.elevatorTarget = targetFloor;
+  state.player.elevatorProgress = 0;
+  pushLog(state, 'info', `升降梯已接管前往 ${targetFloor} 层。`);
+  return { ok: true };
+}
+
+export function useAirlockDisinfect(state: GameState): ActionResult {
+  if (state.player.x < 0) return { ok: false, reason: '请先进入避难所内再启动消毒缓冲舱' };
+  if (state.shelter.blackout) return { ok: false, reason: '当前处于停电状态，消毒喷淋泵离线' };
+  state.player.airlockTimer = TIMING.AIRLOCK_DURATION_SEC;
+  if (state.player.lastAirlockWindow !== state.day) {
+    state.player.lastAirlockWindow = state.day;
+    state.player.stress = Math.max(0, state.player.stress - 18);
+    pushLog(state, 'info', '手动开启消毒缓冲喷淋：外部尘埃与污染残留已清除，心率平稳回落。');
+  } else {
+    pushLog(state, 'info', '启动高压风淋二次消杀。');
+  }
+  return { ok: true };
+}

@@ -11,6 +11,7 @@ import {
 import { nextRandom, randInt, randRange } from '../core/rng';
 import {
   computeIntruderAlert,
+  getActiveRockCols,
   getFacilityEfficiency,
   getMountainBonusState,
   pushLog,
@@ -184,6 +185,7 @@ export function firePlayerWeapon(state: GameState): boolean {
       id: state.nextEntityId++,
       owner: 'player',
       weapon: w,
+      floor: state.player.floor,
       x: spawnX,
       y: spawnY,
       vx: Math.cos(angle) * def.projectileSpeed,
@@ -200,20 +202,28 @@ export function firePlayerWeapon(state: GameState): boolean {
 
   if (w === 'railgun') {
     if (!state.laserBeams) state.laserBeams = [];
-    const maxLen = blockedOuter ? 12 : 760;
-    const rawX2 = spawnX + Math.cos(state.player.aimAngle) * maxLen;
-    const clampedX2 =
+    const maxLen = gateBlocked ? 12 : 760;
+    let rawX2 = spawnX + Math.cos(state.player.aimAngle) * maxLen;
+    let rawY2 = spawnY + Math.sin(state.player.aimAngle) * maxLen;
+    if (p.floor !== '0F') {
+      const fY = WORLD.FLOOR_Y[p.floor];
+      const cY = fY - WORLD.FLOOR_HEIGHT;
+      const maxUnderX = getActiveRockCols(state) * WORLD.ROCK_CELL_W;
+      rawX2 = Math.max(0, Math.min(maxUnderX, rawX2));
+      rawY2 = Math.max(cY, Math.min(fY, rawY2));
+    } else if (
       !state.shelter.outerGateOpen &&
       !state.shelter.outerGateBreached &&
       p.x >= WORLD.OUTER_GATE_X &&
       rawX2 < WORLD.OUTER_GATE_X
-        ? WORLD.OUTER_GATE_X
-        : rawX2;
+    ) {
+      rawX2 = WORLD.OUTER_GATE_X;
+    }
     state.laserBeams.push({
       x1: spawnX,
       y1: spawnY,
-      x2: clampedX2,
-      y2: spawnY + Math.sin(state.player.aimAngle) * maxLen,
+      x2: rawX2,
+      y2: rawY2,
       color: '#e879f9',
       ttl: 0.22,
       width: 4,
@@ -550,6 +560,7 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
         id: state.nextEntityId++,
         owner: 'turret',
         weapon: turretLvl >= 3 ? 'pulse' : 'pistol',
+        floor: '0F',
         x: muzzleX,
         y: muzzleY,
         vx: Math.cos(angle) * 1150,
@@ -593,7 +604,33 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
     p.y += p.vy * dt;
     p.life -= dt;
 
-    if (p.life <= 0 || p.x < WORLD.EXTERIOR_MIN_X || p.x > WORLD.SHELTER_MAX_X) {
+    if (p.life <= 0 || p.x < WORLD.EXTERIOR_MIN_X || p.x > getActiveRockCols(state) * WORLD.ROCK_CELL_W) {
+      state.projectiles.splice(i, 1);
+      continue;
+    }
+
+    const pFloor = p.floor ?? '0F';
+    if (pFloor !== '0F') {
+      const floorY = WORLD.FLOOR_Y[pFloor];
+      const ceilY = floorY - WORLD.FLOOR_HEIGHT;
+      const maxUnderX = getActiveRockCols(state) * WORLD.ROCK_CELL_W;
+      if (p.y <= ceilY || p.y >= floorY || p.x < 0 || p.x > maxUnderX) {
+        state.projectiles.splice(i, 1);
+        continue;
+      }
+      const hitCol = Math.floor(p.x / WORLD.ROCK_CELL_W);
+      const hitCell = (state.shelter.rockGrid ?? []).find(
+        (rc) => rc.floor === pFloor && rc.col === hitCol,
+      );
+      if (hitCell && hitCell.state !== 'dug') {
+        state.projectiles.splice(i, 1);
+        continue;
+      }
+      // Underground bullets never cross concrete floor slabs to strike 0F zombies/raiders
+      continue;
+    }
+
+    if ((p.x >= 0 && p.y <= -194) || p.y >= 6) {
       state.projectiles.splice(i, 1);
       continue;
     }
@@ -610,7 +647,7 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
       continue;
     }
 
-    // Closed Isolation Gate blocks everything EXCEPT Tier-4 Pulse Rifle
+    // Closed Isolation Gate blocks everything EXCEPT Tier-4 Pulse / Tier-5 Railgun
     if (
       !state.shelter.isolationGateOpen &&
       !p.pierceIsolation &&
@@ -1339,6 +1376,7 @@ function stepDrone(state: GameState, dt: number): void {
       id: state.nextEntityId++,
       owner: 'turret',
       weapon: 'pulse',
+      floor: '0F',
       x: drone.x,
       y: drone.y + 8,
       vx: Math.cos(angle) * 1350,
@@ -1726,6 +1764,7 @@ function stepRaiders(state: GameState, dt: number): void {
             id: state.nextEntityId++,
             owner: 'enemy',
             weapon: 'pistol',
+            floor: '0F',
             x: r.x + zDir * 18,
             y: -58,
             vx: zDir * 720,
@@ -1859,6 +1898,7 @@ function stepRaiders(state: GameState, dt: number): void {
         id: state.nextEntityId++,
         owner: 'enemy',
         weapon: 'pistol',
+        floor: '0F',
         x: r.x + dir * 18,
         y: -58,
         vx: dir * 680,

@@ -50,7 +50,9 @@ import type {
   DecorItemId,
   DefenseFatigueKey,
   DefenseUpgradeId,
+  FloorId,
   GameState,
+  InspectTarget,
   InteriorDefenseKind,
   LightingTheme,
   ModuleId,
@@ -132,7 +134,12 @@ export interface HudCallbacks {
   onBuildTurret: () => ActionResult;
   onUpgradeDefense: (id: DefenseUpgradeId) => ActionResult;
   onRepair: (target: 'outer' | 'isolation' | string) => ActionResult;
+  onToggleOuterGate: () => ActionResult;
   onToggleIsolationGate: () => ActionResult;
+  onRideElevator: (floor: FloorId) => ActionResult;
+  onUseAirlock: () => ActionResult;
+  onRestAtCot: (fastForward: boolean) => ActionResult;
+  onMarkRockCell: (floor: UndergroundFloorId, col: number, mark: boolean) => ActionResult;
   onContinueEndless: () => void;
   onContinueRebirth: () => void;
   onRestartNew: () => void;
@@ -357,9 +364,21 @@ export class HudManager {
         this.modalMessage = '';
         this.cb.onOpenModal('brain', null);
         return;
+      } else if (action === 'open-workshop') {
+        this.modalMessage = '';
+        this.cb.onOpenModal('workshop', null);
+        return;
       } else if (action === 'open-mountains') {
         this.modalMessage = '';
         this.cb.onOpenModal('mountains', null);
+        return;
+      } else if (action === 'open-planner-dig') {
+        this.cb.onOpenModal(null, null);
+        this.cb.onSetPlannerTool('dig');
+        return;
+      } else if (action === 'open-planner-zone') {
+        this.cb.onOpenModal(null, null);
+        this.cb.onSetPlannerTool('zone');
         return;
       } else if (action === 'upgrade-room') res = this.cb.onUpgradeRoom(arg);
       else if (action === 'upgrade-interior') res = this.cb.onUpgradeInteriorDefense(arg);
@@ -401,7 +420,20 @@ export class HudManager {
       } else if (action === 'build-turret') res = this.cb.onBuildTurret();
       else if (action === 'upgrade-defense') res = this.cb.onUpgradeDefense(arg as DefenseUpgradeId);
       else if (action === 'repair') res = this.cb.onRepair(arg);
+      else if (action === 'toggle-outer') res = this.cb.onToggleOuterGate();
       else if (action === 'toggle-iso') res = this.cb.onToggleIsolationGate();
+      else if (action === 'ride-floor') {
+        res = this.cb.onRideElevator(arg as FloorId);
+        if (res.ok) {
+          this.cb.onOpenModal(null, null);
+          return;
+        }
+      } else if (action === 'use-airlock') res = this.cb.onUseAirlock();
+      else if (action === 'rest-cot') res = this.cb.onRestAtCot(arg === 'ff');
+      else if (action === 'mark-rock') {
+        const [floor, colStr, flag] = arg.split(':');
+        res = this.cb.onMarkRockCell(floor as UndergroundFloorId, Number(colStr), flag === '1');
+      }
       else if (action === 'endless') {
         this.cb.onContinueEndless();
         return;
@@ -805,7 +837,8 @@ export class HudManager {
       : 'none';
     const pz = this.cb.getPlannerState().pendingZone;
     const pzKey = pz ? `${pz.floor}:${pz.colStart}:${pz.colEnd}` : '';
-    const modalKey = `${state.activeModal}:${state.gameOverReason ?? ''}:${state.activeBuildSlotId ?? ''}:${pzKey}:${this.modalMessage}:${this.saveDraft.length}:${achCount}:${mtEvKey}:${state.stats?.totalZombiesKilled ?? 0}:${state.stats?.trainsDispatched ?? 0}:${state.stats?.superweaponsFired ?? 0}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${Math.floor(state.resources.gold)}:${Math.floor(state.resources.ammo)}:${Math.floor(state.player.stamina)}:${floorsKey}:${excModsKey}:${slotsKey}:${defFatKey}:${intDefKey}:${decorKey}:${intelKey}:${survKey}:${botsKey}:${mtKey}:${state.shelter.mountainWidthTier ?? 1}:${state.shelter.deepStrataTier ?? 0}:${state.shelter.botHubLevel ?? 1}:${(state.shelter.plannedZones ?? []).length}:${Boolean(state.shelter.mountainFortressMigrated)}:${state.shelter.turretBuilt}:${state.shelter.turretLevel}:${state.shelter.outerGateLevel}:${state.shelter.isolationGateLevel}:${state.shelter.shockGridLevel}:${state.shelter.rooftopLaserLevel}:${state.shelter.droneLevel}:${state.tech.modules.aerial_defense}:${state.tech.modules.turret_isolation}:${state.tech.modules.mountain_vein}:${Boolean(state.tech.modules.quantum_shield)}:${Boolean(state.tech.modules.orbital_relay)}:${state.shelter.isolationGateOpen}:${state.weather?.kind ?? 'clear'}`;
+    const inspectKey = JSON.stringify(state.activeInspectTarget ?? null);
+    const modalKey = `${state.activeModal}:${inspectKey}:${state.gameOverReason ?? ''}:${state.activeBuildSlotId ?? ''}:${pzKey}:${this.modalMessage}:${this.saveDraft.length}:${achCount}:${mtEvKey}:${state.stats?.totalZombiesKilled ?? 0}:${state.stats?.trainsDispatched ?? 0}:${state.stats?.superweaponsFired ?? 0}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${Math.floor(state.resources.gold)}:${Math.floor(state.resources.ammo)}:${Math.floor(state.player.stamina)}:${floorsKey}:${excModsKey}:${slotsKey}:${defFatKey}:${intDefKey}:${decorKey}:${intelKey}:${survKey}:${botsKey}:${mtKey}:${state.shelter.mountainWidthTier ?? 1}:${state.shelter.deepStrataTier ?? 0}:${state.shelter.botHubLevel ?? 1}:${(state.shelter.plannedZones ?? []).length}:${Boolean(state.shelter.mountainFortressMigrated)}:${state.shelter.turretBuilt}:${state.shelter.turretLevel}:${state.shelter.outerGateLevel}:${state.shelter.isolationGateLevel}:${state.shelter.shockGridLevel}:${state.shelter.rooftopLaserLevel}:${state.shelter.droneLevel}:${state.tech.modules.aerial_defense}:${state.tech.modules.turret_isolation}:${state.tech.modules.mountain_vein}:${Boolean(state.tech.modules.quantum_shield)}:${Boolean(state.tech.modules.orbital_relay)}:${state.shelter.isolationGateOpen}:${state.shelter.outerGateOpen}:${state.shelter.outerGateBreached}:${Math.round(state.shelter.outerGateHp)}:${Math.round(state.shelter.isolationGateHp)}:${state.weather?.kind ?? 'clear'}:${state.zombies.length}:${(state.raiders ?? []).length}`;
     if (modalKey === this.lastModalKey) return;
     this.lastModalKey = modalKey;
 
@@ -819,6 +852,8 @@ export class HudManager {
       this.elModalCard.innerHTML = this.buildWorkshopHtml(state);
     } else if (state.activeModal === 'mountains') {
       this.elModalCard.innerHTML = this.buildMountainsHtml(state);
+    } else if (state.activeModal === 'inspect') {
+      this.elModalCard.innerHTML = this.buildInspectHtml(state);
     } else if (state.activeModal === 'victory') {
       this.elModalCard.innerHTML = this.buildVictoryHtml(state);
     } else if (state.activeModal === 'gameover') {
@@ -1557,6 +1592,341 @@ export class HudManager {
         <div class="cards-grid">${cardsHtml}</div>
       </div>
     `;
+  }
+
+  private wrapInspectModal(title: string, bodyHtml: string, extraTopBtns = ''): string {
+    return `
+      <div class="modal-head">
+        <h2>${title}</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${extraTopBtns}
+          <button class="btn" data-action="close-modal">关闭 [Esc]</button>
+        </div>
+      </div>
+      <div class="modal-msg">${this.modalMessage}</div>
+      <div class="modal-section">${bodyHtml}</div>
+    `;
+  }
+
+  private buildInspectHtml(state: GameState): string {
+    const t: InspectTarget | null | undefined = state.activeInspectTarget;
+    if (!t) {
+      return this.wrapInspectModal('设备检查', '<p style="color:#94a3b8;">未选中任何设备或区域。</p>');
+    }
+
+    if (t.kind === 'outer_gate') {
+      const lvl = state.shelter.outerGateLevel ?? 1;
+      const def = DEFENSE_TIERS.outer_gate;
+      const maxed = lvl >= def.maxLevel;
+      const nextCost = maxed ? '已满级' : formatCost(def.costs[lvl + 1]);
+      const st = state.shelter.outerGateBreached ? '❌ 已击穿失守' : state.shelter.outerGateOpen ? '⚠ 开启通行中' : '🛡 已落锁密封';
+      return this.wrapInspectModal(
+        `🛡 防爆外闸 · ${def.names[lvl]} (Lv.${lvl}/${def.maxLevel})`,
+        `<div class="card-item">
+          <div><strong>状态：${st}</strong><p>当前耐久 ${Math.round(state.shelter.outerGateHp)} / ${state.shelter.outerGateMaxHp} · 下一级：${maxed ? '最高复合抗爆装甲' : `耐久 ${def.maxHp[lvl + 1]}`}</p></div>
+          <div class="card-cost">升级需：${nextCost} · 抢修需：废料 ${state.shelter.outerGateBreached ? 14 : 8} (工坊7折)</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn ${maxed ? 'btn-ghost' : 'btn-cyan'}" data-action="upgrade-defense" data-arg="outer_gate" ${maxed ? 'disabled' : ''}>${maxed ? '已满级' : `⬆ 升级至 Lv.${lvl + 1}`}</button>
+            <button class="btn btn-amber" data-action="repair" data-arg="outer">🔧 抢修外闸</button>
+            <button class="btn btn-cyan" data-action="toggle-outer">${state.shelter.outerGateOpen ? '落下防爆外闸' : '开启防爆外闸（窗口期）'}</button>
+          </div>
+        </div>`,
+        '<button class="btn btn-amber" data-action="open-workshop">打开工坊总控</button>',
+      );
+    }
+
+    if (t.kind === 'isolation_gate') {
+      const lvl = state.shelter.isolationGateLevel ?? 1;
+      const def = DEFENSE_TIERS.isolation_gate;
+      const maxed = lvl >= def.maxLevel;
+      const nextCost = maxed ? '已满级' : formatCost(def.costs[lvl + 1]);
+      return this.wrapInspectModal(
+        `🚧 0F 内部密封隔离闸 · ${def.names[lvl]} (Lv.${lvl}/${def.maxLevel})`,
+        `<div class="card-item">
+          <div><strong>状态：${state.shelter.isolationGateOpen ? '开启通行中' : '🔒 已锁闭（左侧缓冲区独立封锁）'}</strong><p>耐久 ${Math.round(state.shelter.isolationGateHp)} / ${state.shelter.isolationGateMaxHp} · 突破外门后可将尸潮锁在门廊内消耗。</p></div>
+          <div class="card-cost">升级需：${nextCost} · 修缮需：废料 10</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn ${maxed ? 'btn-ghost' : 'btn-cyan'}" data-action="upgrade-defense" data-arg="isolation_gate" ${maxed ? 'disabled' : ''}>${maxed ? '已满级' : `⬆ 升级至 Lv.${lvl + 1}`}</button>
+            <button class="btn btn-cyan" data-action="toggle-iso">${state.shelter.isolationGateOpen ? '落下内部隔离闸' : '开启内部隔离闸'}</button>
+            <button class="btn btn-amber" data-action="repair" data-arg="isolation">🔧 修缮隔离闸</button>
+          </div>
+        </div>`,
+        '<button class="btn btn-amber" data-action="open-workshop">打开工坊总控</button>',
+      );
+    }
+
+    if (t.kind === 'turret' || t.kind === 'shock_grid' || t.kind === 'rooftop_laser' || t.kind === 'drone') {
+      const mapCfg = {
+        turret: {
+          lvl: Math.max(state.shelter.turretLevel ?? 0, state.shelter.turretBuilt ? 1 : 0),
+          def: DEFENSE_TIERS.turret,
+          req: state.tech.modules.turret_isolation,
+          reqName: '自动炮塔与隔离闸权限',
+          icon: '🔫',
+          title: '0F 自动机枪炮塔',
+          stat: (l: number) =>
+            l > 0 ? `射程 ${DEFENSE_TIERS.turret.range[l]} · 伤害 ${DEFENSE_TIERS.turret.dmg[l]} · 功耗 ${DEFENSE_TIERS.turret.powerW[l]}W` : '尚未部署（消耗通用弹药自动截击外敌）',
+        },
+        shock_grid: {
+          lvl: state.shelter.shockGridLevel ?? 0,
+          def: DEFENSE_TIERS.shock_grid,
+          req: true,
+          reqName: '',
+          icon: '⚡',
+          title: '门外高压阻离电网',
+          stat: (l: number) =>
+            l > 0 ? `电击伤害 ${DEFENSE_TIERS.shock_grid.dmg[l]} · 功耗 ${DEFENSE_TIERS.shock_grid.powerW[l]}W${l >= 3 ? ' · 声波击退在线' : ''}` : '尚未部署（门外通电阻击与迟滞尸群）',
+        },
+        rooftop_laser: {
+          lvl: state.shelter.rooftopLaserLevel ?? 0,
+          def: DEFENSE_TIERS.rooftop_laser,
+          req: state.tech.modules.aerial_defense,
+          reqName: '房顶激光炮与无人机中枢',
+          icon: '🔆',
+          title: '房顶定向高能激光炮',
+          stat: (l: number) =>
+            l > 0 ? `穿甲伤害 ${DEFENSE_TIERS.rooftop_laser.dmg[l]} · 射程 ${DEFENSE_TIERS.rooftop_laser.range[l]} · 功耗 ${DEFENSE_TIERS.rooftop_laser.powerW[l]}W` : '尚未部署（无视护甲无需弹药）',
+        },
+        drone: {
+          lvl: state.shelter.droneLevel ?? 0,
+          def: DEFENSE_TIERS.drone,
+          req: state.tech.modules.aerial_defense,
+          reqName: '房顶激光炮与无人机中枢',
+          icon: '🛸',
+          title: '巡逻侦察攻击无人机',
+          stat: (l: number) =>
+            l > 0
+              ? `巡逻 ${DEFENSE_TIERS.drone.patrolRange[l]} · 标记易伤 +${Math.round(DEFENSE_TIERS.drone.scanBonus[l] * 100)}% · 锁定 ${state.shelter.drone?.scannedIds?.length ?? 0} 目标`
+              : '尚未部署（巡逻扫描易伤 + 自主点射）',
+        },
+      }[t.kind];
+      const maxed = mapCfg.lvl >= mapCfg.def.maxLevel;
+      const fat = Math.round(state.shelter.defenseFatigue?.[t.kind] ?? 0);
+      const eff = Math.round(getFacilityEfficiency(fat) * 100);
+      const costText = !mapCfg.req
+        ? `需先在智脑解锁【${mapCfg.reqName}】`
+        : maxed
+          ? '已升至满级'
+          : `下一级需：${formatCost(mapCfg.def.costs[mapCfg.lvl + 1])}`;
+      return this.wrapInspectModal(
+        `${mapCfg.icon} ${mapCfg.title} · ${mapCfg.def.names[mapCfg.lvl]} (Lv.${mapCfg.lvl}/${mapCfg.def.maxLevel})`,
+        `<div class="card-item">
+          <div><strong>${mapCfg.stat(mapCfg.lvl)}</strong><p>设备疲劳 ${fat}% · 当前战力效率 ${eff}%${t.kind === 'turret' ? ` · 库存弹药 ${Math.floor(state.resources.ammo)}` : ''}</p></div>
+          <div class="card-cost">${costText}</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn ${maxed || !mapCfg.req ? 'btn-ghost' : 'btn-cyan'}" data-action="upgrade-defense" data-arg="${t.kind}" ${maxed || !mapCfg.req ? 'disabled' : ''}>${!mapCfg.req ? '未解锁前置' : maxed ? '已满级' : mapCfg.lvl === 0 ? '建造部署' : `⬆ 升级 Lv.${mapCfg.lvl + 1}`}</button>
+            ${mapCfg.lvl > 0 ? `<button class="btn btn-amber" data-action="maintain-defense" data-arg="${t.kind}" ${fat < 1 ? 'disabled' : ''}>🔧 亲自维护 (${fat}%→0%)</button>` : ''}
+            ${t.kind === 'turret' ? '<button class="btn btn-ghost" data-action="craft-supply" data-arg="ammo">压制通用弹药 (废料6)</button>' : ''}
+          </div>
+        </div>`,
+        '<button class="btn btn-amber" data-action="open-workshop">打开工坊总控</button>',
+      );
+    }
+
+    if (t.kind === 'trap') {
+      const trap = state.shelter.traps.find((tr) => tr.id === t.id);
+      if (!trap) return this.wrapInspectModal('外围陷阱位', '<p>未找到该防御点位。</p>');
+      const isEmpty = !trap.kind || trap.hp <= 0;
+      const name = trap.kind === 'barricade' ? '加固拒马' : trap.kind === 'wire_trap' ? '铁丝捕兽陷阱' : '空置外围工事位';
+      return this.wrapInspectModal(
+        `🪝 外围防御工事 · ${trap.id} (${name})`,
+        `<div class="card-item">
+          <div><strong>状态：${isEmpty ? '空置/已损毁' : `耐久 ${Math.round(trap.hp)} / ${trap.maxHp}`}</strong><p>拦截冲击防爆门的丧尸并造成反伤或减速，最多可同时部署 2 处外围工事。</p></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            ${!isEmpty && trap.hp < trap.maxHp ? `<button class="btn btn-amber" data-action="repair" data-arg="${trap.id}">🔧 修缮回满 (废料5)</button>` : ''}
+            <button class="btn btn-cyan" data-action="craft-supply" data-arg="barricade">部署加固拒马 (废料10)</button>
+            <button class="btn btn-cyan" data-action="craft-supply" data-arg="wire_trap">部署铁丝捕兽网 (废料12 电子1)</button>
+          </div>
+        </div>`,
+        '<button class="btn btn-amber" data-action="open-workshop">打开工坊总控</button>',
+      );
+    }
+
+    if (t.kind === 'interior_def') {
+      const slot = (state.shelter.interiorDefenses ?? []).find((d) => d.id === t.id);
+      if (!slot) return this.wrapInspectModal('室内防线点位', '<p>未找到该室内点位。</p>');
+      const zone = slot.x < WORLD.ISOLATION_GATE_X ? '左侧缓冲区' : '右侧核心防区';
+      if (!slot.kind) {
+        const btns = (Object.values(INTERIOR_DEFENSES) as Array<(typeof INTERIOR_DEFENSES)[InteriorDefenseKind]>)
+          .map((def) => `<button class="btn btn-cyan" data-action="deploy-interior" data-arg="${slot.id}:${def.id}">${def.name} (${formatCost(def.cost)})</button>`)
+          .join('');
+        return this.wrapInspectModal(
+          `🎯 0F 室内纵深防线 · ${slot.id} (${zone})`,
+          `<div class="card-item"><div><strong>当前空置槽位</strong><p>当外门突破时自动阻截或击退闯入避难所的丧尸与掠夺者。</p></div><div style="display:flex;gap:8px;flex-wrap:wrap;">${btns}</div></div>`,
+        );
+      }
+      const def = INTERIOR_DEFENSES[slot.kind];
+      const lvl = Math.max(1, Math.min(3, slot.level ?? 1));
+      const mult = INTERIOR_DEFENSE_LEVEL_MULTS[lvl] ?? 1;
+      const fat = Math.round(slot.fatigue ?? 0);
+      const effPct = Math.round(getFacilityEfficiency(fat) * 100);
+      const upCost = lvl < 3 ? formatCost(getInteriorDefenseUpgradeCost(slot.kind, lvl + 1)) : '已满级';
+      return this.wrapInspectModal(
+        `🎯 ${slot.id} · ${def.name} Lv.${lvl}/3（${zone}）`,
+        `<div class="card-item">
+          <div><strong>战力/耐久倍率 ${Math.round(mult * 100)}%</strong><p>${def.desc} · 功耗 ${def.powerW}W</p></div>
+          <div class="card-cost">耐久 ${Math.round(slot.hp)}/${slot.maxHp} · 疲劳 ${fat}% (效率 ${effPct}%)</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn ${lvl >= 3 ? 'btn-ghost' : 'btn-cyan'}" data-action="upgrade-interior" data-arg="${slot.id}" ${lvl >= 3 ? 'disabled' : ''}>${lvl >= 3 ? '已满级 Lv.3' : `⬆ 升级 Lv.${lvl + 1} (${upCost})`}</button>
+            <button class="btn btn-amber" data-action="repair-interior" data-arg="${slot.id}" ${slot.hp >= slot.maxHp && fat < 1 ? 'disabled' : ''}>🔧 修缮维护</button>
+            <button class="btn btn-danger" data-action="dismantle-interior" data-arg="${slot.id}">拆除返50%</button>
+          </div>
+        </div>`,
+      );
+    }
+
+    if (t.kind === 'airlock') {
+      const spraying = state.player.airlockTimer > 0;
+      return this.wrapInspectModal(
+        '💨 0F 负压消毒缓冲舱',
+        `<div class="card-item">
+          <div><strong>状态：${state.shelter.blackout ? '⚡ 断电离线' : spraying ? '正在喷淋消杀...' : '待命就绪'}</strong><p>角色当前压力值 ${Math.round(state.player.stress)}%，触发风淋可立即清除污染孢子与疲惫焦躁情绪（每日首次返回大幅降压）。</p></div>
+          <button class="btn btn-cyan" data-action="use-airlock" ${state.shelter.blackout ? 'disabled' : ''}>💨 立刻启动高压消毒喷淋</button>
+        </div>`,
+      );
+    }
+
+    if (t.kind === 'elevator') {
+      const floors: FloorId[] = ['0F', ...getActiveUndergroundFloors(state)];
+      const floorBtns = floors
+        .map((f) => {
+          const cur = state.player.floor === f;
+          const unlocked =
+            f === '0F' ||
+            state.shelter.unlockedFloors[f] ||
+            (state.shelter.rockGrid ?? []).some((c) => c.floor === f && c.state === 'dug');
+          const roomCount = state.shelter.slots.filter((s) => s.floor === f && s.room).length;
+          return `<button class="btn ${cur ? 'btn-amber' : unlocked ? 'btn-cyan' : 'btn-ghost'}" data-action="ride-floor" data-arg="${f}" ${!unlocked || cur ? 'disabled' : ''}>${f}${cur ? '（当前）' : !unlocked ? '（未掘进）' : roomCount > 0 ? ` · ${roomCount}设施` : ' · 已连通'}</button>`;
+        })
+        .join('');
+      return this.wrapInspectModal(
+        `🛗 避难所垂直重型升降梯（当前：${state.player.floor} 层）`,
+        `<div class="card-item"><div><strong>选择目标楼层直达</strong><p>点击楼层将自动乘梯垂直前往对应地下作业层（也可使用 [W/S] 手动升降）。</p></div><div style="display:flex;gap:8px;flex-wrap:wrap;">${floorBtns}</div></div>`,
+      );
+    }
+
+    if (t.kind === 'monitor') {
+      const m = computeShelterMetrics(state);
+      const alert = computeIntruderAlert(state);
+      const dl = computeDaylightState(state);
+      const wMeta = WEATHER_META[state.weather?.kind ?? 'clear'];
+      const extZombies = state.zombies.filter((z) => z.hp > 0 && z.x < 0).length;
+      const inZombies = state.zombies.filter((z) => z.hp > 0 && z.x >= 0).length;
+      const raiders = (state.raiders ?? []).filter((r) => r.hp > 0).length;
+      const waterDays = Number.isFinite(m.netDaysWater) ? `${m.netDaysWater.toFixed(1)} 天` : '自给自足';
+      const foodDays = Number.isFinite(m.netDaysFood) ? `${m.netDaysFood.toFixed(1)} 天` : '自给自足';
+      return this.wrapInspectModal(
+        '🖥 0F 战术安全监控墙总览',
+        `<div class="cards-grid">
+          <div class="card-item"><strong>⚡ 能源与循环指标</strong><p>供电负载 ${m.powerLoad} / ${m.powerCapacity} W${state.shelter.blackout ? '（已停电！）' : ''} · 电池 ${Math.round(state.shelter.batteryWh)}/${state.shelter.batteryMaxWh}Wh<br/>通风供给 ${m.ventLoad} / ${m.ventCapacity} · 空气质量 ${Math.round(state.shelter.airQuality)}%</p></div>
+          <div class="card-item"><strong>🍞 生存储备推演</strong><p>净水 ${state.resources.water.toFixed(1)}（预计 ${waterDays}）<br/>食物 ${state.resources.food.toFixed(1)}（预计 ${foodDays}）</p></div>
+          <div class="card-item"><strong>🚨 外围敌情与气象</strong><p>状态：${alert.message || '全避难所封闭安全'}<br/>${dl.icon} ${dl.label} · ${wMeta.icon}${wMeta.label} · 门外丧尸 ${extZombies} · 室内 ${inZombies} · 掠夺者 ${raiders}</p></div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+          <button class="btn btn-amber" data-action="open-workshop">⚙ 工坊与防线总控</button>
+          <button class="btn btn-cyan" data-action="open-brain">🧠 打开智脑台</button>
+          <button class="btn btn-cyan" data-action="open-mountains">🗺 跨山隧道网络</button>
+          <button class="btn btn-amber" data-action="maintain-all">🔧 亲自维护全部疲劳设施</button>
+        </div>`,
+      );
+    }
+
+    if (t.kind === 'cot') {
+      return this.wrapInspectModal(
+        '🛏 0F 战备休息床',
+        `<div class="card-item">
+          <div><strong>体力 ${Math.round(state.player.stamina)}/${state.player.maxStamina} · 心理压力 ${Math.round(state.player.stress)}%</strong><p>小憩可立刻补满体力并降低 25% 心理压力；封闭/初检期间可直接开启 8x 时间推演。</p></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-cyan" data-action="rest-cot" data-arg="rest">💤 立刻小憩恢复</button>
+            <button class="btn btn-amber" data-action="rest-cot" data-arg="ff" ${state.phase !== 'closed' && state.phase !== 'prep' ? 'disabled' : ''}>⏩ 休息并开启 8x 推演</button>
+          </div>
+        </div>`,
+      );
+    }
+
+    if (t.kind === 'decor') {
+      const item = DECOR_ITEMS[t.id];
+      const curTheme = state.shelter.decor?.lightingTheme ?? 'tactical';
+      const themeBtns: Array<{ id: LightingTheme; label: string }> = [
+        { id: 'tactical', label: '💡 冷青战术' },
+        { id: 'warm_home', label: '🧡 暖橘归家' },
+        { id: 'emerald_bio', label: '💚 柔绿微光' },
+      ];
+      return this.wrapInspectModal(
+        `🏡 避难所软装 · ${item.name}`,
+        `<div class="card-item">
+          <div><strong>温馨生活设施已启用</strong><p>${item.desc}</p></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">${themeBtns.map((b) => `<button class="btn ${curTheme === b.id ? 'btn-cyan' : 'btn-ghost'}" data-action="set-lighting" data-arg="${b.id}">${b.label}</button>`).join('')}</div>
+        </div>`,
+      );
+    }
+
+    if (t.kind === 'rock_cell') {
+      const cell = (state.shelter.rockGrid ?? []).find((c) => c.floor === t.floor && c.col === t.col);
+      const stMap = { solid: '未掘进原生岩层', marked: '⛏ 已标记等待工程机器人掘进', dug: '已掘进巷道（可框选规划建房）' } as const;
+      const oreMap = { stone: '普通花岗岩', scrap_vein: '金属废料矿脉 (+废料)', crystal_vein: '能量晶核矿脉 (+晶核)', rare_vein: '稀有战略晶脉 (+高阶残骸)' } as const;
+      const st = cell?.state ?? 'solid';
+      const ore = cell?.oreType ?? 'stone';
+      return this.wrapInspectModal(
+        `⛏ 地下岩层单元 · ${t.floor} 第 ${t.col + 1} 格`,
+        `<div class="card-item">
+          <div><strong>${stMap[st]} · 矿脉属性：${oreMap[ore]}</strong><p>岩层硬度耐久 ${Math.round(cell?.hp ?? 100)} / ${cell?.maxHp ?? 100} · 掘通产出：废料 ${cell?.yieldScrap ?? 8}</p></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            ${st === 'solid' ? `<button class="btn btn-amber" data-action="mark-rock" data-arg="${t.floor}:${t.col}:1">⛏ 标记此格挖掘</button>` : ''}
+            ${st === 'marked' ? `<button class="btn btn-ghost" data-action="mark-rock" data-arg="${t.floor}:${t.col}:0">取消挖掘标记</button>` : ''}
+            <button class="btn btn-cyan" data-action="open-planner-dig">进入批量框选掘进模式 [G]</button>
+            ${st === 'dug' ? '<button class="btn btn-amber" data-action="open-planner-zone">进入区域建房模式</button>' : ''}
+          </div>
+        </div>`,
+      );
+    }
+
+    if (t.kind === 'mountain_tunnel') {
+      const def = MOUNTAIN_RANGES[t.id];
+      const node = (state.shelter.mountains ?? []).find((m) => m.id === t.id);
+      const status = node?.status ?? 'undiscovered';
+      const tLvl = node?.tunnelLevel ?? 1;
+      const cd = Math.ceil(node?.dispatchCd ?? 0);
+      return this.wrapInspectModal(
+        `🚇 跨山地下隧道 · ${def.name}`,
+        `<div class="card-item">
+          <div><strong>${def.subtitle}</strong><p>${def.desc}<br/>当前状态：${status === 'connected' ? `已连通（隧道 Lv.${tLvl}${node?.outpostBuilt ? ' · 前哨站在线' : ''}）` : status === 'tunneling' ? `正在向相邻山脉掘进（${Math.round(node?.tunnelProgress ?? 0)}%）` : `尚未勘探掘进（需：${formatCost(def.tunnelCost)}）`}</p></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            ${status === 'undiscovered' ? `<button class="btn btn-amber" data-action="start-tunnel" data-arg="${t.id}">⛏ 启动跨山隧道掘进</button>` : ''}
+            ${status === 'connected' && tLvl < 3 ? `<button class="btn btn-cyan" data-action="upgrade-tunnel" data-arg="${t.id}">⬆ 升级隧道至 Lv.${tLvl + 1}</button>` : ''}
+            ${status === 'connected' && !node?.outpostBuilt ? `<button class="btn btn-amber" data-action="build-outpost" data-arg="${t.id}">🏗 建造前哨站</button>` : ''}
+            ${status === 'connected' && node?.outpostBuilt ? `<button class="btn ${cd > 0 ? 'btn-ghost' : 'btn-amber'}" data-action="dispatch-train" data-arg="${t.id}" ${cd > 0 ? 'disabled' : ''}>${cd > 0 ? `🚄 专列冷却中 (${cd}s)` : '🚄 调度磁浮补给专列'}</button>` : ''}
+            <button class="btn btn-cyan" data-action="open-mountains">🗺 打开全山系战略总图 [M]</button>
+          </div>
+        </div>`,
+      );
+    }
+
+    if (t.kind === 'loot_node') {
+      const node = state.lootNodes.find((n) => n.id === t.id);
+      if (!node) return this.wrapInspectModal('外部搜刮点', '<p>该探索点当前不可用。</p>');
+      return this.wrapInspectModal(
+        `📦 外部探索点 · ${node.label}`,
+        `<div class="card-item"><div><strong>${node.lootedThisWindow ? '本轮窗口期已搜空' : '可探索物资储备完整'}（距离 ${Math.round(Math.abs(state.player.x - node.x))}m）</strong><p>${node.isExpedition ? '★ 支线高危据点：掉落稀有高阶残骸与大量晶核。' : '常规废墟搜刮点：外出探索时靠近按住 [E] 即可搜集。'}<br/>预期掉落：${formatCost(node.table)}</p></div></div>`,
+      );
+    }
+
+    // exterior_zone
+    const zoneInfo = {
+      near: { name: '近郊废墟区 (0 ~ -820m)', risk: '低-中危', desc: '紧邻避难所门廊，主要出没白阶/绿阶游荡丧尸，适合初期补充净水与金属废料。' },
+      blocks: { name: '废墟街区 (-820 ~ -1620m)', risk: '中-高危', desc: '废弃街道与商铺遗存区，伴随疾跑者与喷酸丧尸，掠夺者亦常在此处巡逻。' },
+      hazard: { name: '高危污染区 (-1620 ~ -2400m)', risk: '极危核心', desc: '深处军事据点与生化研究所所在区域，重甲、嘶吼者与领主级威胁密集出没。' },
+    }[t.zone];
+    const zoneZombies = state.zombies.filter((z) => {
+      if (z.hp <= 0 || z.x >= 0) return false;
+      if (t.zone === 'near') return z.x >= -820;
+      if (t.zone === 'blocks') return z.x < -820 && z.x >= -1620;
+      return z.x < -1620;
+    }).length;
+    return this.wrapInspectModal(
+      `🏚 外部废土区域 · ${zoneInfo.name}`,
+      `<div class="card-item"><div><strong>危险等级：${zoneInfo.risk} · 当前探测活跃丧尸：${zoneZombies} 只</strong><p>${zoneInfo.desc}</p></div><button class="btn btn-amber" data-action="open-workshop">查看防线与装备准备</button></div>`,
+    );
   }
 
   private buildVictoryHtml(state: GameState): string {

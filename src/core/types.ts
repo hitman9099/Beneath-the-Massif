@@ -3,7 +3,34 @@ export type FloorId = '0F' | UndergroundFloorId;
 
 export type Phase = 'prep' | 'window' | 'closed' | 'locked_out';
 
-export type ModalId = 'brain' | 'build' | 'workshop' | 'mountains' | 'victory' | 'gameover' | null;
+export type ModalId =
+  | 'brain'
+  | 'build'
+  | 'workshop'
+  | 'mountains'
+  | 'inspect'
+  | 'victory'
+  | 'gameover'
+  | null;
+
+export type InspectTarget =
+  | { kind: 'outer_gate' }
+  | { kind: 'isolation_gate' }
+  | { kind: 'turret' }
+  | { kind: 'shock_grid' }
+  | { kind: 'rooftop_laser' }
+  | { kind: 'drone' }
+  | { kind: 'trap'; id: string }
+  | { kind: 'interior_def'; id: string }
+  | { kind: 'airlock' }
+  | { kind: 'elevator' }
+  | { kind: 'monitor' }
+  | { kind: 'cot' }
+  | { kind: 'decor'; id: DecorItemId }
+  | { kind: 'rock_cell'; floor: UndergroundFloorId; col: number }
+  | { kind: 'mountain_tunnel'; id: MountainId }
+  | { kind: 'loot_node'; id: string }
+  | { kind: 'exterior_zone'; zone: 'near' | 'blocks' | 'hazard' };
 
 export type ResourceKey =
   | 'food'
@@ -294,6 +321,7 @@ export interface Projectile {
   id: number;
   owner: 'player' | 'turret' | 'enemy';
   weapon: WeaponId;
+  floor?: FloorId;
   x: number;
   y: number;
   vx: number;
@@ -503,6 +531,7 @@ export interface GameState {
   hordeWarning: boolean;
   activeModal: ModalId;
   activeBuildSlotId: string | null;
+  activeInspectTarget?: InspectTarget | null;
   resources: Resources;
   bag: Resources;
   player: PlayerState;
