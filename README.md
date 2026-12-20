@@ -1,94 +1,125 @@
-# 《重生智脑：深山堡垒》
+# 《岩层之下》 · Beneath the Massif
 
-2.5D 横版地下剖面一镜到底末世生存与限时搜打撤游戏（Milestone 1 可玩版）。
+> **外面是必死的无序末世，防爆闸门一落即是深山可控安全域。**  
+> 一款基于 **Three.js WebGL2 PBR 地下剖面一镜到底引擎** 的末世生存、地下掘进建造与限时搜打撤游戏。
+
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Three.js](https://img.shields.io/badge/Three.js-0.187_WebGL2_PBR-000000?logo=threedotjs&logoColor=white)](https://threejs.org/)
+[![Vite](https://img.shields.io/badge/Vite-6.x-646CFF?logo=vite&logoColor=white)](https://vite.dev/)
+[![Tests](https://img.shields.io/badge/Vitest-19_files_%2F_83_passed-6E9F18?logo=vitest&logoColor=white)](#-本地运行与测试)
+
+---
+
+## 游戏实机截图 Showcase
+
+### 0F 地面警戒层与废料解析智脑台
+![0F Command Deck Close-up](docs/screenshots/indoor-command.png)
+
+### Boss 尸潮攻门与 B1–B2 地下剖面设施
+![Boss Siege & Underground Cutaway](docs/screenshots/boss-siege.png)
+
+### 限时窗口废土探索与幸存者救援
+![Wasteland Expedition](docs/screenshots/outdoor-expedition.png)
+
+---
+
+## 核心玩法特色
+
+### 1. 「安全封闭期 × 限时探索窗口」双段生存节奏
+- **安全封闭期（基地主场）**：外闸液压落锁，隔绝地表尸潮与暴雨暴雪。在避难所内看雷达监控、向地下掘进矿脉、规划设施布局、操作智脑台解析废料、生产水粮与弹药、让获救幸存者进驻维护。
+- **限时探索窗口（高压搜打撤）**：丧尸活跃间隙开启短暂探索倒计时，出门清理变异丧尸、救援野外幸存者、搜刮废墟与军事补给点并抢在闭闸前撤回；若超时死在门外，触发**智脑重生回溯**（保留基地与科技，清空当次未入库背包物资），强化「回家才安全」的反差体验。
+- **分区隔离机制**：即使防爆外闸被高阶尸潮攻破，也可拉下内部隔离闸放弃外区，守住地下核心生活与能源舱室；支持防线/设备点击直查配置。
+
+### 2. 废料解析智脑（AI Brain Console）
+- **战斗技能树**：耐力强化、伤口自愈、毒素抗性、高阶丧尸弱点识别、快速换弹等被动与主动成长。
+- **5 阶武器蓝图与工坊制造**：`旧式手枪` → `静音连发弩` → `泵动霰弹枪` → `穿甲脉冲步枪` → `电磁穿透轨道炮`，配合精细枪口坐标对齐与不同噪声半径。
+- **避难所权限模块 & 情报图鉴**：解锁地下 B1–B7 掘进深度、监控预警、防线蓝图与变异丧尸情报解析。
+
+### 3. 地下城守护者式掘进、B1–B7 分层与跨山脉网络
+- **框选掘进与自由建房**：按 `G` 进入规划模式，左键拖拽框选实心花岗岩/深层玄武岩脉，派遣 **MK 履带掘进机器人**自动采掘稀缺矿脉（废料/晶核/高阶残骸）与维护疲劳设备，或一键套用 `B1–B7` 楼层模板。
+- **18 种功能舱室**：涵盖 `分类大仓库`、`净水循环室`、`废料分拣台`、`武器工坊`、`水培种植舱`、`食用菌培育`、`发电机组`、`储能电池组`、`空气过滤核心`、`生活休息舱`、`水产养殖箱`、`地热反应堆`、`超级电容阵`、`辐射净洗室`、`战地医疗舱`、`智脑超算阵列`、`战备军械库` 等，供电、疲劳、产水产粮与安全指标全程可视化。
+- **向深山扩展与跨山隧道**：扩展山体宽度/深度并完成深山主堡垒迁移，掘进**跨山脉隧道**建立外山前哨站与调度磁浮补给专列。
+
+### 4. 多维立体防线与三方末世生态
+- **防线矩阵**：可升级防爆外闸 & 内部隔离闸、拒马/铁丝网外围陷阱、0F 自动机枪炮塔、门外高压电弧电网、房顶定向激光炮、空中侦察打击无人机、地下纵深内防（自动哨戒机枪、激光绊线、特斯拉线圈、防爆钢盾）、以及终极武器**天基轨道打击 `[O]`** 与 **EMP 电磁脉冲 `[P]`**。
+- **7 阶丧尸 + 人类掠夺者**：普通白阶、绿阶强化、疾跑者、喷酸腐蚀、重甲特警、召唤嘶吼者及周期性 Boss「深渊领主」；武装人类掠夺者会同时与丧尸交火形成真实三方生态。
+- **动态天气昼夜与双区空间音效**：破晓/白昼/黄昏/黑夜光影、暴雨乌云、暴雪积雪、会小概率劈中丧尸的多段云地闪电、多段滚雷；室内外低通滤波切换（`18000 / 320 / 150 Hz`）与两套 Web Audio 实时合成自适应背景音乐（「深山暖灯」与「末世倒计时」）。
+
+---
 
 ## 操作指南
 
-- **移动 / 冲刺**：`A` / `D` 左右移动，`Shift` 冲刺（消耗体力）
-- **地下升降梯**：在电梯井内（`0F / B1 / B2` 中部）按 `W` / `S` 上下楼层
-- **瞄准与战斗**：鼠标瞄准 + `左键` 射击，`R` 换弹，`Space` 近身推撞击退，`Q` 应急烟雾弹，`1`–`4` 切换已制造武器
-- **基地与搜刮**：`E` 交互（废墟搜刮、开关防爆外闸/内部隔离闸、操作智脑台、管理 B1/B2 房间槽位、床铺休息与 8x 快进），`B` 快捷打开智脑台，`滚轮` 缩放镜头（`0.55x`–`1.35x`）
+| 操作 | 按键 / 方式 | 说明 |
+|---|---|---|
+| 左右移动 / 冲刺 | `A` / `D`，`Shift` | 横向移动与消耗体力冲刺 |
+| 地下升降梯 | `W` / `S`（电梯井内） | 在 `0F` 与已掘进 `B1–B7` 楼层间垂直切换 |
+| 瞄准与射击 | 鼠标瞄准 + `左键` | 分层隔离弹道（地下开枪不会隔层误伤地表） |
+| 战术动作 | `R` 换弹 · `Space` 近身推撞 · `Q` 烟雾弹 | 击退贴脸丧尸并争取换弹窗口 |
+| 武器切换 | `1` – `5` | 切换手枪 / 连发弩 / 霰弹枪 / 脉冲步枪 / 轨道炮 |
+| 基地交互 | `E` 交互 · 鼠标直接点击建筑/设备 | 搜刮、救援、开关门闸、休整或查看设备面板 |
+| 系统面板 | `B` 智脑台 · `G` 掘进规划 · `M` 山脉网络 | 也可点击顶部 HUD 快捷入口 |
+| 超级武器 | `O` 轨道打击 · `P` EMP 脉冲 | 解锁对应权限后在基地外部或守夜时释放 |
+| 镜头缩放 | 鼠标 `滚轮`（规划模式下可用 `WASD`/方向键平移） | `0.55x` 全景地下剖面 ↔ `1.35x` 室内特写 |
+
+### 调试 URL 参数
+- `?new`：清空本地存档以全新状态开局
+- `?seed=N`：指定确定性随机种子（例如 `?new&seed=42`）
+- `?capture=1`：冻结自动 `requestAnimationFrame` 循环，在 `window` 上暴露 `__stepFrame(dt)` 与 `__getState()` 供自动化步进验收
+
+---
 
 ## 本地运行与测试
 
-```powershell
-cd d:\PROJECTS\AI\GAMES\GAME1\mountain-fortress
+```bash
+git clone https://github.com/hitman9099/Beneath-the-Massif.git
+cd Beneath-the-Massif
+
 npm install
-npm test        # Vitest 单元测试
-npm run build   # TypeScript 类型检查 + Vite 生产打包
-npm run dev     # 启动开发服务器（http://localhost:5173）
+npm test        # 运行全部 19 个 Vitest 测试文件（83 项单元测试）
+npm run build   # TypeScript 严格检查 (tsc --noEmit) + Vite 生产构建
+npm run dev     # 启动本地开发服务器 (http://localhost:5173)
 ```
 
-URL 调试参数：`?new`（重置存档）、`?seed=N`（固定随机种子）、`?capture=1`（冻结循环并挂载 `window.__stepFrame(dt)`）。
+---
 
-## Asset Manifest (`godogen_assets` 本地 RTX 3090 写实生成)
+## 项目结构
 
-| Name | Description | Size / Spec | Path | Cost |
-|---|---|---|---|---|
-| sprite_player | 写实战术幸存者主角侧视透明精灵 | 512x512 RGBA (90px display) | `public/assets/sprites/player.png` | local |
-| sprite_zombie_white | 写实白阶普通丧尸透明精灵 | 512x512 RGBA (90px display) | `public/assets/sprites/zombie_white.png` | local |
-| sprite_zombie_green | 写实绿阶强化丧尸透明精灵 | 512x512 RGBA (90px display) | `public/assets/sprites/zombie_green.png` | local |
-| sprite_zombie_runner | 写实变异疾跑者透明精灵 | 512x512 RGBA (85px display) | `public/assets/sprites/zombie_runner.png` | local |
-| sprite_zombie_heavy | 写实重甲与喷酸高阶丧尸透明精灵 | 512x512 RGBA (108px display) | `public/assets/sprites/zombie_heavy.png` | local |
-| sprite_zombie_boss | 写实深渊领主 Boss 透明精灵 | 512x512 RGBA (136px display) | `public/assets/sprites/zombie_boss.png` | local |
-| sprite_raider | 写实武装人类掠夺者透明精灵 | 512x512 RGBA (84px display) | `public/assets/sprites/raider.png` | local |
-| sprite_survivor | 写实获救/待援幸存者工程师精灵 | 512x512 RGBA (72px display) | `public/assets/sprites/survivor.png` | local |
-| sprite_brain_console | 写实地下废料解析智脑全息控制台 | 512x512 RGBA (112px display) | `public/assets/sprites/brain_console.png` | local |
-| sprite_turret | 写实 0F 自动机枪双管炮塔精灵 | 512x512 RGBA | `public/assets/sprites/turret.png` | local |
-| sprite_rooftop_laser | 写实房顶高能定向激光炮台精灵 | 512x512 RGBA | `public/assets/sprites/rooftop_laser.png` | local |
-| sprite_drone | 写实战术四旋翼侦察攻击无人机 | 512x512 RGBA | `public/assets/sprites/drone.png` | local |
-| sprite_shock_pylon | 写实门外高压电弧铁塔立柱精灵 | 512x512 RGBA | `public/assets/sprites/shock_pylon.png` | local |
-| sprite_generator | 写实地下重型柴油/地热发电机组 | 512x512 RGBA | `public/assets/sprites/generator.png` | local |
-| sprite_hydroponics | 写实地下立体水培植物工厂舱段 | 512x512 RGBA | `public/assets/sprites/hydroponics.png` | local |
-| sprite_bot | 写实履带式地下掘进维修机器人 | 512x512 RGBA | `public/assets/sprites/bot.png` | local |
-| sprite_blast_gate | 写实核防爆重型液压钢甲外闸门 | 512x512 RGBA | `public/assets/sprites/blast_gate.png` | local |
-| sprite_isolation_gate | 写实地下气密舷窗滑轨隔离防爆内门 | 512x512 RGBA | `public/assets/sprites/isolation_gate.png` | local |
-| sprite_airlock | 写实不锈钢负压消毒缓冲风淋舱 | 512x512 RGBA | `public/assets/sprites/airlock.png` | local |
-| sprite_elevator_cab | 写实重工业钢网井道升降梯轿厢 | 512x512 RGBA | `public/assets/sprites/elevator_cab.png` | local |
-| sprite_monitor_wall | 写实六联屏战术监控墙机柜 | 512x512 RGBA | `public/assets/sprites/monitor_wall.png` | local |
-| sprite_rest_cot | 写实军用钢架掩体战备休息床 | 512x512 RGBA | `public/assets/sprites/rest_cot.png` | local |
-| sprite_water_purifier | 写实反渗透净水加压罐与UV杀菌装置 | 512x512 RGBA | `public/assets/sprites/water_purifier.png` | local |
-| sprite_workshop | 写实重工业枪械台与CNC武器工坊 | 512x512 RGBA | `public/assets/sprites/workshop.png` | local |
-| sprite_warehouse | 写实重型工业钢货架与战备物资库 | 512x512 RGBA | `public/assets/sprites/warehouse.png` | local |
-| sprite_med_bay | 写实地下无菌战地急救监护隔离舱 | 512x512 RGBA | `public/assets/sprites/med_bay.png` | local |
-| sprite_server_cluster | 写实液冷智脑超算机柜与电容阵列 | 512x512 RGBA | `public/assets/sprites/server_cluster.png` | local |
-| bg_ruins_parallax | 写实废土都市与深山远景视差背景 | 1024x384 RGB tiled | `public/assets/bg/ruins_parallax.png` | local |
-| bg_storm_clouds | 写实层积暴雨乌云透明滚动云层贴图 | 1024x384 RGBA tiled | `public/assets/bg/storm_clouds.png` | local |
-| bg_mountain_massif | 写实高寒深山花岗岩主峰崖壁背景 | 1024x512 RGBA tiled | `public/assets/bg/mountain_massif.png` | local |
-| tex_rock_granite | 写实浅层花岗岩与页岩断面纹理 | 512x512 RGB tiled | `public/assets/textures/rock_granite.png` | local |
-| tex_rock_deep | 写实深层玄武岩板岩矿脉纹理 | 512x512 RGB tiled | `public/assets/textures/rock_deep.png` | local |
-| tex_metal_bulkhead | 写实军工铆接装甲钢板与承重梁纹理 | 512x512 RGB tiled | `public/assets/textures/metal_bulkhead.png` | local |
-| tex_bunker_wall | 写实地下掩体混凝钢壁内墙纹理 | 512x512 RGB tiled | `public/assets/textures/bunker_wall.png` | local |
-| sfx_horde_loop | 门外尸潮低吼与风声循环 | loop OGG (227.8 KB) | `public/assets/audio/sfx_horde_loop.ogg` | local |
-| sfx_gate_slam | 防爆液压闸门砸落锁闭声 | one-shot OGG (33.1 KB) | `public/assets/audio/sfx_gate_slam.ogg` | local |
-| sfx_door_bang | 丧尸撞击金属门沉闷回响 | one-shot OGG (29.6 KB) | `public/assets/audio/sfx_door_bang.ogg` | local |
-| sfx_shelter_hum_loop | 发电机与通风管稳定嗡鸣循环 | loop OGG (161.3 KB) | `public/assets/audio/sfx_shelter_hum_loop.ogg` | local |
-| sfx_hydro_loop | 水培种植舱柔和循环水流声 | loop OGG (188.6 KB) | `public/assets/audio/sfx_hydro_loop.ogg` | local |
-| sfx_elevator_loop | 工业升降梯钢缆与电机近距循环声 | loop OGG (149.4 KB) | `public/assets/audio/sfx_elevator_loop.ogg` | local |
-| sfx_shock_grid_loop | 门外高压电网电弧持续滋啦声 | loop OGG (205.1 KB) | `public/assets/audio/sfx_shock_grid_loop.ogg` | local |
-| sfx_shock_zap | 高压电网瞬间电击爆裂电弧 | one-shot OGG (36.3 KB) | `public/assets/audio/sfx_shock_zap.ogg` | local |
-| sfx_generator_loop | 地下柴油/地热机房近距轰鸣声 | loop OGG (168.6 KB) | `public/assets/audio/sfx_generator_loop.ogg` | local |
-| sfx_rain_loop | 写实暴雨砸落掩体与湿地环境循环 | loop OGG (237.4 KB) | `public/assets/audio/sfx_rain_loop.ogg` | local |
-| sfx_wind_loop | 暴雪寒风掠过深山废墟呼啸循环 | loop OGG (203.8 KB) | `public/assets/audio/sfx_wind_loop.ogg` | local |
-| sfx_lightning_crack | 近距云地闪电击穿空气爆裂电鞭声 | one-shot OGG (36.8 KB) | `public/assets/audio/sfx_lightning_crack.ogg` | local |
-| sfx_thunder | 写实重雷爆炸与山谷深沉滚雷声 | one-shot OGG (116.6 KB) | `public/assets/audio/sfx_thunder.ogg` | local |
-| sfx_thunder_rumble | 群山深处低频滚雷透岩震颤余响 | one-shot OGG (114.4 KB) | `public/assets/audio/sfx_thunder_rumble.ogg` | local |
-| sfx_laser_fire | 房顶定向高能激光炮击发脉冲 | one-shot OGG (38.3 KB) | `public/assets/audio/sfx_laser_fire.ogg` | local |
-| sfx_drone_shot | 侦察无人机消音短点射 | one-shot OGG (35.3 KB) | `public/assets/audio/sfx_drone_shot.ogg` | local |
-| sfx_gun_pistol | 旧式手枪实弹射击声 | one-shot OGG (26.3 KB) | `public/assets/audio/sfx_gun_pistol.ogg` | local |
-| sfx_gun_crossbow | 战术复合弩发射弦震与破空声 | one-shot OGG (25.2 KB) | `public/assets/audio/sfx_gun_crossbow.ogg` | local |
-| sfx_gun_shotgun | 泵动霰弹枪轰击声 | one-shot OGG (30.8 KB) | `public/assets/audio/sfx_gun_shotgun.ogg` | local |
-| sfx_gun_pulse | 穿甲脉冲步枪高能点射声 | one-shot OGG (26.9 KB) | `public/assets/audio/sfx_gun_pulse.ogg` | local |
-| sfx_gun_railgun | 电磁轨道炮超音速激射冲击波 | one-shot OGG (37.0 KB) | `public/assets/audio/sfx_gun_railgun.ogg` | local |
-| sfx_orbital_strike | 天基轨道激光打击轰鸣冲击 | one-shot OGG (61.1 KB) | `public/assets/audio/sfx_orbital_strike.ogg` | local |
-| sfx_emp_pulse | 量子 EMP 电磁冲击波放电 | one-shot OGG (40.1 KB) | `public/assets/audio/sfx_emp_pulse.ogg` | local |
-| sfx_alarm | 柔和潜艇式基地低频提醒蜂鸣（低音量重设计） | one-shot OGG (36.3 KB) | `public/assets/audio/sfx_alarm.ogg` | local |
-| sfx_zombie_attack | 丧尸扑击嘶吼声 | one-shot OGG (26.2 KB) | `public/assets/audio/sfx_zombie_attack.ogg` | local |
-| sfx_player_hurt | 幸存者受击痛呼声 | one-shot OGG (33.2 KB) | `public/assets/audio/sfx_player_hurt.ogg` | local |
-| sfx_zombie_bite | 丧尸近身撕咬啃食声 | one-shot OGG (39.3 KB) | `public/assets/audio/sfx_zombie_bite.ogg` | local |
-| sfx_gate_lock_safe | 安全屋气闸锁闭提示音 | one-shot OGG (38.9 KB) | `public/assets/audio/sfx_gate_lock_safe.ogg` | local |
+```text
+├── docs/
+│   ├── HANDOFF.md                                       # 技术交接与后续开发指南
+│   ├── screenshots/                                     # 实机 WebGL 截图
+│   └── superpowers/                                     # 原始设计规格与 MVP 实施计划
+├── public/assets/
+│   ├── models/characters/                               # 8 个 Mixamo 骨骼绑定角色/丧尸 .glb (约 23 MB)
+│   ├── models/props/                                    # 21 个场景设施/防线/武器/载具 .glb (约 19 MB)
+│   ├── sprites/                                         # 27 张高清立绘/参考图（并用于 UI 与回退）
+│   ├── bg/                                              # 3 张视差远景与暴雨乌云贴图
+│   ├── textures/                                        # 4 张 PBR 岩层/钢板无缝贴图
+│   └── audio/                                           # 28 组空间化 OGG 音效
+├── src/
+│   ├── core/                                            # 状态模型 state/types/constants、纯函数仿真 simulation、固定步长 gameLoop
+│   ├── systems/                                         # 战斗弹道 combat、基地建造与扩山 shelter、世界拾取 worldInteract
+│   ├── render/
+│   │   ├── three/                                       # Three.js WebGL2 PBR 剖面渲染引擎与骨骼动画系统
+│   │   ├── hud.ts                                       # 战术 HUD 面板与交互弹窗
+│   │   └── worldRenderer.ts                             # 渲染器外观封装与 2D 兼容导出
+│   ├── audio/                                           # 双区低通空间音效引擎与自适应 BGM 实时作曲器
+│   └── assets/manifest.ts                               # 分批无阻塞资产清单元数据
+└── tests/                                               # 19 个自动化测试套件（83 项断言）
+```
 
-## 自适应背景音乐（Web Audio 实时双情绪作曲）
+---
 
-- **安全封闭期「深山暖灯」**：约 72 BPM 低通暖音垫（Dm9 → Bbmaj7 → Fmaj7 → C6/9）与柔和钢琴分解和弦，营造闭门后温暖安稳的安全感。
-- **外出/破防/断电「末世倒计时」**：约 112 BPM D-Phrygian 低音长鸣、脉冲拨奏与心跳底鼓（随窗口倒计时紧迫度动态提速），与室内安全区平滑淡入淡出切换（`1.2s` crossfade），右上角提供独立「音乐: 开/关」按钮。
+## 资产清单摘要（全本地生成，无需运行时外部 API）
+
+- **3D 骨骼角色（8 个，TRELLIS.2-4B + `mia-rig` 22 根 Mixamo 骨骼）**：`player_rigged.glb`、`survivor_rigged.glb`、`raider_rigged.glb`、`zombie_white_rigged.glb`、`zombie_green_rigged.glb`、`zombie_runner_rigged.glb`、`zombie_heavy_rigged.glb`、`zombie_boss_rigged.glb`（`acid` 与 `howler` 通过实例化自发光叠加呈现）
+- **3D 场景与武器模型（21 个，TRELLIS.2-4B）**：`brain_console`、`monitor_wall`、`airlock`、`rest_cot`、`blast_gate`、`isolation_gate`、`elevator_cab`、`turret`、`rooftop_laser`、`drone`、`shock_pylon`、`bot`、`tactical_rifle`、`supply_truck`、`warehouse`、`water_purifier`、`workshop`、`hydroponics`、`generator`、`med_bay`、`server_cluster`
+- **2D 贴图与音频**：4 张 Sobel 动态生成法线/粗糙度贴图，3 张废土/群山/风暴云背景，27 张高清精灵图，28 组写实循环与触发 OGG 音效
+
+---
+
+## 文档导航
+
+- 📘 **工程交接文档**：[`docs/HANDOFF.md`](./docs/HANDOFF.md) — 架构剖析、Mixamo GLB 关键坑点、本地 RTX 3090 3D 资产管线、验收标准与待办路线图
+- 📐 **MVP 设计规格**：[`docs/superpowers/specs/2026-12-19-mountain-fortress-mvp-design.md`](./docs/superpowers/specs/2026-12-19-mountain-fortress-mvp-design.md)
+- 📋 **MVP 实施计划**：[`docs/superpowers/plans/2026-12-19-milestone-1-playable-mvp.md`](./docs/superpowers/plans/2026-12-19-milestone-1-playable-mvp.md)
