@@ -2,6 +2,12 @@ import * as THREE from 'three';
 import { computeDaylightState } from '../../core/simulation';
 import type { GameState, LootNode, TrapSlot } from '../../core/types';
 import { worldLen, worldToThree } from './coords';
+import {
+  GlbOverrideCache,
+  PROP_MODEL_URLS,
+  fitPropGlbToBox,
+  prepareGlbMeshes,
+} from './glbLoader';
 import type { PbrMaterialLibrary } from './pbrMaterials';
 
 function hash2d(x: number, y: number): number {
@@ -138,6 +144,8 @@ void main() {
 
 interface ShockGridVisual {
   group: THREE.Group;
+  fallbackPylons: THREE.Group;
+  pylonsGlbMounted?: boolean;
   arcs: THREE.Line[];
   light: THREE.PointLight;
   levelBuilt: number;
@@ -147,6 +155,8 @@ interface LootVisual {
   id: string;
   group: THREE.Group;
   beacon: THREE.Mesh;
+  truckFallback?: THREE.Group;
+  truckGlbMounted?: boolean;
 }
 
 /**
@@ -157,6 +167,7 @@ interface LootVisual {
 export class ExteriorScene3D {
   readonly root = new THREE.Group();
   private mats: PbrMaterialLibrary;
+  private glbCache?: GlbOverrideCache;
 
   private skyUniforms: {
     uTime: { value: number };
@@ -202,8 +213,9 @@ export class ExteriorScene3D {
 
   private dummy = new THREE.Object3D();
 
-  constructor(mats: PbrMaterialLibrary) {
+  constructor(mats: PbrMaterialLibrary, glbCache?: GlbOverrideCache) {
     this.mats = mats;
+    this.glbCache = glbCache;
     this.mountainMat = mats.mountainSurface;
 
     // 1. Sky cyclorama backdrop
@@ -539,6 +551,7 @@ export class ExteriorScene3D {
 
   private createShockGrid(): ShockGridVisual {
     const group = new THREE.Group();
+    const fallbackPylons = new THREE.Group();
     const arcs: THREE.Line[] = [];
 
     for (const wx of [-102, -30]) {
@@ -546,18 +559,19 @@ export class ExteriorScene3D {
       const pylon = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.18, 2.3, 8), this.mats.gunmetal);
       pylon.position.set(tx, 1.15, -0.85);
       pylon.castShadow = true;
-      group.add(pylon);
+      fallbackPylons.add(pylon);
 
       for (const iy of [1.25, 1.65, 2.05]) {
         const insulator = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.12, 10), this.mats.copperCoil);
         insulator.position.set(tx, iy, -0.85);
-        group.add(insulator);
+        fallbackPylons.add(insulator);
       }
 
       const tip = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 8), this.mats.cyanHolo);
       tip.position.set(tx, 2.34, -0.85);
-      group.add(tip);
+      fallbackPylons.add(tip);
     }
+    group.add(fallbackPylons);
 
     // Top crossbeam
     const beam = new THREE.Mesh(
@@ -584,7 +598,7 @@ export class ExteriorScene3D {
     group.add(light);
 
     group.visible = false;
-    return { group, arcs, light, levelBuilt: 0 };
+    return { group, fallbackPylons, arcs, light, levelBuilt: 0 };
   }
 
   private syncTraps(traps: TrapSlot[]): void {
@@ -642,6 +656,7 @@ export class ExteriorScene3D {
     const group = new THREE.Group();
     const pos = worldToThree(node.x, 0, -0.55);
     group.position.copy(pos);
+    let truckFallback: THREE.Group | undefined;
 
     if (node.zone === 'hazard' || node.isExpedition) {
       // Heavy rusted military cargo container + supply tarp
@@ -654,17 +669,18 @@ export class ExteriorScene3D {
       const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.22, 1.44), this.mats.amberEmissive);
       stripe.position.set(0, 1.24, 0);
       group.add(stripe);
-    } else if (node.zone === 'blocks') {
-      // Wrecked supply truck chassis + cab
+    } else if (node.zone === 'blocks' || node.label.includes('货车')) {
+      // Wrecked supply truck chassis + cab (upgraded asynchronously to supply_truck.glb)
+      truckFallback = new THREE.Group();
       const bed = new THREE.Mesh(new THREE.BoxGeometry(1.9, 1.05, 1.25), this.mats.woodCrate);
       bed.position.set(0.25, 0.75, 0);
       bed.castShadow = true;
-      group.add(bed);
+      truckFallback.add(bed);
 
       const cab = new THREE.Mesh(new THREE.BoxGeometry(0.85, 1.15, 1.2), this.mats.rivetedSteel);
       cab.position.set(-0.95, 0.78, 0);
       cab.castShadow = true;
-      group.add(cab);
+      truckFallback.add(cab);
 
       for (const wx of [-0.95, 0.55]) {
         const wheel = new THREE.Mesh(
@@ -673,8 +689,9 @@ export class ExteriorScene3D {
         );
         wheel.rotation.x = Math.PI * 0.5;
         wheel.position.set(wx, 0.32, 0);
-        group.add(wheel);
+        truckFallback.add(wheel);
       }
+      group.add(truckFallback);
     } else {
       // Near highway supply crate cluster
       const crateA = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.78, 0.9), this.mats.woodCrate);
@@ -703,7 +720,7 @@ export class ExteriorScene3D {
     group.add(beacon);
 
     this.lootGroup.add(group);
-    return { id: node.id, group, beacon };
+    return { id: node.id, group, beacon, truckFallback };
   }
 
   private rebuildLightningBolt(strikeX: number): void {
@@ -756,7 +773,39 @@ export class ExteriorScene3D {
     this.lightningLight.position.set(tx, 14, 1.5);
   }
 
+  private syncExteriorGlbs(): void {
+    if (!this.glbCache) return;
+    if (!this.shockGrid.pylonsGlbMounted) {
+      const pylonAsset = this.glbCache.getLoaded(PROP_MODEL_URLS.shock_pylon);
+      if (pylonAsset) {
+        for (const wx of [-102, -30]) {
+          const clone = this.glbCache.instantiateClone(pylonAsset);
+          prepareGlbMeshes(clone, { castShadow: true, receiveShadow: true, envMapIntensity: 0.8 });
+          const fitted = fitPropGlbToBox(clone, 0.85, 2.38, 0.85, 0);
+          fitted.position.set(worldLen(wx), 0, -0.85);
+          this.shockGrid.group.add(fitted);
+        }
+        this.shockGrid.fallbackPylons.visible = false;
+        this.shockGrid.pylonsGlbMounted = true;
+      }
+    }
+    const truckAsset = this.glbCache.getLoaded(PROP_MODEL_URLS.supply_truck);
+    if (truckAsset) {
+      for (const vis of this.lootVisuals.values()) {
+        if (vis.truckFallback && !vis.truckGlbMounted) {
+          const clone = this.glbCache.instantiateClone(truckAsset);
+          prepareGlbMeshes(clone, { castShadow: true, receiveShadow: true, envMapIntensity: 0.78 });
+          const fitted = fitPropGlbToBox(clone, 3.1, 1.65, 1.5, 0);
+          vis.group.add(fitted);
+          vis.truckFallback.visible = false;
+          vis.truckGlbMounted = true;
+        }
+      }
+    }
+  }
+
   update(state: GameState, dt: number, camXWorld: number): void {
+    this.syncExteriorGlbs();
     const dl = computeDaylightState(state);
     const weather = state.weather;
     const wKind = weather?.kind ?? 'clear';

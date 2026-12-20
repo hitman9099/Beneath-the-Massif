@@ -25,6 +25,7 @@ import {
 import { DefenseScene3D } from './defenseMeshes';
 import { ExteriorScene3D } from './exteriorScene';
 import { FacilityScene3D } from './facilityMeshes';
+import { GlbOverrideCache, preloadAllGameModels } from './glbLoader';
 import { Overlay2D } from './overlay2d';
 import { PbrMaterialLibrary } from './pbrMaterials';
 import { VfxSystem3D } from './vfxSystem';
@@ -40,6 +41,7 @@ export class WorldRenderer3D {
   private overlay: Overlay2D;
 
   private mats: PbrMaterialLibrary;
+  private glbCache = new GlbOverrideCache();
   private exterior: ExteriorScene3D;
   private bunker: BunkerScene3D;
   private facilities: FacilityScene3D;
@@ -135,11 +137,12 @@ export class WorldRenderer3D {
 
     // Compose scene sub-systems
     this.mats = new PbrMaterialLibrary();
-    this.exterior = new ExteriorScene3D(this.mats);
-    this.bunker = new BunkerScene3D(this.mats);
-    this.facilities = new FacilityScene3D(this.mats);
-    this.defenses = new DefenseScene3D(this.mats);
-    this.characters = new CharacterScene3D(this.mats);
+    void preloadAllGameModels(this.glbCache);
+    this.exterior = new ExteriorScene3D(this.mats, this.glbCache);
+    this.bunker = new BunkerScene3D(this.mats, this.glbCache);
+    this.facilities = new FacilityScene3D(this.mats, this.glbCache);
+    this.defenses = new DefenseScene3D(this.mats, this.glbCache);
+    this.characters = new CharacterScene3D(this.mats, this.glbCache);
     this.vfx = new VfxSystem3D(this.mats);
 
     this.scene.add(this.exterior.root);

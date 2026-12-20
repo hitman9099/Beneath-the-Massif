@@ -20,6 +20,13 @@ import { buildZombieMesh, buildWeaponMesh } from '../src/render/three/characterM
 import { buildInteriorDefenseMesh } from '../src/render/three/defenseMeshes';
 import { buildUndergroundRoomMesh } from '../src/render/three/facilityMeshes';
 import {
+  CHARACTER_MODEL_URLS,
+  PROP_MODEL_URLS,
+  fitPropGlbToBox,
+  normalizeBoneName,
+} from '../src/render/three/glbLoader';
+import { SkinnedCharacterInstance } from '../src/render/three/skinnedCharacter';
+import {
   PbrMaterialLibrary,
   computeSobelNormalAndRoughnessBuffers,
 } from '../src/render/three/pbrMaterials';
@@ -141,5 +148,168 @@ describe('Three.js 3D Cutaway Renderer Modules', () => {
     }
 
     mats.dispose();
+  });
+
+  it('normalizes Mixamo bone names, defines all 29 GLB URLs, and fits prop bounding boxes onto groundY', () => {
+    expect(Object.keys(CHARACTER_MODEL_URLS).length).toBe(8);
+    expect(Object.keys(PROP_MODEL_URLS).length).toBe(21);
+
+    expect(normalizeBoneName('mixamorig:LeftArm')).toBe('leftarm');
+    expect(normalizeBoneName('mixamorigLeftArm')).toBe('leftarm');
+    expect(normalizeBoneName('mixamorig_RightUpLeg')).toBe('rightupleg');
+    expect(normalizeBoneName('mixamorig:Hips')).toBe('hips');
+
+    const rawMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(4, 2, 1),
+      new THREE.MeshStandardMaterial(),
+    );
+    rawMesh.position.set(5, 3, -4);
+    const fitted = fitPropGlbToBox(rawMesh, 2, 1.5, 1, 0);
+    const box = new THREE.Box3().setFromObject(fitted);
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+
+    expect(center.x).toBeCloseTo(0, 3);
+    expect(center.z).toBeCloseTo(0, 3);
+    expect(box.min.y).toBeCloseTo(0, 3);
+    expect(size.x).toBeCloseTo(2, 3);
+    expect(size.y).toBeLessThanOrEqual(1.501);
+    expect(size.z).toBeLessThanOrEqual(1.001);
+  });
+
+  it('keeps Mixamo Armature rig upright (~1.74m) with 1:1 weaponSocket scale facing +X after hero pose', () => {
+    // Replicate mia-rig Mixamo export hierarchy: Armature (scale=0.01, +90° X) -> Bones + SkinnedMesh
+    const rootScene = new THREE.Group();
+    const armature = new THREE.Group();
+    armature.name = 'Armature';
+    armature.scale.setScalar(0.01);
+    armature.rotation.x = Math.PI * 0.5;
+    rootScene.add(armature);
+
+    const hips = new THREE.Bone();
+    hips.name = 'mixamorig:Hips';
+    hips.position.set(0, 0, -101);
+    hips.rotation.x = -Math.PI * 0.5;
+    armature.add(hips);
+
+    const spine = new THREE.Bone();
+    spine.name = 'mixamorig:Spine';
+    spine.position.set(0, 20, 0);
+    hips.add(spine);
+
+    const head = new THREE.Bone();
+    head.name = 'mixamorig:Head';
+    head.position.set(0, 45, 0);
+    spine.add(head);
+
+    const legL = new THREE.Bone();
+    legL.name = 'mixamorig:LeftUpLeg';
+    legL.position.set(10, 0, 0);
+    legL.rotation.z = Math.PI;
+    hips.add(legL);
+
+    const shinL = new THREE.Bone();
+    shinL.name = 'mixamorig:LeftLeg';
+    shinL.position.set(0, 45, 0);
+    legL.add(shinL);
+
+    const footL = new THREE.Bone();
+    footL.name = 'mixamorig:LeftFoot';
+    footL.position.set(0, 45, 0);
+    shinL.add(footL);
+
+    const shL = new THREE.Bone();
+    shL.name = 'mixamorig:LeftShoulder';
+    shL.position.set(10, 35, 0);
+    spine.add(shL);
+    const armL = new THREE.Bone();
+    armL.name = 'mixamorig:LeftArm';
+    armL.position.set(12, 0, 0);
+    shL.add(armL);
+    const foreL = new THREE.Bone();
+    foreL.name = 'mixamorig:LeftForeArm';
+    foreL.position.set(28, 0, 0);
+    armL.add(foreL);
+    const handL = new THREE.Bone();
+    handL.name = 'mixamorig:LeftHand';
+    handL.position.set(26, 0, 0);
+    foreL.add(handL);
+
+    const shR = new THREE.Bone();
+    shR.name = 'mixamorig:RightShoulder';
+    shR.position.set(-10, 35, 0);
+    spine.add(shR);
+    const armR = new THREE.Bone();
+    armR.name = 'mixamorig:RightArm';
+    armR.position.set(-12, 0, 0);
+    shR.add(armR);
+    const foreR = new THREE.Bone();
+    foreR.name = 'mixamorig:RightForeArm';
+    foreR.position.set(-28, 0, 0);
+    armR.add(foreR);
+    const handR = new THREE.Bone();
+    handR.name = 'mixamorig:RightHand';
+    handR.position.set(-26, 0, 0);
+    foreR.add(handR);
+
+    const meshGeo = new THREE.BoxGeometry(1.8, 1.86, 0.4);
+    meshGeo.translate(0, 0.93, 0);
+    const nVerts = meshGeo.attributes.position.count;
+    meshGeo.setAttribute(
+      'skinIndex',
+      new THREE.Uint16BufferAttribute(new Uint16Array(nVerts * 4), 4),
+    );
+    const wArr = new Float32Array(nVerts * 4);
+    for (let i = 0; i < nVerts; i++) wArr[i * 4] = 1;
+    meshGeo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(wArr, 4));
+    const skMesh = new THREE.SkinnedMesh(meshGeo, new THREE.MeshStandardMaterial());
+    armature.add(skMesh);
+    const bones = [hips, spine, head, legL, shinL, footL, shL, armL, foreL, handL, shR, armR, foreR, handR];
+    const skeleton = new THREE.Skeleton(bones);
+    skMesh.bind(skeleton, new THREE.Matrix4());
+    rootScene.updateMatrixWorld(true);
+    skeleton.calculateInverses();
+
+    const inst = new SkinnedCharacterInstance({ scene: rootScene, animations: [] }, 1.74);
+    inst.root.rotation.y = Math.PI * 0.5;
+    inst.applyPose({ mode: 'hero', walkPhase: 0.7, moveRatio: 0.8, localAim: 0 });
+    inst.root.updateMatrixWorld(true);
+
+    const boneWorld = new Map<string, THREE.Vector3>();
+    inst.root.traverse((o) => {
+      const b = o as THREE.Bone;
+      if (b.isBone) {
+        const p = new THREE.Vector3();
+        b.getWorldPosition(p);
+        boneWorld.set(normalizeBoneName(b.name), p);
+      }
+    });
+
+    const headP = boneWorld.get('head')!;
+    const hipsP = boneWorld.get('hips')!;
+    const leftFootP = boneWorld.get('leftfoot')!;
+    const rightHandP = boneWorld.get('righthand')!;
+    const leftHandP = boneWorld.get('lefthand')!;
+    expect(headP.y).toBeGreaterThan(1.3);
+    expect(headP.y).toBeLessThan(1.7);
+    expect(hipsP.y).toBeGreaterThan(0.75);
+    expect(hipsP.y).toBeLessThan(1.15);
+    expect(leftFootP.y).toBeGreaterThan(0);
+    expect(leftFootP.y).toBeLessThan(0.35);
+    expect(rightHandP.x).toBeGreaterThan(hipsP.x + 0.15);
+    expect(leftHandP.x).toBeGreaterThan(hipsP.x + 0.1);
+
+    const wScale = new THREE.Vector3();
+    const wQuat = new THREE.Quaternion();
+    inst.weaponSocket.getWorldScale(wScale);
+    inst.weaponSocket.getWorldQuaternion(wQuat);
+    const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(wQuat);
+
+    expect(wScale.x).toBeCloseTo(1, 1);
+    expect(wScale.y).toBeCloseTo(1, 1);
+    expect(wScale.z).toBeCloseTo(1, 1);
+    expect(fwd.x).toBeGreaterThan(0.7);
   });
 });

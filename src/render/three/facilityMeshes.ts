@@ -3,13 +3,53 @@ import { WORLD } from '../../core/constants';
 import { getActiveUndergroundFloors, getSlotColRange } from '../../core/simulation';
 import type { GameState, RoomType } from '../../core/types';
 import { worldLen } from './coords';
+import {
+  GlbOverrideCache,
+  PROP_MODEL_URLS,
+  type PropModelKey,
+  fitPropGlbToBox,
+  prepareGlbMeshes,
+} from './glbLoader';
 import type { PbrMaterialLibrary } from './pbrMaterials';
+
+const ROOM_TO_PROP_MAP: Record<RoomType, PropModelKey> = {
+  warehouse: 'warehouse',
+  water_purifier: 'water_purifier',
+  scrap_sorter: 'workshop',
+  workshop: 'workshop',
+  hydroponics: 'hydroponics',
+  mushroom: 'hydroponics',
+  generator: 'generator',
+  battery: 'generator',
+  air_filter: 'water_purifier',
+  living_pod: 'rest_cot',
+  lounge: 'rest_cot',
+  aquaculture: 'hydroponics',
+  geothermal_reactor: 'generator',
+  super_capacitor: 'generator',
+  rad_scrubber: 'water_purifier',
+  med_bay: 'med_bay',
+  brain_cluster: 'server_cluster',
+  armory_vault: 'warehouse',
+};
+
+interface ZeroPropUpgrade {
+  key: PropModelKey;
+  host: THREE.Group;
+  fallback: THREE.Group;
+  bounds: [number, number, number];
+  rotY?: number;
+  done: boolean;
+}
 
 interface RoomVisualEntry {
   key: string;
+  roomType: RoomType;
+  span: number;
   group: THREE.Group;
   animatedParts: THREE.Object3D[];
   statusLed: THREE.Mesh;
+  glbMounted?: boolean;
 }
 
 /**
@@ -343,7 +383,9 @@ export function buildUndergroundRoomMesh(
 export class FacilityScene3D {
   readonly root = new THREE.Group();
   private mats: PbrMaterialLibrary;
+  private glbCache?: GlbOverrideCache;
 
+  private zeroUpgrades: ZeroPropUpgrade[] = [];
   private brainCore: THREE.Mesh;
   private brainRing: THREE.Mesh;
   private airlockMist: THREE.Mesh;
@@ -360,8 +402,9 @@ export class FacilityScene3D {
   private roomsGroup = new THREE.Group();
   private roomEntries = new Map<string, RoomVisualEntry>();
 
-  constructor(mats: PbrMaterialLibrary) {
+  constructor(mats: PbrMaterialLibrary, glbCache?: GlbOverrideCache) {
     this.mats = mats;
+    this.glbCache = glbCache;
 
     const { core, ring } = this.buildBrainConsole();
     this.brainCore = core;
@@ -385,35 +428,45 @@ export class FacilityScene3D {
     const g = new THREE.Group();
     g.position.set(worldLen(WORLD.BRAIN_X), 0, -1.05);
 
+    const fallback = new THREE.Group();
     const desk = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.92, 1.05), this.mats.gunmetal);
     desk.position.set(0, 0.46, 0);
     desk.castShadow = true;
     desk.receiveShadow = true;
-    g.add(desk);
+    fallback.add(desk);
 
     // Side supercomputer server racks
     for (const sx of [-1.25, 1.25]) {
       const tower = new THREE.Mesh(new THREE.BoxGeometry(0.55, 2.25, 0.95), this.mats.rivetedSteel);
       tower.position.set(sx, 1.12, -0.35);
       tower.castShadow = true;
-      g.add(tower);
+      fallback.add(tower);
 
       const ledCol = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.75, 0.98), this.mats.cyanHolo);
       ledCol.position.set(sx, 1.15, -0.35);
-      g.add(ledCol);
+      fallback.add(ledCol);
     }
+    g.add(fallback);
+    this.zeroUpgrades.push({
+      key: 'brain_console',
+      host: g,
+      fallback,
+      bounds: [2.6, 2.25, 1.55],
+      rotY: -Math.PI * 0.5,
+      done: false,
+    });
 
     // Floating holographic AI neural core
     const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.36, 1), this.mats.cyanHolo);
-    core.position.set(0, 1.58, 0.12);
+    core.position.set(0, 1.72, 0.16);
     g.add(core);
 
     const ring = new THREE.Mesh(new THREE.TorusGeometry(0.56, 0.03, 8, 28), this.mats.cyanHolo);
-    ring.position.set(0, 1.58, 0.12);
+    ring.position.set(0, 1.72, 0.16);
     g.add(ring);
 
     const holoLight = new THREE.PointLight(0x38bdf8, 12, 7.5, 2);
-    holoLight.position.set(0, 1.7, 0.55);
+    holoLight.position.set(0, 1.85, 0.55);
     g.add(holoLight);
 
     this.root.add(g);
@@ -424,10 +477,19 @@ export class FacilityScene3D {
     const g = new THREE.Group();
     g.position.set(worldLen(WORLD.MONITOR_X), 0, -2.55);
 
+    const fallback = new THREE.Group();
     const rack = new THREE.Mesh(new THREE.BoxGeometry(2.35, 2.5, 0.55), this.mats.gunmetal);
     rack.position.set(0, 1.25, 0);
     rack.castShadow = true;
-    g.add(rack);
+    fallback.add(rack);
+    g.add(fallback);
+    this.zeroUpgrades.push({
+      key: 'monitor_wall',
+      host: g,
+      fallback,
+      bounds: [2.65, 2.55, 2.1],
+      done: false,
+    });
 
     let screenMat: THREE.MeshStandardMaterial;
     if (typeof document !== 'undefined') {
@@ -448,8 +510,8 @@ export class FacilityScene3D {
       screenMat = this.mats.cyanHolo;
     }
 
-    const screen = new THREE.Mesh(new THREE.BoxGeometry(2.05, 1.48, 0.08), screenMat);
-    screen.position.set(0, 1.62, 0.29);
+    const screen = new THREE.Mesh(new THREE.BoxGeometry(1.92, 1.38, 0.06), screenMat);
+    screen.position.set(0, 1.38, 0.9);
     g.add(screen);
 
     this.root.add(g);
@@ -521,18 +583,27 @@ export class FacilityScene3D {
     const g = new THREE.Group();
     g.position.set(worldLen(WORLD.AIRLOCK_X), 0, -0.5);
 
+    const fallback = new THREE.Group();
     const frame = new THREE.Mesh(new THREE.BoxGeometry(1.5, 3.05, 1.85), this.mats.rivetedSteel);
     frame.position.set(0, 1.52, -0.55);
     frame.castShadow = true;
-    g.add(frame);
+    fallback.add(frame);
 
     const cavity = new THREE.Mesh(new THREE.BoxGeometry(1.25, 2.75, 1.55), this.mats.glassChamber);
     cavity.position.set(0, 1.42, 0.15);
-    g.add(cavity);
+    fallback.add(cavity);
 
     const uvStrip = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.12, 0.35), this.mats.safeGreenEmissive);
     uvStrip.position.set(0, 2.86, 0.15);
-    g.add(uvStrip);
+    fallback.add(uvStrip);
+    g.add(fallback);
+    this.zeroUpgrades.push({
+      key: 'airlock',
+      host: g,
+      fallback,
+      bounds: [2.15, 3.05, 1.5],
+      done: false,
+    });
 
     const mist = new THREE.Mesh(
       new THREE.BoxGeometry(1.15, 2.55, 1.4),
@@ -555,18 +626,28 @@ export class FacilityScene3D {
     const g = new THREE.Group();
     g.position.set(worldLen(WORLD.COT_X), 0, -1.35);
 
+    const fallback = new THREE.Group();
     const frame = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.42, 0.96), this.mats.gunmetal);
     frame.position.set(0, 0.26, 0);
     frame.castShadow = true;
-    g.add(frame);
+    fallback.add(frame);
 
     const mattress = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.18, 0.88), this.mats.warmFabric);
     mattress.position.set(0, 0.56, 0);
-    g.add(mattress);
+    fallback.add(mattress);
 
     const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.12, 0.65), this.mats.chromePiston);
     pillow.position.set(-0.62, 0.7, 0);
-    g.add(pillow);
+    fallback.add(pillow);
+    g.add(fallback);
+    this.zeroUpgrades.push({
+      key: 'rest_cot',
+      host: g,
+      fallback,
+      bounds: [2.35, 1.25, 1.45],
+      rotY: -Math.PI * 0.5,
+      done: false,
+    });
 
     const lamp = new THREE.PointLight(0xfbbf24, 9, 6.5, 2);
     lamp.position.set(0.55, 1.15, 0.4);
@@ -633,7 +714,29 @@ export class FacilityScene3D {
     return g;
   }
 
+  private syncZeroPropsGlb(): void {
+    if (!this.glbCache) return;
+    for (const u of this.zeroUpgrades) {
+      if (u.done) continue;
+      const asset = this.glbCache.getLoaded(PROP_MODEL_URLS[u.key]);
+      if (!asset) continue;
+      const clone = this.glbCache.instantiateClone(asset);
+      prepareGlbMeshes(clone, { castShadow: true, receiveShadow: true, envMapIntensity: 0.78 });
+      if (u.rotY) {
+        clone.rotation.y = u.rotY;
+      }
+      const fitted = fitPropGlbToBox(clone, u.bounds[0], u.bounds[1], u.bounds[2], 0);
+      if (u.key === 'monitor_wall') {
+        fitted.scale.y = 1.75;
+      }
+      u.host.add(fitted);
+      u.fallback.visible = false;
+      u.done = true;
+    }
+  }
+
   update(state: GameState, dt: number): void {
+    this.syncZeroPropsGlb();
     this.redrawMonitorScreen(state);
     this.airlockMist.visible = state.player.airlockTimer > 0;
 
@@ -644,7 +747,7 @@ export class FacilityScene3D {
     if (brainPowered) {
       this.brainCore.rotation.y += dt * 1.4;
       this.brainCore.rotation.x += dt * 0.6;
-      this.brainCore.position.y = 1.58 + Math.sin(state.elapsedTime * 2.8) * 0.08;
+      this.brainCore.position.y = 1.72 + Math.sin(state.elapsedTime * 2.8) * 0.08;
       this.brainRing.rotation.x = Math.PI * 0.35 + Math.sin(state.elapsedTime * 1.5) * 0.25;
       this.brainRing.rotation.y -= dt * 1.1;
     }
@@ -680,8 +783,31 @@ export class FacilityScene3D {
         const built = buildUndergroundRoomMesh(slot.room, level, this.mats, span);
         built.group.position.set(worldLen(slot.x), -worldLen(WORLD.FLOOR_Y[slot.floor]), 0);
         this.roomsGroup.add(built.group);
-        entry = { key, ...built };
+        entry = { key, roomType: slot.room, span, ...built };
         this.roomEntries.set(slot.id, entry);
+      }
+
+      if (!entry.glbMounted && this.glbCache) {
+        const propKey = ROOM_TO_PROP_MAP[entry.roomType];
+        const rAsset = this.glbCache.getLoaded(PROP_MODEL_URLS[propKey]);
+        if (rAsset) {
+          const clone = this.glbCache.instantiateClone(rAsset);
+          prepareGlbMeshes(clone, { castShadow: true, receiveShadow: true, envMapIntensity: 0.78 });
+          if (propKey === 'rest_cot') {
+            clone.rotation.y = -Math.PI * 0.5;
+          } else if (propKey === 'workshop' || propKey === 'hydroponics' || propKey === 'med_bay') {
+            clone.rotation.y = Math.PI * 0.5;
+          }
+          const fitted = fitPropGlbToBox(clone, entry.span * 1.42, 2.38, 1.85, 0);
+          fitted.position.set(0, 0, -1.35);
+          for (const ch of entry.group.children) {
+            if (ch !== entry.statusLed) {
+              ch.visible = false;
+            }
+          }
+          entry.group.add(fitted);
+          entry.glbMounted = true;
+        }
       }
 
       const active = slot.enabled && !state.shelter.blackout && (slot.fatigue ?? 0) < 100;

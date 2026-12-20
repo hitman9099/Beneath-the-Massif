@@ -2,6 +2,12 @@ import * as THREE from 'three';
 import { WORLD } from '../../core/constants';
 import type { GameState, InteriorDefenseKind, InteriorDefenseSlot } from '../../core/types';
 import { worldLen } from './coords';
+import {
+  GlbOverrideCache,
+  PROP_MODEL_URLS,
+  fitPropGlbToBox,
+  prepareGlbMeshes,
+} from './glbLoader';
 import type { PbrMaterialLibrary } from './pbrMaterials';
 
 interface InteriorDefVisual {
@@ -125,21 +131,28 @@ export function buildInteriorDefenseMesh(
 export class DefenseScene3D {
   readonly root = new THREE.Group();
   private mats: PbrMaterialLibrary;
+  private glbCache?: GlbOverrideCache;
 
   private turretGroup = new THREE.Group();
   private turretPod = new THREE.Group();
+  private turretFallback = new THREE.Group();
   private turretArmor2: THREE.Mesh;
   private turretBarrel2: THREE.Mesh;
+  private turretGlbMounted = false;
 
   private laserGroup = new THREE.Group();
   private laserTurret = new THREE.Group();
+  private laserFallback = new THREE.Group();
   private laserTipMat: THREE.MeshStandardMaterial;
+  private laserGlbMounted = false;
 
   private droneGroup = new THREE.Group();
+  private droneFallback = new THREE.Group();
   private droneRotors: THREE.Mesh[] = [];
   private droneCone: THREE.Mesh;
   private droneSpot: THREE.SpotLight;
   private dronePadGroup = new THREE.Group();
+  private droneGlbMounted = false;
 
   private interiorGroup = new THREE.Group();
   private interiorMap = new Map<string, InteriorDefVisual>();
@@ -147,8 +160,9 @@ export class DefenseScene3D {
   private laserBeamPool: THREE.Mesh[] = [];
   private laserBeamGroup = new THREE.Group();
 
-  constructor(mats: PbrMaterialLibrary) {
+  constructor(mats: PbrMaterialLibrary, glbCache?: GlbOverrideCache) {
     this.mats = mats;
+    this.glbCache = glbCache;
 
     // 1. 0F Automated MG Turret (mounted beneath 0F ceiling at X = 90)
     const { armor2, barrel2 } = this.buildZeroTurret();
@@ -190,25 +204,26 @@ export class DefenseScene3D {
     this.turretPod.position.set(0, -0.68, 0);
     const housing = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.4, 0.55), this.mats.rivetedSteel);
     housing.castShadow = true;
-    this.turretPod.add(housing);
+    this.turretFallback.add(housing);
 
     const barrel1 = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.95, 8), this.mats.chromePiston);
     barrel1.rotation.z = Math.PI * 0.5;
     barrel1.position.set(-0.62, -0.04, 0.1);
-    this.turretPod.add(barrel1);
+    this.turretFallback.add(barrel1);
 
     const barrel2 = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.95, 8), this.mats.chromePiston);
     barrel2.rotation.z = Math.PI * 0.5;
     barrel2.position.set(-0.62, -0.04, -0.1);
     barrel2.visible = false;
-    this.turretPod.add(barrel2);
+    this.turretFallback.add(barrel2);
 
     const armor2 = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.48, 0.64), this.mats.hazardYellow);
     armor2.scale.y = 0.25;
     armor2.position.y = 0.24;
     armor2.visible = false;
-    this.turretPod.add(armor2);
+    this.turretFallback.add(armor2);
 
+    this.turretPod.add(this.turretFallback);
     this.turretGroup.add(this.turretPod);
     this.turretGroup.visible = false;
     return { armor2, barrel2 };
@@ -225,12 +240,13 @@ export class DefenseScene3D {
     this.laserTurret.position.set(0, 0.72, 0);
     const body = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.48, 0.64), this.mats.rivetedSteel);
     body.castShadow = true;
-    this.laserTurret.add(body);
+    this.laserFallback.add(body);
 
     const emitter = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.18, 1.05, 10), this.mats.chromePiston);
     emitter.rotation.z = Math.PI * 0.5;
     emitter.position.set(-0.68, 0.04, 0);
-    this.laserTurret.add(emitter);
+    this.laserFallback.add(emitter);
+    this.laserTurret.add(this.laserFallback);
 
     const tip = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 8), this.laserTipMat);
     tip.position.set(-1.22, 0.04, 0);
@@ -256,11 +272,11 @@ export class DefenseScene3D {
   private buildDrone(): { cone: THREE.Mesh; spot: THREE.SpotLight } {
     const core = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.22, 0.42), this.mats.gunmetal);
     core.castShadow = true;
-    this.droneGroup.add(core);
+    this.droneFallback.add(core);
 
     const eye = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 8), this.mats.cyanHolo);
     eye.position.set(-0.24, -0.06, 0.08);
-    this.droneGroup.add(eye);
+    this.droneFallback.add(eye);
 
     for (const [rx, rz] of [
       [-0.42, -0.34],
@@ -271,13 +287,14 @@ export class DefenseScene3D {
       const arm = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.04, 0.05), this.mats.rivetedSteel);
       arm.position.set(rx * 0.55, 0.06, rz * 0.55);
       arm.rotation.y = Math.atan2(rz, rx);
-      this.droneGroup.add(arm);
+      this.droneFallback.add(arm);
 
       const blade = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.02, 0.06), this.mats.chromePiston);
       blade.position.set(rx, 0.12, rz);
       this.droneRotors.push(blade);
-      this.droneGroup.add(blade);
+      this.droneFallback.add(blade);
     }
+    this.droneGroup.add(this.droneFallback);
 
     // Translucent volumetric searchlight cone
     const cone = new THREE.Mesh(
@@ -330,7 +347,48 @@ export class DefenseScene3D {
     }
   }
 
+  private syncDefenseGlbs(): void {
+    if (!this.glbCache) return;
+    if (!this.turretGlbMounted) {
+      const tAsset = this.glbCache.getLoaded(PROP_MODEL_URLS.turret);
+      if (tAsset) {
+        const clone = this.glbCache.instantiateClone(tAsset);
+        prepareGlbMeshes(clone, { castShadow: true, receiveShadow: true, envMapIntensity: 0.82 });
+        // Barrels in turret.glb point along +Z -> rotate -PI/2 around Y to aim outward (-X)
+        clone.rotation.y = -Math.PI * 0.5;
+        const fitted = fitPropGlbToBox(clone, 1.25, 0.86, 0.76, -0.34);
+        this.turretPod.add(fitted);
+        this.turretFallback.visible = false;
+        this.turretGlbMounted = true;
+      }
+    }
+    if (!this.laserGlbMounted) {
+      const lAsset = this.glbCache.getLoaded(PROP_MODEL_URLS.rooftop_laser);
+      if (lAsset) {
+        const clone = this.glbCache.instantiateClone(lAsset);
+        prepareGlbMeshes(clone, { castShadow: true, receiveShadow: true, envMapIntensity: 0.85 });
+        const fitted = fitPropGlbToBox(clone, 1.78, 1.12, 0.96, -0.38);
+        fitted.position.x = -0.18;
+        this.laserTurret.add(fitted);
+        this.laserFallback.visible = false;
+        this.laserGlbMounted = true;
+      }
+    }
+    if (!this.droneGlbMounted) {
+      const dAsset = this.glbCache.getLoaded(PROP_MODEL_URLS.drone);
+      if (dAsset) {
+        const clone = this.glbCache.instantiateClone(dAsset);
+        prepareGlbMeshes(clone, { castShadow: true, receiveShadow: true, envMapIntensity: 0.82 });
+        const fitted = fitPropGlbToBox(clone, 1.05, 0.42, 0.85, -0.16);
+        this.droneGroup.add(fitted);
+        this.droneFallback.visible = false;
+        this.droneGlbMounted = true;
+      }
+    }
+  }
+
   update(state: GameState, dt: number): void {
+    this.syncDefenseGlbs();
     const blackout = state.shelter.blackout;
 
     // 0F Turret

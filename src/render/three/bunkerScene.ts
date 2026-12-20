@@ -7,6 +7,12 @@ import {
 } from '../../core/simulation';
 import type { GameState, MountainId, RockCell, UndergroundFloorId } from '../../core/types';
 import { BUNKER_Z, worldLen } from './coords';
+import {
+  GlbOverrideCache,
+  PROP_MODEL_URLS,
+  fitPropGlbToBox,
+  prepareGlbMeshes,
+} from './glbLoader';
 import type { PbrMaterialLibrary } from './pbrMaterials';
 
 const MAX_ROCK_CELLS = 25 * 7;
@@ -27,6 +33,7 @@ interface TunnelVisual {
 export class BunkerScene3D {
   readonly root = new THREE.Group();
   private mats: PbrMaterialLibrary;
+  private glbCache?: GlbOverrideCache;
 
   private structureGroup = new THREE.Group();
   private structureHash = '';
@@ -44,6 +51,8 @@ export class BunkerScene3D {
 
   private outerGateGroup = new THREE.Group();
   private outerGateLeaf = new THREE.Group();
+  private outerGateFallback = new THREE.Group();
+  private outerGateGlbMounted = false;
   private outerGateRamL: THREE.Mesh;
   private outerGateRamR: THREE.Mesh;
   private outerGateLed: THREE.Mesh;
@@ -52,11 +61,15 @@ export class BunkerScene3D {
 
   private isoGateGroup = new THREE.Group();
   private isoGateLeaf = new THREE.Group();
+  private isoGateFallback = new THREE.Group();
+  private isoGateGlbMounted = false;
   private isoGateLed: THREE.Mesh;
 
   private elevatorShaftGroup = new THREE.Group();
   private elevatorShaftMaxFloorY = -1;
   private elevatorCab = new THREE.Group();
+  private elevatorFallback = new THREE.Group();
+  private elevatorGlbMounted = false;
   private elevatorCabLight: THREE.PointLight;
 
   private carapaceGroup = new THREE.Group();
@@ -72,8 +85,9 @@ export class BunkerScene3D {
   private dummy = new THREE.Object3D();
   private tmpColor = new THREE.Color();
 
-  constructor(mats: PbrMaterialLibrary) {
+  constructor(mats: PbrMaterialLibrary, glbCache?: GlbOverrideCache) {
     this.mats = mats;
+    this.glbCache = glbCache;
 
     this.root.add(this.structureGroup);
     this.root.add(this.rockGroup);
@@ -260,25 +274,26 @@ export class BunkerScene3D {
     slab.position.set(0, 1.76, 0);
     slab.castShadow = true;
     slab.receiveShadow = true;
-    this.outerGateLeaf.add(slab);
+    this.outerGateFallback.add(slab);
 
     // Heavy horizontal reinforcement ribs
     for (const ry of [0.55, 1.45, 2.35, 3.1]) {
       const rib = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.16, 1.92), this.mats.gunmetal);
       rib.position.set(0, ry, 0);
-      this.outerGateLeaf.add(rib);
+      this.outerGateFallback.add(rib);
     }
 
     const armor2 = new THREE.Mesh(new THREE.BoxGeometry(0.74, 2.1, 1.56), this.mats.gunmetal);
     armor2.position.set(-0.04, 1.65, 0);
     armor2.visible = false;
-    this.outerGateLeaf.add(armor2);
+    this.outerGateFallback.add(armor2);
 
     const armor3 = new THREE.Mesh(new THREE.BoxGeometry(0.84, 2.4, 1.7), this.mats.hazardYellow);
     armor3.position.set(0, 1.75, 0);
     armor3.scale.set(1, 0.12, 1);
     armor3.visible = false;
-    this.outerGateLeaf.add(armor3);
+    this.outerGateFallback.add(armor3);
+    this.outerGateLeaf.add(this.outerGateFallback);
 
     const ramL = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 3.1, 10), this.mats.chromePiston);
     ramL.position.set(0, 2.9, -0.58);
@@ -311,11 +326,12 @@ export class BunkerScene3D {
     const leaf = new THREE.Mesh(new THREE.BoxGeometry(0.32, 3.45, 1.75), this.mats.rivetedSteel);
     leaf.position.set(0, 1.72, 0);
     leaf.castShadow = true;
-    this.isoGateLeaf.add(leaf);
+    this.isoGateFallback.add(leaf);
 
     const viewport = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.48, 0.62), this.mats.cyanHolo);
     viewport.position.set(0, 2.35, 0.25);
-    this.isoGateLeaf.add(viewport);
+    this.isoGateFallback.add(viewport);
+    this.isoGateLeaf.add(this.isoGateFallback);
 
     const ledMat = new THREE.MeshStandardMaterial({
       color: 0x38bdf8,
@@ -337,24 +353,25 @@ export class BunkerScene3D {
     const floorPlate = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.12, 1.48), this.mats.hazardYellow);
     floorPlate.position.set(0, 0.06, 0);
     floorPlate.castShadow = true;
-    this.elevatorCab.add(floorPlate);
+    this.elevatorFallback.add(floorPlate);
 
     const roofPlate = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.12, 1.48), this.mats.rivetedSteel);
     roofPlate.position.set(0, 2.04, 0);
     roofPlate.castShadow = true;
-    this.elevatorCab.add(roofPlate);
+    this.elevatorFallback.add(roofPlate);
 
     const backGrille = new THREE.Mesh(new THREE.BoxGeometry(1.44, 1.92, 0.08), this.mats.gunmetal);
     backGrille.position.set(0, 1.05, -0.7);
-    this.elevatorCab.add(backGrille);
+    this.elevatorFallback.add(backGrille);
 
     for (const px of [-0.7, 0.7]) {
       for (const pz of [-0.68, 0.68]) {
         const post = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.94, 0.08), this.mats.gunmetal);
         post.position.set(px, 1.05, pz);
-        this.elevatorCab.add(post);
+        this.elevatorFallback.add(post);
       }
     }
+    this.elevatorCab.add(this.elevatorFallback);
 
     const lantern = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.06, 0.25), this.mats.amberEmissive);
     lantern.position.set(0, 1.95, 0);
@@ -764,7 +781,50 @@ export class BunkerScene3D {
     }
   }
 
+  private syncStructuralGlbs(): void {
+    if (!this.glbCache) return;
+    if (!this.outerGateGlbMounted) {
+      const asset = this.glbCache.getLoaded(PROP_MODEL_URLS.blast_gate);
+      if (asset) {
+        const clone = this.glbCache.instantiateClone(asset);
+        prepareGlbMeshes(clone, { castShadow: true, receiveShadow: true, envMapIntensity: 0.78 });
+        // Turn hazard-striped hydraulic outer face toward -X (wasteland side)
+        clone.rotation.y = Math.PI * 0.5;
+        const fitted = fitPropGlbToBox(clone, 0.78, 3.52, 1.98, 0);
+        this.outerGateLeaf.add(fitted);
+        this.outerGateFallback.visible = false;
+        this.outerGateGlbMounted = true;
+      }
+    }
+    if (!this.isoGateGlbMounted) {
+      const asset = this.glbCache.getLoaded(PROP_MODEL_URLS.isolation_gate);
+      if (asset) {
+        const clone = this.glbCache.instantiateClone(asset);
+        prepareGlbMeshes(clone, { castShadow: true, receiveShadow: true, envMapIntensity: 0.78 });
+        clone.rotation.y = -Math.PI * 0.5;
+        const fitted = fitPropGlbToBox(clone, 0.52, 3.45, 1.85, 0);
+        this.isoGateLeaf.add(fitted);
+        this.isoGateFallback.visible = false;
+        this.isoGateGlbMounted = true;
+      }
+    }
+    if (!this.elevatorGlbMounted) {
+      const asset = this.glbCache.getLoaded(PROP_MODEL_URLS.elevator_cab);
+      if (asset) {
+        const clone = this.glbCache.instantiateClone(asset);
+        prepareGlbMeshes(clone, { castShadow: true, receiveShadow: true, envMapIntensity: 0.8 });
+        // Flip -Z doorway opening toward +Z cutaway camera so interior & passenger remain visible
+        clone.rotation.y = Math.PI;
+        const fitted = fitPropGlbToBox(clone, 1.65, 2.15, 1.55, 0);
+        this.elevatorCab.add(fitted);
+        this.elevatorFallback.visible = false;
+        this.elevatorGlbMounted = true;
+      }
+    }
+  }
+
   update(state: GameState, dt: number, outerGateAnim: number, isoGateAnim: number): void {
+    this.syncStructuralGlbs();
     this.syncStructureShell(state);
     this.syncElevatorShaft(state);
     this.syncRockGrid(state);

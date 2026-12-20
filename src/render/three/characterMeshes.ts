@@ -1,4 +1,13 @@
 import * as THREE from 'three';
+import {
+  CHARACTER_MODEL_URLS,
+  type CharacterModelKey,
+  GlbOverrideCache,
+  PROP_MODEL_URLS,
+  fitPropGlbToBox,
+  prepareGlbMeshes,
+} from './glbLoader';
+import { SkinnedCharacterInstance } from './skinnedCharacter';
 import { getPlayerMuzzleWorldPos } from '../../systems/combat';
 import type {
   GameState,
@@ -310,20 +319,100 @@ function animateWalkPose(rig: HumanoidRig, phase: number, speedNorm: number): vo
   rig.hips.position.y = 0.88 - Math.abs(c) * 0.04 * Math.min(1, speedNorm);
 }
 
+const ZOMBIE_MODEL_SPEC: Record<
+  ZombieTier,
+  {
+    key: CharacterModelKey;
+    height: number;
+    reach: number;
+    lean: number;
+    emissiveHex?: number;
+    emissiveIntensity?: number;
+  }
+> = {
+  white: { key: 'zombie_white', height: 1.66, reach: 0.52, lean: 0.2 },
+  green: { key: 'zombie_green', height: 1.82, reach: 0.55, lean: 0.22 },
+  runner: { key: 'zombie_runner', height: 1.62, reach: 0.42, lean: 0.34 },
+  armored: { key: 'zombie_heavy', height: 1.98, reach: 0.52, lean: 0.18 },
+  acid: {
+    key: 'zombie_green',
+    height: 1.72,
+    reach: 0.56,
+    lean: 0.24,
+    emissiveHex: 0x22c55e,
+    emissiveIntensity: 0.35,
+  },
+  howler: {
+    key: 'zombie_runner',
+    height: 1.68,
+    reach: 0.62,
+    lean: 0.26,
+    emissiveHex: 0x818cf8,
+    emissiveIntensity: 0.38,
+  },
+  boss: { key: 'zombie_boss', height: 2.38, reach: 0.6, lean: 0.16 },
+};
+
+const WEAPON_GLB_SCALE: Record<WeaponId, number> = {
+  pistol: 0.56,
+  crossbow: 0.88,
+  shotgun: 0.92,
+  pulse: 1.0,
+  railgun: 1.16,
+};
+
+function hideProceduralMeshes(rootObj: THREE.Object3D): void {
+  rootObj.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (mesh.isMesh) {
+      mesh.visible = false;
+    }
+  });
+}
+
+function buildFittedRifleMesh(
+  cache: GlbOverrideCache,
+  scaleMult: number,
+): THREE.Group | null {
+  const asset = cache.getLoaded(PROP_MODEL_URLS.tactical_rifle);
+  if (!asset) return null;
+  const clone = cache.instantiateClone(asset);
+  prepareGlbMeshes(clone, {
+    castShadow: true,
+    receiveShadow: true,
+    envMapIntensity: 0.82,
+  });
+  clone.updateMatrixWorld(true);
+  const rawBox = new THREE.Box3().setFromObject(clone);
+  const rawSize = new THREE.Vector3();
+  rawBox.getSize(rawSize);
+  // Orient longest barrel axis along +Z in weaponSocket space
+  if (rawSize.x >= rawSize.z && rawSize.x >= rawSize.y) {
+    clone.rotation.y = -Math.PI * 0.5;
+  }
+  const fitted = fitPropGlbToBox(clone, 0.16 * scaleMult, 0.24 * scaleMult, 0.72 * scaleMult, -0.05);
+  fitted.position.set(0, -0.03, 0.22 * scaleMult);
+  return fitted;
+}
+
 interface ZombieEntityVis {
   tier: ZombieTier;
   rig: HumanoidRig;
+  skinned?: SkinnedCharacterInstance;
 }
 
 interface DyingCorpseVis {
   rig: HumanoidRig;
+  skinned?: SkinnedCharacterInstance;
   ttl: number;
   dir: number;
 }
 
 interface BotVisual {
   group: THREE.Group;
+  fallbackGroup: THREE.Group;
   drill: THREE.Mesh;
+  glbMounted?: boolean;
 }
 
 /**
@@ -333,8 +422,12 @@ interface BotVisual {
 export class CharacterScene3D {
   readonly root = new THREE.Group();
   private mats: PbrMaterialLibrary;
+  private glbCache?: GlbOverrideCache;
 
   private playerRig: HumanoidRig;
+  private playerSkinned: SkinnedCharacterInstance | null = null;
+  private playerGlbWeapon: THREE.Group | null = null;
+  private playerGlbWeaponId: WeaponId | null = null;
   private currentWeapon: WeaponId = 'pistol';
   private weaponMeshes = new Map<WeaponId, { group: THREE.Group; muzzleLocalX: number }>();
   private muzzleMarker = new THREE.Object3D();
@@ -346,18 +439,25 @@ export class CharacterScene3D {
   private dyingCorpses: DyingCorpseVis[] = [];
 
   private raiderGroup = new THREE.Group();
-  private raiderVisuals = new Map<number, HumanoidRig>();
+  private raiderVisuals = new Map<
+    number,
+    { rig: HumanoidRig; skinned?: SkinnedCharacterInstance; glbGun?: boolean; isBreacher: boolean }
+  >();
 
   private survivorGroup = new THREE.Group();
-  private survivorVisuals = new Map<string, { rig: HumanoidRig; roleKey: string }>();
+  private survivorVisuals = new Map<
+    string,
+    { rig: HumanoidRig; skinned?: SkinnedCharacterInstance; roleKey: string }
+  >();
 
   private botGroup = new THREE.Group();
   private botVisuals = new Map<string, BotVisual>();
 
   private muzzleWorldPos = new THREE.Vector3();
 
-  constructor(mats: PbrMaterialLibrary) {
+  constructor(mats: PbrMaterialLibrary, glbCache?: GlbOverrideCache) {
     this.mats = mats;
+    this.glbCache = glbCache;
 
     // 1. Hero Player Rig
     this.playerRig = createArticulatedBiped({
@@ -410,19 +510,21 @@ export class CharacterScene3D {
 
   private buildTrackedBot(): BotVisual {
     const group = new THREE.Group();
+    const fallbackGroup = new THREE.Group();
     const treads = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.28, 0.68), this.mats.cutawayFrame);
     treads.position.set(0, 0.14, 0);
     treads.castShadow = true;
-    group.add(treads);
+    fallbackGroup.add(treads);
 
     const chassis = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.48, 0.56), this.mats.hazardYellow);
     chassis.position.set(-0.04, 0.5, 0);
     chassis.castShadow = true;
-    group.add(chassis);
+    fallbackGroup.add(chassis);
 
     const eye = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.14, 0.3), this.mats.cyanHolo);
     eye.position.set(0.32, 0.6, 0);
-    group.add(eye);
+    fallbackGroup.add(eye);
+    group.add(fallbackGroup);
 
     const drill = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.52, 8), this.mats.chromePiston);
     drill.rotation.z = -Math.PI * 0.5;
@@ -430,7 +532,38 @@ export class CharacterScene3D {
     drill.castShadow = true;
     group.add(drill);
 
-    return { group, drill };
+    return { group, fallbackGroup, drill };
+  }
+
+  private tryUpgradePlayerSkinned(): void {
+    if (!this.glbCache) return;
+    if (!this.playerSkinned) {
+      const heroAsset = this.glbCache.getLoaded(CHARACTER_MODEL_URLS.player);
+      if (heroAsset) {
+        const skinned = new SkinnedCharacterInstance(heroAsset, 1.74);
+        skinned.root.rotation.y = Math.PI * 0.5;
+        this.playerRig.root.add(skinned.root);
+        hideProceduralMeshes(this.playerRig.hips);
+        this.playerSkinned = skinned;
+      }
+    }
+
+    if (this.playerSkinned && this.playerGlbWeaponId !== this.currentWeapon) {
+      const nextGun = buildFittedRifleMesh(
+        this.glbCache,
+        WEAPON_GLB_SCALE[this.currentWeapon] ?? 0.9,
+      );
+      if (nextGun) {
+        if (this.playerGlbWeapon) {
+          this.playerSkinned.weaponSocket.remove(this.playerGlbWeapon);
+        }
+        this.playerSkinned.weaponSocket.add(nextGun);
+        this.playerGlbWeapon = nextGun;
+        this.playerGlbWeaponId = this.currentWeapon;
+        const oldFallback = this.weaponMeshes.get(this.currentWeapon);
+        if (oldFallback) oldFallback.group.visible = false;
+      }
+    }
   }
 
   update(state: GameState, dt: number): void {
@@ -448,10 +581,12 @@ export class CharacterScene3D {
       this.currentWeapon = p.weapon;
       const newW = this.weaponMeshes.get(this.currentWeapon);
       if (newW) {
-        newW.group.visible = true;
+        newW.group.visible = !this.playerSkinned;
         this.muzzleMarker.position.set(newW.muzzleLocalX, 0.04, 0);
       }
     }
+
+    this.tryUpgradePlayerSkinned();
 
     // Leg locomotion + torso aim pitch + recoil kick
     const walkPhase = p.animPhase ?? state.elapsedTime * 7;
@@ -475,15 +610,28 @@ export class CharacterScene3D {
     // Stronger tactical beam outside or during blackout
     this.flashlight.intensity = p.x < 0 || state.shelter.blackout ? 34 : 12;
 
-    // Hurt red flash on hero
     const playerHurt = (p.hurtTimer ?? 0) > 0;
-    this.playerRig.bodyMeshes.forEach((m) => {
-      const mat = m.material as THREE.MeshStandardMaterial;
-      if (mat.emissive && m !== this.playerRig.bodyMeshes[this.playerRig.bodyMeshes.length - 1]) {
-        mat.emissive.setHex(playerHurt ? 0xef4444 : 0x000000);
-        mat.emissiveIntensity = playerHurt ? 0.6 : 0;
-      }
-    });
+    if (this.playerSkinned) {
+      this.playerSkinned.applyPose({
+        mode: 'hero',
+        walkPhase,
+        moveRatio,
+        localAim,
+        recoilKick,
+        shoveThrust,
+        hurt: playerHurt,
+        elapsedTime: state.elapsedTime,
+      });
+    } else {
+      // Hurt red flash on procedural hero fallback
+      this.playerRig.bodyMeshes.forEach((m) => {
+        const mat = m.material as THREE.MeshStandardMaterial;
+        if (mat.emissive && m !== this.playerRig.bodyMeshes[this.playerRig.bodyMeshes.length - 1]) {
+          mat.emissive.setHex(playerHurt ? 0xef4444 : 0x000000);
+          mat.emissiveIntensity = playerHurt ? 0.6 : 0;
+        }
+      });
+    }
 
     // 2. Zombies + Collapsing Corpses
     const aliveIds = new Set<number>();
@@ -499,6 +647,18 @@ export class CharacterScene3D {
         this.zombieVisuals.set(z.id, vis);
       }
 
+      const zSpec = ZOMBIE_MODEL_SPEC[z.tier];
+      if (!vis.skinned && this.glbCache) {
+        const zAsset = this.glbCache.getLoaded(CHARACTER_MODEL_URLS[zSpec.key]);
+        if (zAsset) {
+          const skinned = new SkinnedCharacterInstance(zAsset, zSpec.height);
+          skinned.root.rotation.y = Math.PI * 0.5;
+          vis.rig.root.add(skinned.root);
+          hideProceduralMeshes(vis.rig.hips);
+          vis.skinned = skinned;
+        }
+      }
+
       this.prevZombieSnap.set(z.id, { tier: z.tier, x: z.x, y: z.y, vx: z.vx });
       const rig = vis.rig;
       rig.root.position.set(worldLen(z.x), -worldLen(z.y), 0.08 + ((z.id % 5) - 2) * 0.05);
@@ -507,28 +667,42 @@ export class CharacterScene3D {
 
       const phase = z.animPhase ?? state.elapsedTime * 5 + z.id;
       const spd = Math.min(1, Math.abs(z.vx) / Math.max(40, z.speed));
-      animateWalkPose(rig, phase, spd);
-
-      // Realistic zombie arm lurch & gate slamming animations
       const atk = z.attackAnimTimer ?? 0;
-      if (atk > 0) {
-        const swing = Math.sin((1 - atk / 0.45) * Math.PI);
-        rig.torso.rotation.z = -0.25 * swing;
-        rig.armL.rotation.z = Math.PI * 0.5 + swing * 0.95;
-        rig.armR.rotation.z = Math.PI * 0.5 + swing * 0.95;
-      } else {
-        const reach = z.tier === 'runner' ? 0.35 : 0.55;
-        rig.torso.rotation.z = z.tier === 'runner' ? -0.32 : -0.14;
-        rig.armL.rotation.z = Math.PI * reach + Math.sin(phase) * 0.16;
-        rig.armR.rotation.z = Math.PI * reach - Math.sin(phase) * 0.16;
-      }
-
       const zHurt = (z.hurtTimer ?? 0) > 0;
-      for (const m of rig.bodyMeshes) {
-        const mat = m.material as THREE.MeshStandardMaterial;
-        if (mat !== this.mats.hydroGlow && mat !== this.mats.dangerRedEmissive && mat.emissive) {
-          mat.emissive.setHex(zHurt ? 0xdc2626 : 0x000000);
-          mat.emissiveIntensity = zHurt ? 0.75 : 0;
+
+      if (vis.skinned) {
+        vis.skinned.applyPose({
+          mode: 'zombie',
+          walkPhase: phase,
+          moveRatio: spd,
+          attackAnimTimer: atk,
+          reach: zSpec.reach,
+          lean: zSpec.lean,
+          baseEmissiveHex: zSpec.emissiveHex,
+          baseEmissiveIntensity: zSpec.emissiveIntensity,
+          hurt: zHurt,
+          elapsedTime: state.elapsedTime,
+        });
+      } else {
+        animateWalkPose(rig, phase, spd);
+        if (atk > 0) {
+          const swing = Math.sin((1 - atk / 0.45) * Math.PI);
+          rig.torso.rotation.z = -0.25 * swing;
+          rig.armL.rotation.z = Math.PI * 0.5 + swing * 0.95;
+          rig.armR.rotation.z = Math.PI * 0.5 + swing * 0.95;
+        } else {
+          const reach = z.tier === 'runner' ? 0.35 : 0.55;
+          rig.torso.rotation.z = z.tier === 'runner' ? -0.32 : -0.14;
+          rig.armL.rotation.z = Math.PI * reach + Math.sin(phase) * 0.16;
+          rig.armR.rotation.z = Math.PI * reach - Math.sin(phase) * 0.16;
+        }
+
+        for (const m of rig.bodyMeshes) {
+          const mat = m.material as THREE.MeshStandardMaterial;
+          if (mat !== this.mats.hydroGlow && mat !== this.mats.dangerRedEmissive && mat.emissive) {
+            mat.emissive.setHex(zHurt ? 0xdc2626 : 0x000000);
+            mat.emissiveIntensity = zHurt ? 0.75 : 0;
+          }
         }
       }
     }
@@ -541,10 +715,30 @@ export class CharacterScene3D {
         if (snap) {
           this.prevZombieSnap.delete(id);
           const corpseRig = buildZombieMesh(snap.tier, this.mats);
+          let corpseSkinned: SkinnedCharacterInstance | undefined;
+          const zSpec = ZOMBIE_MODEL_SPEC[snap.tier];
+          if (this.glbCache) {
+            const zAsset = this.glbCache.getLoaded(CHARACTER_MODEL_URLS[zSpec.key]);
+            if (zAsset) {
+              corpseSkinned = new SkinnedCharacterInstance(zAsset, zSpec.height);
+              corpseSkinned.root.rotation.y = snap.vx >= 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+              corpseSkinned.applyPose({
+                mode: 'zombie',
+                walkPhase: 0,
+                moveRatio: 0,
+                lean: 0.45,
+                baseEmissiveHex: zSpec.emissiveHex,
+                baseEmissiveIntensity: zSpec.emissiveIntensity,
+              });
+              corpseRig.root.add(corpseSkinned.root);
+              hideProceduralMeshes(corpseRig.hips);
+            }
+          }
           corpseRig.root.position.set(worldLen(snap.x), -worldLen(snap.y), 0.1);
           this.zombieGroup.add(corpseRig.root);
           this.dyingCorpses.push({
             rig: corpseRig,
+            skinned: corpseSkinned,
             ttl: 1.0,
             dir: snap.vx >= 0 ? -1 : 1,
           });
@@ -574,32 +768,66 @@ export class CharacterScene3D {
     for (const r of state.raiders ?? []) {
       if (r.hp <= 0) continue;
       raiderIds.add(r.id);
-      let rig = this.raiderVisuals.get(r.id);
-      if (!rig) {
-        rig = createArticulatedBiped({
-          scale: r.kind === 'breacher' ? 1.08 : 0.98,
+      let entry = this.raiderVisuals.get(r.id);
+      if (!entry) {
+        const isBreacher = r.kind === 'breacher';
+        const rig = createArticulatedBiped({
+          scale: isBreacher ? 1.08 : 0.98,
           torsoColor: 0x7c2d12,
           limbColor: 0x27272a,
           skinColor: 0xb49680,
           eyeColor: 0xef4444,
           helmet: true,
-          armoredPlates: r.kind === 'breacher',
+          armoredPlates: isBreacher,
           mats: this.mats,
         });
-        const gun = buildWeaponMesh(r.kind === 'breacher' ? 'shotgun' : 'pistol', this.mats);
+        const gun = buildWeaponMesh(isBreacher ? 'shotgun' : 'pistol', this.mats);
         rig.weaponSocket.add(gun.group);
         this.raiderGroup.add(rig.root);
-        this.raiderVisuals.set(r.id, rig);
+        entry = { rig, isBreacher };
+        this.raiderVisuals.set(r.id, entry);
       }
+
+      if (!entry.skinned && this.glbCache) {
+        const rAsset = this.glbCache.getLoaded(CHARACTER_MODEL_URLS.raider);
+        if (rAsset) {
+          const skinned = new SkinnedCharacterInstance(rAsset, entry.isBreacher ? 1.84 : 1.72);
+          skinned.root.rotation.y = Math.PI * 0.5;
+          entry.rig.root.add(skinned.root);
+          hideProceduralMeshes(entry.rig.hips);
+          entry.skinned = skinned;
+        }
+      }
+      if (entry.skinned && !entry.glbGun && this.glbCache) {
+        const gun = buildFittedRifleMesh(this.glbCache, entry.isBreacher ? 0.92 : 0.72);
+        if (gun) {
+          entry.skinned.weaponSocket.add(gun);
+          entry.glbGun = true;
+        }
+      }
+
+      const rig = entry.rig;
       rig.root.position.set(worldLen(r.x), -worldLen(r.y), 0.12);
       const rFace = r.facing ?? (r.vx >= 0 ? 1 : -1);
       rig.root.rotation.y = rFace > 0 ? 0 : Math.PI;
-      animateWalkPose(rig, r.animPhase ?? state.elapsedTime * 6, Math.min(1, Math.abs(r.vx) / 140));
-      rig.armR.rotation.z = Math.PI * 0.5;
+      const rPhase = r.animPhase ?? state.elapsedTime * 6;
+      const rSpd = Math.min(1, Math.abs(r.vx) / 140);
+      if (entry.skinned) {
+        entry.skinned.applyPose({
+          mode: 'raider',
+          walkPhase: rPhase,
+          moveRatio: rSpd,
+          localAim: 0,
+          elapsedTime: state.elapsedTime,
+        });
+      } else {
+        animateWalkPose(rig, rPhase, rSpd);
+        rig.armR.rotation.z = Math.PI * 0.5;
+      }
     }
-    for (const [id, rig] of this.raiderVisuals.entries()) {
+    for (const [id, entry] of this.raiderVisuals.entries()) {
       if (!raiderIds.has(id)) {
-        this.raiderGroup.remove(rig.root);
+        this.raiderGroup.remove(entry.rig.root);
         this.raiderVisuals.delete(id);
       }
     }
@@ -632,11 +860,30 @@ export class CharacterScene3D {
         entry = { rig, roleKey };
         this.survivorVisuals.set(s.id, entry);
       }
+
+      if (!entry.skinned && this.glbCache) {
+        const sAsset = this.glbCache.getLoaded(CHARACTER_MODEL_URLS.survivor);
+        if (sAsset) {
+          const skinned = new SkinnedCharacterInstance(sAsset, 1.66);
+          skinned.root.rotation.y = Math.PI * 0.5;
+          entry.rig.root.add(skinned.root);
+          hideProceduralMeshes(entry.rig.hips);
+          entry.skinned = skinned;
+        }
+      }
+
       const wx = s.rescued ? s.x : s.fieldX;
       const wy = s.rescued ? 0 : 0;
       const floorWy = s.rescued ? getSurvivorFloorY(s) : wy;
       entry.rig.root.position.set(worldLen(wx), -worldLen(floorWy), -0.18);
-      if (s.rescued) {
+      if (entry.skinned) {
+        entry.skinned.applyPose({
+          mode: s.rescued ? 'survivor_indoor' : 'survivor_field',
+          walkPhase: state.elapsedTime * 3.5 + wx * 0.05,
+          moveRatio: s.rescued ? 0.35 : 0,
+          elapsedTime: state.elapsedTime,
+        });
+      } else if (s.rescued) {
         animateWalkPose(entry.rig, state.elapsedTime * 3.5 + wx * 0.05, 0.35);
       } else {
         entry.rig.armL.rotation.z = Math.PI * 0.75 + Math.sin(state.elapsedTime * 5) * 0.25;
@@ -659,10 +906,25 @@ export class CharacterScene3D {
         this.botGroup.add(vis.group);
         this.botVisuals.set(bot.id, vis);
       }
+      if (!vis.glbMounted && this.glbCache) {
+        const bAsset = this.glbCache.getLoaded(PROP_MODEL_URLS.bot);
+        if (bAsset) {
+          const clone = this.glbCache.instantiateClone(bAsset);
+          prepareGlbMeshes(clone, { castShadow: true, receiveShadow: true, envMapIntensity: 0.8 });
+          const fitted = fitPropGlbToBox(clone, 1.15, 0.92, 0.85, 0);
+          vis.group.add(fitted);
+          vis.fallbackGroup.visible = false;
+          vis.drill.visible = false;
+          vis.glbMounted = true;
+        }
+      }
       vis.group.position.set(worldLen(bot.x), -worldLen(bot.y), 0.22);
       vis.group.rotation.y = bot.targetX >= bot.x ? 0 : Math.PI;
       if (bot.activity === 'digging' || bot.activity === 'maintaining') {
         vis.drill.rotation.x += dt * 18;
+        if (vis.glbMounted) {
+          vis.group.position.y += Math.abs(Math.sin(state.elapsedTime * 22)) * 0.025;
+        }
       }
     }
     for (const [id, vis] of this.botVisuals.entries()) {
