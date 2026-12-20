@@ -95,7 +95,7 @@ src/
 - `buildZombieMesh`、`buildWeaponMesh`、`buildUndergroundRoomMesh`、`buildInteriorDefenseMesh` 仍保留同步几何体构建，并在浏览器异步 `.glb` 就绪后在视觉层面无缝隐藏回退几何体、挂载高精度 `.glb`，因此全套 Vitest 单测无需启动 WebGL 上下文即可在 3 秒内完整运行。
 
 ### 3.4 本地 3D 资产生产环境（仅供二次制作用）
-本项目的 29 个 `.glb` 由作者在本地 WSL2 (`Ubuntu-26.04`) + RTX 3090 (24 GB VRAM) 上生成，工具链安装目录在 `/home/mahe/godogen_assets/`：
+本项目的 29 个 `.glb` 由作者在本地 WSL2 (`Ubuntu-26.04.1 LTS`) + RTX 3090 (24 GB VRAM) 上生成，工具链安装目录在 `/home/mahe/godogen_assets/`（完整软件版本、CUDA 扩展编译参数、SOP 步骤与跨平台踩坑排查见 [《工具链、环境与全流程说明》](./TOOLCHAIN_AND_WORKFLOW.md)）：
 - `gen3d`（TRELLIS.2-4B）：单卡务必**串行**执行 `--type 1024_cascade --faces 12000~20000 --tex 1024 --seed 42`，不要与图像模型并发抢显存；生成后先检查 4 视图预览图（`Col 1 = +X相机, Col 2 = +Z相机, Col 3 = -X相机, Col 4 = -Z相机`）与 `glb` 包围盒，再确定场景中的 `rotation.y`。
 - `mia-rig`（Make-It-Animatable）：使用 `--anim none --json` 为 A/T-pose 角色生成纯骨骼绑定 `.glb`。
 - 仓库内已直接打包所有最终 `.glb` 文件，**普通前端运行和二次开发无需配置上述 GPU 环境**。

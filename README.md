@@ -118,8 +118,22 @@ npm run dev     # 启动本地开发服务器 (http://localhost:5173)
 
 ---
 
+## 研发工具链与制作流程概览
+
+本项目在 **Windows 宿主机（前端引擎 + 测试构建 + 实机 WebGL 验收）** 与 **WSL2 `Ubuntu 26.04.1 LTS` + `RTX 3090 24GB`（本地离线 AI 资产工厂）** 双环境下协作完成，全流程零外部运行时 API 依赖：
+
+- **2D 与参考图**：`Qwen-Image-2.1` INT8 生成 27 张写实立绘/贴图/乌云，以及专为 3D 重建规范化的 `1024×1024` 正面对称宽 A-Pose 透明参考图。
+- **3D 建模与骨骼绑定**：`TRELLIS.2-4B` (`gen3d`) 生成 8 个角色/丧尸网格与 21 个硬表面设施/防线/载具/枪械 `.glb`；`Make-It-Animatable` (`mia-rig` + `Blender 4.5.14 LTS`) 自动绑定 22 根 Mixamo 标准骨骼。
+- **写实音效与音乐**：`Stable Audio small-sfx` 生成 28 个 `.ogg` 音效，配合原生 Web Audio 三档低通滤波（`18000 / 320 / 150 Hz`）与自适应双情绪 BGM 实时作曲器。
+- **3D 引擎与闭环验收**：`TypeScript 5.7` + `Three.js 0.187`（PMREM IBL、ACES 色调映射、UnrealBloom、Sobel 动态法线、`SkinnedCharacterInstance` FK 骨骼驱动）+ `Vitest 3.2`（19 套件 / 83 项测试）+ 浏览器 WebGL 多视角截图实测。
+
+> 详细环境版本、软件架构与踩坑避雷指南请参阅 [《工具链、环境与全流程说明》](./docs/TOOLCHAIN_AND_WORKFLOW.md)。
+
+---
+
 ## 文档导航
 
-- 📘 **工程交接文档**：[`docs/HANDOFF.md`](./docs/HANDOFF.md) — 架构剖析、Mixamo GLB 关键坑点、本地 RTX 3090 3D 资产管线、验收标准与待办路线图
+- 🛠️ **工具链、环境与制作全流程**：[`docs/TOOLCHAIN_AND_WORKFLOW.md`](./docs/TOOLCHAIN_AND_WORKFLOW.md) — 双系统软硬件版本、AI 资产管线 SOP、Mixamo `Armature` 等工程踩坑实录
+- 📘 **工程交接文档**：[`docs/HANDOFF.md`](./docs/HANDOFF.md) — 架构剖析、Mixamo GLB 关键坑点、验收标准与待办路线图
 - 📐 **MVP 设计规格**：[`docs/superpowers/specs/2026-12-19-mountain-fortress-mvp-design.md`](./docs/superpowers/specs/2026-12-19-mountain-fortress-mvp-design.md)
 - 📋 **MVP 实施计划**：[`docs/superpowers/plans/2026-12-19-milestone-1-playable-mvp.md`](./docs/superpowers/plans/2026-12-19-milestone-1-playable-mvp.md)
