@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import { ASSET_MANIFEST } from '../src/assets/manifest';
 import { WORLD } from '../src/core/constants';
 import { createInitialState } from '../src/core/state';
-import { enterClosedPhase } from '../src/core/simulation';
+import { applyLightningStrike, enterClosedPhase, stepSimulation } from '../src/core/simulation';
 import type { InputState } from '../src/core/types';
 import { computeAudioMixParams, computeProximityGain } from '../src/audio/soundEngine';
 import { createRaider, firePlayerWeapon, stepCombat } from '../src/systems/combat';
 import {
   rideElevatorToFloor,
+  setWeatherTest,
   stepPlayerMovementAndLooting,
   useAirlockDisinfect,
 } from '../src/systems/shelter';
@@ -249,5 +251,46 @@ describe('realistic ballistics floor isolation, proximity audio & world click-to
     expect(airRes.ok).toBe(true);
     expect(s.player.stress).toBeLessThan(42);
     expect(s.player.airlockTimer).toBeGreaterThan(0);
+  });
+
+  it('registers physical material textures, doors, clouds, electronics & multi-stage thunder audio in manifest', () => {
+    const ids = new Set(ASSET_MANIFEST.map((e) => e.id));
+    for (const reqId of [
+      'bg_storm_clouds',
+      'bg_mountain_massif',
+      'tex_rock_granite',
+      'tex_rock_deep',
+      'tex_metal_bulkhead',
+      'tex_bunker_wall',
+      'sprite_blast_gate',
+      'sprite_isolation_gate',
+      'sprite_airlock',
+      'sprite_elevator_cab',
+      'sprite_monitor_wall',
+      'sprite_water_purifier',
+      'sprite_workshop',
+      'sprite_warehouse',
+      'sprite_med_bay',
+      'sprite_server_cluster',
+      'sfx_lightning_crack',
+      'sfx_thunder_rumble',
+    ]) {
+      expect(ids.has(reqId)).toBe(true);
+    }
+  });
+
+  it('triggers immediate lightning_crack SFX on strike followed by delayed rolling thunder', () => {
+    const s = createInitialState(105);
+    setWeatherTest(s, 'storm');
+    s.audioQueue.length = 0;
+
+    applyLightningStrike(s, false);
+    expect(s.audioQueue).toContain('lightning_crack');
+    expect(s.audioQueue).not.toContain('thunder');
+
+    for (let i = 0; i < 12; i++) {
+      stepSimulation(s, 0.06, noInput);
+    }
+    expect(s.audioQueue).toContain('thunder');
   });
 });

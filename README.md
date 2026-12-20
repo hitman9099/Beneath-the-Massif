@@ -41,7 +41,24 @@ URL 调试参数：`?new`（重置存档）、`?seed=N`（固定随机种子）�
 | sprite_generator | 写实地下重型柴油/地热发电机组 | 512x512 RGBA | `public/assets/sprites/generator.png` | local |
 | sprite_hydroponics | 写实地下立体水培植物工厂舱段 | 512x512 RGBA | `public/assets/sprites/hydroponics.png` | local |
 | sprite_bot | 写实履带式地下掘进维修机器人 | 512x512 RGBA | `public/assets/sprites/bot.png` | local |
+| sprite_blast_gate | 写实核防爆重型液压钢甲外闸门 | 512x512 RGBA | `public/assets/sprites/blast_gate.png` | local |
+| sprite_isolation_gate | 写实地下气密舷窗滑轨隔离防爆内门 | 512x512 RGBA | `public/assets/sprites/isolation_gate.png` | local |
+| sprite_airlock | 写实不锈钢负压消毒缓冲风淋舱 | 512x512 RGBA | `public/assets/sprites/airlock.png` | local |
+| sprite_elevator_cab | 写实重工业钢网井道升降梯轿厢 | 512x512 RGBA | `public/assets/sprites/elevator_cab.png` | local |
+| sprite_monitor_wall | 写实六联屏战术监控墙机柜 | 512x512 RGBA | `public/assets/sprites/monitor_wall.png` | local |
+| sprite_rest_cot | 写实军用钢架掩体战备休息床 | 512x512 RGBA | `public/assets/sprites/rest_cot.png` | local |
+| sprite_water_purifier | 写实反渗透净水加压罐与UV杀菌装置 | 512x512 RGBA | `public/assets/sprites/water_purifier.png` | local |
+| sprite_workshop | 写实重工业枪械台与CNC武器工坊 | 512x512 RGBA | `public/assets/sprites/workshop.png` | local |
+| sprite_warehouse | 写实重型工业钢货架与战备物资库 | 512x512 RGBA | `public/assets/sprites/warehouse.png` | local |
+| sprite_med_bay | 写实地下无菌战地急救监护隔离舱 | 512x512 RGBA | `public/assets/sprites/med_bay.png` | local |
+| sprite_server_cluster | 写实液冷智脑超算机柜与电容阵列 | 512x512 RGBA | `public/assets/sprites/server_cluster.png` | local |
 | bg_ruins_parallax | 写实废土都市与深山远景视差背景 | 1024x384 RGB tiled | `public/assets/bg/ruins_parallax.png` | local |
+| bg_storm_clouds | 写实层积暴雨乌云透明滚动云层贴图 | 1024x384 RGBA tiled | `public/assets/bg/storm_clouds.png` | local |
+| bg_mountain_massif | 写实高寒深山花岗岩主峰崖壁背景 | 1024x512 RGBA tiled | `public/assets/bg/mountain_massif.png` | local |
+| tex_rock_granite | 写实浅层花岗岩与页岩断面纹理 | 512x512 RGB tiled | `public/assets/textures/rock_granite.png` | local |
+| tex_rock_deep | 写实深层玄武岩板岩矿脉纹理 | 512x512 RGB tiled | `public/assets/textures/rock_deep.png` | local |
+| tex_metal_bulkhead | 写实军工铆接装甲钢板与承重梁纹理 | 512x512 RGB tiled | `public/assets/textures/metal_bulkhead.png` | local |
+| tex_bunker_wall | 写实地下掩体混凝钢壁内墙纹理 | 512x512 RGB tiled | `public/assets/textures/bunker_wall.png` | local |
 | sfx_horde_loop | 门外尸潮低吼与风声循环 | loop OGG (227.8 KB) | `public/assets/audio/sfx_horde_loop.ogg` | local |
 | sfx_gate_slam | 防爆液压闸门砸落锁闭声 | one-shot OGG (33.1 KB) | `public/assets/audio/sfx_gate_slam.ogg` | local |
 | sfx_door_bang | 丧尸撞击金属门沉闷回响 | one-shot OGG (29.6 KB) | `public/assets/audio/sfx_door_bang.ogg` | local |
@@ -53,7 +70,9 @@ URL 调试参数：`?new`（重置存档）、`?seed=N`（固定随机种子）�
 | sfx_generator_loop | 地下柴油/地热机房近距轰鸣声 | loop OGG (168.6 KB) | `public/assets/audio/sfx_generator_loop.ogg` | local |
 | sfx_rain_loop | 写实暴雨砸落掩体与湿地环境循环 | loop OGG (237.4 KB) | `public/assets/audio/sfx_rain_loop.ogg` | local |
 | sfx_wind_loop | 暴雪寒风掠过深山废墟呼啸循环 | loop OGG (203.8 KB) | `public/assets/audio/sfx_wind_loop.ogg` | local |
-| sfx_thunder | 写实雷电炸裂与山谷滚雷声 | one-shot OGG (67.6 KB) | `public/assets/audio/sfx_thunder.ogg` | local |
+| sfx_lightning_crack | 近距云地闪电击穿空气爆裂电鞭声 | one-shot OGG (36.8 KB) | `public/assets/audio/sfx_lightning_crack.ogg` | local |
+| sfx_thunder | 写实重雷爆炸与山谷深沉滚雷声 | one-shot OGG (116.6 KB) | `public/assets/audio/sfx_thunder.ogg` | local |
+| sfx_thunder_rumble | 群山深处低频滚雷透岩震颤余响 | one-shot OGG (114.4 KB) | `public/assets/audio/sfx_thunder_rumble.ogg` | local |
 | sfx_laser_fire | 房顶定向高能激光炮击发脉冲 | one-shot OGG (38.3 KB) | `public/assets/audio/sfx_laser_fire.ogg` | local |
 | sfx_drone_shot | 侦察无人机消音短点射 | one-shot OGG (35.3 KB) | `public/assets/audio/sfx_drone_shot.ogg` | local |
 | sfx_gun_pistol | 旧式手枪实弹射击声 | one-shot OGG (26.3 KB) | `public/assets/audio/sfx_gun_pistol.ogg` | local |

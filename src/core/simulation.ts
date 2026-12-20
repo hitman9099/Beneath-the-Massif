@@ -337,6 +337,7 @@ export function applyLightningStrike(state: GameState, forceHitZombie = false): 
   w.lightningFlash = 1.0;
   w.thunderDelay = 0.22 + nextRandom(state) * 0.28;
   w.lightningCooldown = 5.0 + nextRandom(state) * 6.5;
+  state.audioQueue.push('lightning_crack');
 
   const extZombies = state.zombies.filter((z) => z.hp > 0 && z.x < 0);
   if (

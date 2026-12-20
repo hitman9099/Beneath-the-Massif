@@ -618,7 +618,8 @@ export class SoundEngine {
       drone_shot: 0.18,
       shock_zap: 0.3,
       sonic_pulse: 0.35,
-      thunder: 1.2,
+      lightning_crack: 0.9,
+      thunder: 1.4,
       alarm: 2.6,
     };
     const minGap = cooldowns[id] ?? 0.04;
@@ -634,6 +635,7 @@ export class SoundEngine {
       id === 'drone_shot' ||
       id === 'shock_zap' ||
       id === 'sonic_pulse' ||
+      id === 'lightning_crack' ||
       id === 'thunder' ||
       ((id === 'zombie_attack' || id === 'laser_fire') && this.playerInsideSealed);
     const dest: AudioNode = routeToExternal ? this.externalFilter : this.masterGain;
@@ -645,21 +647,52 @@ export class SoundEngine {
       g.gain.value =
         id === 'alarm' || id === 'blackout'
           ? 0.26
-          : id === 'thunder' || id === 'orbital_strike' || id === 'gun_railgun'
-            ? 0.96
-            : id === 'zombie_bite' || id === 'player_hurt'
-              ? 0.92
-              : id === 'zombie_attack'
-                ? 0.72
-                : id === 'door_bang'
-                  ? 0.65
-                  : 0.85;
-      if (['zombie_attack', 'zombie_bite', 'door_bang', 'gun_pistol', 'gun_shotgun', 'gun_pulse'].includes(id)) {
+          : id === 'thunder'
+            ? 1.0
+            : id === 'orbital_strike' || id === 'gun_railgun' || id === 'lightning_crack'
+              ? 0.96
+              : id === 'zombie_bite' || id === 'player_hurt'
+                ? 0.92
+                : id === 'zombie_attack'
+                  ? 0.72
+                  : id === 'door_bang'
+                    ? 0.65
+                    : 0.85;
+      if (id === 'thunder') {
+        src.playbackRate.value = 0.94 + Math.random() * 0.11;
+      } else if (
+        ['zombie_attack', 'zombie_bite', 'door_bang', 'gun_pistol', 'gun_shotgun', 'gun_pulse', 'lightning_crack'].includes(
+          id,
+        )
+      ) {
         src.playbackRate.value = 0.92 + Math.random() * 0.16;
       }
       src.connect(g);
       g.connect(dest);
       src.start();
+
+      // Deep sub-bass mountain rock transmission layer when heavy thunder hits
+      if (id === 'thunder') {
+        const rumbleBuf = this.assets.getAudio('sfx_thunder_rumble');
+        const subLp = this.ctx.createBiquadFilter();
+        subLp.type = 'lowpass';
+        subLp.frequency.value = 130;
+        subLp.Q.value = 0.7;
+        const subGain = this.ctx.createGain();
+        subGain.gain.value = this.playerInsideSealed ? 0.38 : 0.55;
+        subLp.connect(subGain);
+        subGain.connect(this.masterGain);
+        if (rumbleBuf) {
+          const rSrc = this.ctx.createBufferSource();
+          rSrc.buffer = rumbleBuf;
+          rSrc.playbackRate.value = 0.93 + Math.random() * 0.1;
+          rSrc.connect(subLp);
+          rSrc.start(now + 0.04);
+        } else {
+          this.synthTone(74, 28, 1.5, 0.34, 'sine', subLp, now);
+          this.synthNoiseBurst(1.6, 140, 0.28, subLp, now);
+        }
+      }
       return;
     }
 
@@ -710,9 +743,15 @@ export class SoundEngine {
       this.synthNoiseBurst(0.4, 1800, 0.15, dest, now);
     } else if (id === 'reload') {
       this.synthTone(620, 880, 0.05, 0.08, 'square', dest, now);
+    } else if (id === 'lightning_crack') {
+      this.synthNoiseBurst(0.14, 3800, 0.36, dest, now);
+      this.synthTone(1650, 120, 0.18, 0.24, 'sawtooth', dest, now);
     } else if (id === 'thunder') {
       this.synthTone(82, 26, 1.35, 0.42, 'sawtooth', dest, now);
       this.synthNoiseBurst(1.4, 280, 0.38, dest, now);
+      if (this.playerInsideSealed) {
+        this.synthTone(68, 28, 1.4, 0.26, 'sine', this.masterGain, now);
+      }
     } else if (id === 'gun_railgun') {
       this.synthTone(1480, 140, 0.28, 0.3, 'sawtooth', dest, now);
       this.synthNoiseBurst(0.22, 3400, 0.26, dest, now);

@@ -84,6 +84,7 @@ export class WorldRenderer {
   private corpses: FallingCorpse[] = [];
   private prevZombies = new Map<number, { x: number; y: number; vx: number; tier: Zombie['tier'] }>();
   private puppetCache = new SpritePuppetCache();
+  private patternCache = new Map<string, CanvasPattern>();
   private lastMuzzleX = 0;
   private lastMuzzleY = -65;
   private prevRecoilTimer = 0;
@@ -125,6 +126,16 @@ export class WorldRenderer {
 
   getCameraPos(): { x: number; y: number } {
     return { x: this.camX, y: this.camY };
+  }
+
+  private getPattern(ctx: CanvasRenderingContext2D, id: string): CanvasPattern | null {
+    const cached = this.patternCache.get(id);
+    if (cached) return cached;
+    const img = this.assets.getImage(id);
+    if (!img || typeof ctx.createPattern !== 'function') return null;
+    const pat = ctx.createPattern(img, 'repeat');
+    if (pat) this.patternCache.set(id, pat);
+    return pat;
   }
 
   screenToWorld(clientX: number, clientY: number): { x: number; y: number } {
@@ -365,22 +376,60 @@ export class WorldRenderer {
     }
     ctx.restore();
 
-    // Heavy drifting storm / blizzard cloud banks
+    // Heavy drifting storm / blizzard cloud banks (prefers real cloud sprite layers)
     if (wKind !== 'clear' && wInt > 0.05) {
-      ctx.save();
-      const cloudColor =
-        wKind === 'blizzard'
-          ? `rgba(148, 163, 184, ${(0.22 * wInt).toFixed(2)})`
-          : `rgba(15, 23, 42, ${(0.36 * wInt).toFixed(2)})`;
-      ctx.fillStyle = cloudColor;
-      const drift = (state.elapsedTime * 18) % 360;
       const cloudRight = getActiveRockCols(state) * WORLD.ROCK_CELL_W + 1800;
-      for (let c = -2700; c < cloudRight; c += 300) {
-        const cx = c - drift;
-        ctx.beginPath();
-        ctx.ellipse(cx, -505, 225, 68, 0, 0, Math.PI * 2);
-        ctx.ellipse(cx + 140, -472, 200, 58, 0, 0, Math.PI * 2);
-        ctx.fill();
+      const cloudImg = this.assets.getImage('bg_storm_clouds');
+      ctx.save();
+      if (cloudImg) {
+        const tileW = 1024;
+        const tileH = 384;
+        const drawDeck = (yPos: number, speed: number, baseAlpha: number, flipOdd: boolean) => {
+          const drift = (state.elapsedTime * speed) % (tileW * 2);
+          ctx.globalAlpha = Math.max(0.08, Math.min(0.95, baseAlpha * wInt));
+          for (let x = -3072; x < cloudRight + tileW; x += tileW) {
+            const drawX = x - drift;
+            const tileIdx = Math.round(x / tileW);
+            ctx.save();
+            if (flipOdd && Math.abs(tileIdx) % 2 === 1) {
+              ctx.translate(drawX + tileW, yPos);
+              ctx.scale(-1, 1);
+              ctx.drawImage(cloudImg, 0, 0, tileW, tileH);
+            } else {
+              ctx.drawImage(cloudImg, drawX, yPos, tileW, tileH);
+            }
+            ctx.restore();
+          }
+        };
+        drawDeck(-700, 14, wKind === 'blizzard' ? 0.56 : 0.88, true);
+        drawDeck(-570, 26, wKind === 'blizzard' ? 0.44 : 0.72, false);
+
+        if (flash > 0.02) {
+          const lx = weather?.lightningX ?? -480;
+          const cloudFlash = ctx.createRadialGradient(lx, -410, 18, lx, -410, 280);
+          cloudFlash.addColorStop(0, `rgba(224, 242, 254, ${(flash * 0.68).toFixed(2)})`);
+          cloudFlash.addColorStop(0.5, `rgba(56, 189, 248, ${(flash * 0.28).toFixed(2)})`);
+          cloudFlash.addColorStop(1, 'rgba(56, 189, 248, 0)');
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = cloudFlash;
+          ctx.beginPath();
+          ctx.arc(lx, -410, 280, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        const cloudColor =
+          wKind === 'blizzard'
+            ? `rgba(148, 163, 184, ${(0.22 * wInt).toFixed(2)})`
+            : `rgba(15, 23, 42, ${(0.36 * wInt).toFixed(2)})`;
+        ctx.fillStyle = cloudColor;
+        const drift = (state.elapsedTime * 18) % 360;
+        for (let c = -2700; c < cloudRight; c += 300) {
+          const cx = c - drift;
+          ctx.beginPath();
+          ctx.ellipse(cx, -505, 225, 68, 0, 0, Math.PI * 2);
+          ctx.ellipse(cx + 140, -472, 200, 58, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
       ctx.restore();
     }
@@ -485,12 +534,17 @@ export class WorldRenderer {
     const rightWallX = activeCols * WORLD.ROCK_CELL_W;
     const bottomRockY = WORLD.FLOOR_Y[activeFloors[activeFloors.length - 1]];
 
-    // Ground & deep mountain granite mass (scales across expanded mountain ranges)
+    // Ground & deep mountain granite mass (textured bedrock + depth vignette)
+    const granitePat = this.getPattern(ctx, 'tex_rock_granite');
     const earthGrad = ctx.createLinearGradient(0, 0, 0, bottomRockY + 260);
-    earthGrad.addColorStop(0, '#1e1b18');
-    earthGrad.addColorStop(0.25, '#191614');
-    earthGrad.addColorStop(0.75, '#0d1017');
-    earthGrad.addColorStop(1, '#07080d');
+    earthGrad.addColorStop(0, granitePat ? 'rgba(20, 18, 16, 0.72)' : '#1e1b18');
+    earthGrad.addColorStop(0.25, granitePat ? 'rgba(17, 15, 14, 0.8)' : '#191614');
+    earthGrad.addColorStop(0.75, granitePat ? 'rgba(10, 12, 18, 0.88)' : '#0d1017');
+    earthGrad.addColorStop(1, granitePat ? 'rgba(6, 7, 12, 0.95)' : '#07080d');
+    if (granitePat) {
+      ctx.fillStyle = granitePat;
+      ctx.fillRect(-2900, 0, rightWallX + 4100, bottomRockY + 340);
+    }
     ctx.fillStyle = earthGrad;
     ctx.fillRect(-2900, 0, rightWallX + 4100, bottomRockY + 340);
 
@@ -502,20 +556,45 @@ export class WorldRenderer {
       ctx.fillRect(rx, 1, 38, 3);
     }
 
-    // Expansible Mountain Massif Silhouette behind & right of shelter
+    // Expansible Mountain Massif (prefers real granite alpine massif image)
     const ridgeFarX = Math.max(1750, rightWallX + 620);
     const ridgeMidX = Math.max(1480, rightWallX + 180);
     const ridgePeakY = -480 - Math.max(0, activeCols - 15) * 10;
-    ctx.fillStyle = '#141923';
-    ctx.beginPath();
-    ctx.moveTo(0, -190);
-    ctx.lineTo(1230, -190);
-    ctx.lineTo(ridgeMidX, -410);
-    ctx.lineTo(ridgeFarX, ridgePeakY);
-    ctx.lineTo(ridgeFarX + 350, 0);
-    ctx.lineTo(0, 0);
-    ctx.closePath();
-    ctx.fill();
+    const mountainImg = this.assets.getImage('bg_mountain_massif');
+    if (mountainImg) {
+      ctx.save();
+      const spanW = ridgeFarX + 480;
+      const mtTileW = 1024;
+      const mtH = Math.max(512, Math.abs(ridgePeakY) + 40);
+      ctx.beginPath();
+      ctx.rect(-120, -mtH - 40, spanW + 120, mtH + 42);
+      ctx.clip();
+      for (let idx = 0, mx = -120; mx < ridgeFarX + 400; idx++, mx += mtTileW) {
+        ctx.save();
+        if (idx % 2 === 1) {
+          ctx.translate(mx + mtTileW, -mtH);
+          ctx.scale(-1, 1);
+          ctx.drawImage(mountainImg, 0, 0, mtTileW, mtH);
+        } else {
+          ctx.drawImage(mountainImg, mx, -mtH, mtTileW, mtH);
+        }
+        ctx.restore();
+      }
+      ctx.fillStyle = 'rgba(11, 16, 26, 0.24)';
+      ctx.fillRect(-120, -mtH, spanW + 120, mtH);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = '#141923';
+      ctx.beginPath();
+      ctx.moveTo(0, -190);
+      ctx.lineTo(1230, -190);
+      ctx.lineTo(ridgeMidX, -410);
+      ctx.lineTo(ridgeFarX, ridgePeakY);
+      ctx.lineTo(ridgeFarX + 350, 0);
+      ctx.lineTo(0, 0);
+      ctx.closePath();
+      ctx.fill();
+    }
 
     // Blizzard snowpack on exterior road, shelter roof, and expanded mountain ridge
     const snowAccum = state.weather?.snowAccum ?? 0;
@@ -537,19 +616,34 @@ export class WorldRenderer {
       ctx.restore();
     }
 
-    // Thick concrete outer shell around shelter + expanded mountain bedrock slabs
-    ctx.fillStyle = '#334155';
-    ctx.fillRect(-10, -196, 1232, 16); // 0F roof
-    ctx.fillRect(1200, -196, 26, 200); // 0F right bulkhead
-    ctx.fillRect(rightWallX, 0, 26, bottomRockY + 28); // right mountain chamber bulkhead
-    ctx.fillRect(-10, 0, rightWallX + 36, 20);
+    // Thick armored metal & reinforced concrete slabs around shelter
+    const metalPat = this.getPattern(ctx, 'tex_metal_bulkhead');
+    const drawStructuralSlab = (rx: number, ry: number, rw: number, rh: number) => {
+      ctx.fillStyle = '#263140';
+      ctx.fillRect(rx, ry, rw, rh);
+      if (metalPat) {
+        ctx.save();
+        ctx.globalAlpha = 0.85;
+        ctx.fillStyle = metalPat;
+        ctx.fillRect(rx, ry, rw, rh);
+        ctx.restore();
+      }
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.16)';
+      ctx.fillRect(rx, ry, rw, Math.min(2, rh));
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.55)';
+      ctx.fillRect(rx, ry + rh - Math.min(3, rh), rw, Math.min(3, rh));
+    };
+    drawStructuralSlab(-10, -196, 1232, 16); // 0F roof
+    drawStructuralSlab(1200, -196, 26, 200); // 0F right bulkhead
+    drawStructuralSlab(rightWallX, 0, 26, bottomRockY + 28); // right mountain chamber bulkhead
+    drawStructuralSlab(-10, 0, rightWallX + 36, 20);
     for (let i = 0; i < activeFloors.length - 1; i++) {
-      ctx.fillRect(-10, WORLD.FLOOR_Y[activeFloors[i]], rightWallX + 36, 20);
+      drawStructuralSlab(-10, WORLD.FLOOR_Y[activeFloors[i]], rightWallX + 36, 20);
     }
-    ctx.fillRect(-10, bottomRockY, rightWallX + 36, 28); // Deep foundation slab
+    drawStructuralSlab(-10, bottomRockY, rightWallX + 36, 28); // Deep foundation slab
 
-    // Structural reinforcement plates & steel studs along expanded width
-    ctx.fillStyle = '#475569';
+    // Structural reinforcement rivet plates & steel studs along expanded width
+    ctx.fillStyle = '#64748b';
     for (let sx = 12; sx < rightWallX; sx += 72) {
       if (sx < 1200) {
         ctx.fillRect(sx, -192, 10, 8);
@@ -628,11 +722,18 @@ export class WorldRenderer {
         continue;
       }
 
-      // Connected cross-mountain tunnel (visually evolves Lv.1 -> Lv.2 -> Lv.3)
+      // Connected cross-mountain tunnel (steel archway ribs + maglev track)
       const tLvl = Math.max(1, Math.min(3, node.tunnelLevel ?? 1));
       ctx.save();
       ctx.fillStyle = tLvl >= 3 ? '#0c1829' : tLvl === 2 ? '#121c29' : '#17191f';
       ctx.fillRect(tx, ty + 8, tw, th - 16);
+      if (metalPat) {
+        ctx.save();
+        ctx.globalAlpha = 0.28;
+        ctx.fillStyle = metalPat;
+        ctx.fillRect(tx, ty + 8, tw, th - 16);
+        ctx.restore();
+      }
       ctx.strokeStyle = tLvl >= 3 ? '#facc15' : tLvl === 2 ? anchor.accent : '#64748b';
       ctx.lineWidth = tLvl >= 2 ? 2.5 : 1.5;
       ctx.strokeRect(tx, ty + 8, tw, th - 16);
@@ -680,7 +781,6 @@ export class WorldRenderer {
     // Deep Mountain Fortress massive camouflaged granite carapace once migrated
     if (state.shelter.mountainFortressMigrated) {
       ctx.save();
-      ctx.fillStyle = '#1b222d';
       ctx.beginPath();
       ctx.moveTo(-48, 0);
       ctx.lineTo(-22, -236);
@@ -693,7 +793,18 @@ export class WorldRenderer {
       ctx.lineTo(-10, -198);
       ctx.lineTo(-10, 0);
       ctx.closePath();
+      ctx.fillStyle = '#1b222d';
       ctx.fill();
+      if (granitePat) {
+        ctx.save();
+        ctx.clip();
+        ctx.globalAlpha = 0.72;
+        ctx.fillStyle = granitePat;
+        ctx.fillRect(-50, -340, 1600, 350);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.42)';
+        ctx.fillRect(-50, -340, 1600, 350);
+        ctx.restore();
+      }
 
       ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
       ctx.lineWidth = 2;
@@ -862,7 +973,8 @@ export class WorldRenderer {
     const lightingTheme = state.shelter.decor?.lightingTheme ?? 'tactical';
     const unlockedDecor: Partial<Record<DecorItemId, boolean>> = state.shelter.decor?.unlocked ?? {};
 
-    // 0F interior wall
+    // 0F interior wall (textured bunker concrete panels & conduits)
+    const wallPat = this.getPattern(ctx, 'tex_bunker_wall');
     ctx.fillStyle = blackout
       ? '#1b0d12'
       : lightingTheme === 'warm_home'
@@ -871,6 +983,13 @@ export class WorldRenderer {
           ? '#10201b'
           : '#131d29';
     ctx.fillRect(0, -180, 1200, 180);
+    if (wallPat) {
+      ctx.save();
+      ctx.globalAlpha = blackout ? 0.2 : 0.42;
+      ctx.fillStyle = wallPat;
+      ctx.fillRect(0, -180, 1200, 180);
+      ctx.restore();
+    }
 
     // Subtle interior light pools
     if (!blackout) {
@@ -1026,33 +1145,58 @@ export class WorldRenderer {
       ctx.strokeRect(WORLD.TURRET_X - 16, -114, 32, 16);
     }
 
-    // Disinfection Airlock at x = 180
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(WORLD.AIRLOCK_X - 36, -148, 72, 148);
-    ctx.strokeStyle = state.player.airlockTimer > 0 ? '#34d399' : '#334155';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(WORLD.AIRLOCK_X - 36, -148, 72, 148);
-    if (state.player.airlockTimer > 0) {
-      ctx.fillStyle = 'rgba(52, 211, 153, 0.25)';
-      ctx.fillRect(WORLD.AIRLOCK_X - 32, -142, 64, 142);
+    // Disinfection Airlock at x = 180 (physical stainless airlock booth + mist sheen)
+    const airlockImg = this.assets.getImage('sprite_airlock');
+    if (airlockImg) {
+      ctx.save();
+      ctx.globalAlpha = blackout ? 0.65 : 0.96;
+      ctx.drawImage(airlockImg, WORLD.AIRLOCK_X - 42, -152, 84, 152);
+      ctx.restore();
+      if (state.player.airlockTimer > 0) {
+        ctx.fillStyle = 'rgba(52, 211, 153, 0.22)';
+        ctx.fillRect(WORLD.AIRLOCK_X - 30, -138, 60, 134);
+      }
+    } else {
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(WORLD.AIRLOCK_X - 36, -148, 72, 148);
+      ctx.strokeStyle = state.player.airlockTimer > 0 ? '#34d399' : '#334155';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(WORLD.AIRLOCK_X - 36, -148, 72, 148);
+      if (state.player.airlockTimer > 0) {
+        ctx.fillStyle = 'rgba(52, 211, 153, 0.25)';
+        ctx.fillRect(WORLD.AIRLOCK_X - 32, -142, 64, 142);
+      }
     }
     ctx.fillStyle = '#94a3b8';
     ctx.font = '11px sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText('消毒缓冲舱', WORLD.AIRLOCK_X, -154);
 
-    // Monitor wall at x = 620
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(WORLD.MONITOR_X - 50, -134, 100, 74);
-    ctx.strokeStyle = blackout ? '#ef4444' : '#38bdf8';
-    ctx.strokeRect(WORLD.MONITOR_X - 50, -134, 100, 74);
-    ctx.fillStyle = blackout ? '#ef4444' : '#38bdf8';
-    for (let i = 0; i < 4; i++) {
-      const bar = 12 + ((i * 17 + Math.floor(state.elapsedTime * 6)) % 28);
-      ctx.fillRect(WORLD.MONITOR_X - 38 + i * 22, -74 - bar, 12, bar);
+    // Monitor wall at x = 620 (multi-screen command console rack + live bars)
+    const monImg = this.assets.getImage('sprite_monitor_wall');
+    if (monImg) {
+      ctx.save();
+      ctx.globalAlpha = blackout ? 0.62 : 0.98;
+      ctx.drawImage(monImg, WORLD.MONITOR_X - 58, -142, 116, 88);
+      ctx.restore();
+      ctx.fillStyle = blackout ? 'rgba(239, 68, 68, 0.72)' : 'rgba(56, 189, 248, 0.78)';
+      for (let i = 0; i < 4; i++) {
+        const bar = 6 + ((i * 11 + Math.floor(state.elapsedTime * 6)) % 14);
+        ctx.fillRect(WORLD.MONITOR_X - 32 + i * 18, -96 - bar, 9, bar);
+      }
+    } else {
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(WORLD.MONITOR_X - 50, -134, 100, 74);
+      ctx.strokeStyle = blackout ? '#ef4444' : '#38bdf8';
+      ctx.strokeRect(WORLD.MONITOR_X - 50, -134, 100, 74);
+      ctx.fillStyle = blackout ? '#ef4444' : '#38bdf8';
+      for (let i = 0; i < 4; i++) {
+        const bar = 12 + ((i * 17 + Math.floor(state.elapsedTime * 6)) % 28);
+        ctx.fillRect(WORLD.MONITOR_X - 38 + i * 22, -74 - bar, 12, bar);
+      }
     }
     ctx.fillStyle = '#bae6fd';
-    ctx.fillText('战术监控墙', WORLD.MONITOR_X, -142);
+    ctx.fillText('战术监控墙', WORLD.MONITOR_X, -146);
 
     // Brain Console at x = 800
     const brainImg = this.assets.getImage('sprite_brain_console');
@@ -1073,13 +1217,25 @@ export class WorldRenderer {
     ctx.fillStyle = '#7dd3fc';
     ctx.fillText('[E] 废料解析智脑', WORLD.BRAIN_X, -124);
 
-    // Cot at x = 980
-    ctx.fillStyle = '#475569';
-    ctx.fillRect(WORLD.COT_X - 44, -26, 88, 12);
-    ctx.fillStyle = '#f59e0b';
-    ctx.fillRect(WORLD.COT_X - 40, -34, 24, 10);
+    // Cot at x = 980 (tactical steel bunker bunk + bedside light)
+    const cotImg = this.assets.getImage('sprite_rest_cot');
+    if (cotImg) {
+      ctx.drawImage(cotImg, WORLD.COT_X - 50, -68, 100, 68);
+      if (!blackout) {
+        const lampGlow = ctx.createRadialGradient(WORLD.COT_X + 26, -48, 3, WORLD.COT_X + 26, -40, 42);
+        lampGlow.addColorStop(0, 'rgba(251, 191, 36, 0.25)');
+        lampGlow.addColorStop(1, 'rgba(251, 191, 36, 0)');
+        ctx.fillStyle = lampGlow;
+        ctx.fillRect(WORLD.COT_X - 20, -82, 92, 82);
+      }
+    } else {
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(WORLD.COT_X - 44, -26, 88, 12);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(WORLD.COT_X - 40, -34, 24, 10);
+    }
     ctx.fillStyle = '#fed7aa';
-    ctx.fillText('[E] 休息 / 推演快进', WORLD.COT_X, -52);
+    ctx.fillText('[E] 休息 / 推演快进', WORLD.COT_X, -70);
 
     const floorThemes: Record<UndergroundFloorId, { bg: string; glow: string; title: string }> = {
       B1: { bg: '#161b24', glow: 'rgba(56,189,248,0.08)', title: 'B1 · 生产与仓储层' },
@@ -1111,6 +1267,9 @@ export class WorldRenderer {
       // Base background behind floor
       ctx.fillStyle = '#0f1218';
       ctx.fillRect(0, yTop, activeCols * WORLD.ROCK_CELL_W, WORLD.FLOOR_HEIGHT);
+      const shallowRockPat = this.getPattern(ctx, 'tex_rock_granite');
+      const deepRockPat = this.getPattern(ctx, 'tex_rock_deep') ?? shallowRockPat;
+      const layerRockPat = floor === 'B6' || floor === 'B7' ? deepRockPat : shallowRockPat;
 
       for (let col = 0; col < activeCols; col++) {
         const cx = col * WORLD.ROCK_CELL_W;
@@ -1120,6 +1279,13 @@ export class WorldRenderer {
         if (isDug) {
           ctx.fillStyle = blackout ? '#180c10' : floorThemes[floor].bg;
           ctx.fillRect(cx, yTop, WORLD.ROCK_CELL_W, WORLD.FLOOR_HEIGHT);
+          if (wallPat) {
+            ctx.save();
+            ctx.globalAlpha = blackout ? 0.2 : 0.4;
+            ctx.fillStyle = wallPat;
+            ctx.fillRect(cx, yTop, WORLD.ROCK_CELL_W, WORLD.FLOOR_HEIGHT);
+            ctx.restore();
+          }
           if (!blackout) {
             const warmGlow = ctx.createLinearGradient(0, yTop, 0, yBottom);
             warmGlow.addColorStop(0, floorThemes[floor].glow);
@@ -1138,24 +1304,36 @@ export class WorldRenderer {
           ctx.lineWidth = 1;
           ctx.strokeRect(cx, yTop, WORLD.ROCK_CELL_W, WORLD.FLOOR_HEIGHT);
         } else {
-          // Solid or Marked Rock tile
+          // Real chiseled granite/basalt rock strata tile + natural fissures + glowing veins
           ctx.fillStyle = floor === 'B6' ? '#24181e' : floor === 'B7' ? '#171a2d' : '#181c26';
-          ctx.fillRect(cx + 1, yTop + 1, WORLD.ROCK_CELL_W - 2, WORLD.FLOOR_HEIGHT - 2);
-          ctx.fillStyle = floor === 'B6' ? '#332028' : floor === 'B7' ? '#22263f' : '#222836';
-          ctx.fillRect(cx + 4, yTop + 4, WORLD.ROCK_CELL_W - 10, 14);
-          ctx.strokeStyle = '#0c0f15';
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          ctx.moveTo(cx + 16, yTop + 34);
-          ctx.lineTo(cx + 42, yTop + 68);
-          ctx.lineTo(cx + 28, yTop + 112);
-          ctx.stroke();
+          ctx.fillRect(cx, yTop, WORLD.ROCK_CELL_W, WORLD.FLOOR_HEIGHT);
+          if (layerRockPat) {
+            ctx.save();
+            ctx.globalAlpha = floor === 'B6' || floor === 'B7' ? 0.92 : 0.88;
+            ctx.fillStyle = layerRockPat;
+            ctx.fillRect(cx + 1, yTop + 1, WORLD.ROCK_CELL_W - 2, WORLD.FLOOR_HEIGHT - 2);
+            ctx.restore();
+          }
+          // Subtle 3D rock edge bevel & strata shadow
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+          ctx.fillRect(cx + 1, yTop + 1, WORLD.ROCK_CELL_W - 2, 3);
+          ctx.fillRect(cx + 1, yTop + 1, 2, WORLD.FLOOR_HEIGHT - 2);
+          ctx.fillStyle = 'rgba(2, 6, 23, 0.44)';
+          ctx.fillRect(cx + 1, yBottom - 4, WORLD.ROCK_CELL_W - 2, 3);
+          ctx.fillRect(cx + WORLD.ROCK_CELL_W - 3, yTop + 1, 2, WORLD.FLOOR_HEIGHT - 2);
 
           if (cell?.oreType === 'scrap_vein') {
-            ctx.fillStyle = '#f59e0b';
-            ctx.fillRect(cx + 18, yTop + 48, 12, 8);
-            ctx.fillRect(cx + 46, yTop + 92, 14, 10);
+            ctx.fillStyle = 'rgba(245, 158, 11, 0.88)';
+            ctx.fillRect(cx + 16, yTop + 46, 15, 7);
+            ctx.fillRect(cx + 44, yTop + 92, 16, 8);
+            ctx.fillStyle = 'rgba(254, 240, 138, 0.45)';
+            ctx.fillRect(cx + 19, yTop + 47, 8, 3);
           } else if (cell?.oreType === 'crystal_vein') {
+            const cGlow = ctx.createRadialGradient(cx + 39, yTop + 56, 3, cx + 39, yTop + 56, 24);
+            cGlow.addColorStop(0, 'rgba(56, 189, 248, 0.35)');
+            cGlow.addColorStop(1, 'rgba(56, 189, 248, 0)');
+            ctx.fillStyle = cGlow;
+            ctx.fillRect(cx + 12, yTop + 30, 56, 56);
             ctx.fillStyle = '#38bdf8';
             ctx.beginPath();
             ctx.moveTo(cx + 38, yTop + 40);
@@ -1164,6 +1342,11 @@ export class WorldRenderer {
             ctx.closePath();
             ctx.fill();
           } else if (cell?.oreType === 'rare_vein') {
+            const rGlow = ctx.createRadialGradient(cx + 37, yTop + 62, 4, cx + 37, yTop + 62, 28);
+            rGlow.addColorStop(0, 'rgba(192, 132, 252, 0.38)');
+            rGlow.addColorStop(1, 'rgba(192, 132, 252, 0)');
+            ctx.fillStyle = rGlow;
+            ctx.fillRect(cx + 8, yTop + 34, 58, 58);
             ctx.fillStyle = '#c084fc';
             ctx.beginPath();
             ctx.moveTo(cx + 36, yTop + 38);
@@ -1324,18 +1507,26 @@ export class WorldRenderer {
         }
       }
     } else if (slot.room === 'water_purifier') {
-      ctx.fillStyle = active ? '#0ea5e9' : '#334155';
-      ctx.fillRect(x - 38, yBottom - 110, 30, 90);
-      ctx.fillRect(x + 8, yBottom - 88, 28, 68);
-      if (level >= 2) {
-        ctx.fillStyle = active ? '#38bdf8' : '#475569';
-        ctx.fillRect(x - 10, yBottom - 74, 20, 6);
-        ctx.fillRect(x + 22, yBottom - 104, 18, 18);
-      }
-      if (level >= 3) {
-        ctx.fillStyle = '#facc15';
-        ctx.fillRect(x - 42, yBottom - 116, 84, 6);
-        ctx.fillRect(x - 6, yBottom - 108, 12, 86);
+      const waterImg = this.assets.getImage('sprite_water_purifier');
+      if (waterImg) {
+        ctx.save();
+        ctx.globalAlpha = active ? 0.96 : 0.45;
+        ctx.drawImage(waterImg, x - 52, yBottom - 124, 104, 102);
+        ctx.restore();
+      } else {
+        ctx.fillStyle = active ? '#0ea5e9' : '#334155';
+        ctx.fillRect(x - 38, yBottom - 110, 30, 90);
+        ctx.fillRect(x + 8, yBottom - 88, 28, 68);
+        if (level >= 2) {
+          ctx.fillStyle = active ? '#38bdf8' : '#475569';
+          ctx.fillRect(x - 10, yBottom - 74, 20, 6);
+          ctx.fillRect(x + 22, yBottom - 104, 18, 18);
+        }
+        if (level >= 3) {
+          ctx.fillStyle = '#facc15';
+          ctx.fillRect(x - 42, yBottom - 116, 84, 6);
+          ctx.fillRect(x - 6, yBottom - 108, 12, 86);
+        }
       }
     } else if (slot.room === 'generator') {
       const genImg = this.assets.getImage('sprite_generator');
@@ -1365,63 +1556,116 @@ export class WorldRenderer {
           ctx.fillRect(x - 28, yBottom - 106, 56, 10);
         }
       }
-    } else if (slot.room === 'workshop') {
-      ctx.fillStyle = '#64748b';
-      ctx.fillRect(x - 48, yBottom - 44, 96, 24);
-      ctx.fillStyle = active ? '#fb923c' : '#475569';
-      ctx.fillRect(x - 30, yBottom - 96, 60, 26);
-      if (level >= 2) {
-        ctx.fillStyle = '#94a3b8';
-        ctx.fillRect(x - 52, yBottom - 116, 104, 6);
-        ctx.fillRect(x - 6, yBottom - 112, 12, 18);
+    } else if (slot.room === 'workshop' || slot.room === 'scrap_sorter') {
+      const wsImg = this.assets.getImage('sprite_workshop');
+      if (wsImg) {
+        ctx.save();
+        ctx.globalAlpha = active ? 0.96 : 0.45;
+        ctx.drawImage(wsImg, x - 56, yBottom - 122, 112, 100);
+        ctx.restore();
+        if (slot.room === 'scrap_sorter' && active) {
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
+          ctx.fillRect(x - 48, yBottom - 100, 96, 68);
+        }
+      } else {
+        ctx.fillStyle = '#64748b';
+        ctx.fillRect(x - 48, yBottom - 44, 96, 24);
+        ctx.fillStyle = active ? '#fb923c' : '#475569';
+        ctx.fillRect(x - 30, yBottom - 96, 60, 26);
+        if (level >= 2) {
+          ctx.fillStyle = '#94a3b8';
+          ctx.fillRect(x - 52, yBottom - 116, 104, 6);
+          ctx.fillRect(x - 6, yBottom - 112, 12, 18);
+        }
+        if (level >= 3 && active) {
+          ctx.fillStyle = '#38bdf8';
+          ctx.fillRect(x + 18, yBottom - 74, 24, 22);
+        }
       }
-      if (level >= 3 && active) {
-        ctx.fillStyle = '#38bdf8';
-        ctx.fillRect(x + 18, yBottom - 74, 24, 22);
+    } else if (slot.room === 'warehouse') {
+      const whImg = this.assets.getImage('sprite_warehouse');
+      if (whImg) {
+        ctx.save();
+        ctx.globalAlpha = active ? 0.96 : 0.45;
+        ctx.drawImage(whImg, x - 56, yBottom - 124, 112, 102);
+        ctx.restore();
+      } else {
+        ctx.fillStyle = active ? '#94a3b8' : '#334155';
+        ctx.fillRect(x - 46, yBottom - 102, 92, 82);
       }
     } else if (slot.room === 'living_pod') {
-      ctx.fillStyle = '#334155';
-      ctx.fillRect(x - 50, yBottom - 76, 100, 54);
-      ctx.fillStyle = active ? '#fbbf24' : '#475569';
-      ctx.fillRect(x - 42, yBottom - 68, 52, 22);
-      ctx.fillStyle = active ? '#fef3c7' : '#64748b';
-      ctx.fillRect(x - 42, yBottom - 40, 84, 10);
-      if (level >= 2) {
-        ctx.fillStyle = active ? '#38bdf8' : '#475569';
-        ctx.fillRect(x + 16, yBottom - 68, 26, 20);
-      }
-      if (level >= 3) {
-        ctx.fillStyle = '#475569';
-        ctx.fillRect(x - 48, yBottom - 108, 96, 24);
-      }
-    } else if (slot.room === 'lounge') {
-      ctx.fillStyle = active ? '#9a3412' : '#334155';
-      ctx.fillRect(x - 48, yBottom - 54, 62, 32);
-      ctx.fillStyle = active ? '#fdba74' : '#475569';
-      ctx.fillRect(x + 20, yBottom - 84, 24, 62);
-      if (active) {
-        ctx.fillStyle = level >= 3 ? 'rgba(250, 204, 21, 0.28)' : 'rgba(251, 146, 60, 0.28)';
-        ctx.fillRect(x - 54, yBottom - 102, 108, 80);
-      }
-      if (level >= 2) {
-        ctx.fillStyle = active ? '#fde68a' : '#475569';
-        ctx.fillRect(x - 40, yBottom - 110, 80, 6);
-      }
-    } else if (slot.room === 'aquaculture') {
-      ctx.fillStyle = active ? 'rgba(6, 182, 212, 0.35)' : 'rgba(51, 65, 85, 0.45)';
-      ctx.fillRect(x - 48, yBottom - 104, 96, 82);
-      ctx.fillStyle = active ? '#22c55e' : '#334155';
-      ctx.fillRect(x - 40, yBottom - 114, 80, 12);
-      if (active) {
-        ctx.fillStyle = '#a5f3fc';
-        ctx.fillRect(x - 24, yBottom - 78, 8, 8);
-        ctx.fillRect(x + 12, yBottom - 64, 10, 6);
+      const cotImg = this.assets.getImage('sprite_rest_cot');
+      if (cotImg) {
+        ctx.save();
+        ctx.globalAlpha = active ? 0.96 : 0.45;
+        ctx.drawImage(cotImg, x - 54, yBottom - 116, 108, 94);
+        ctx.restore();
+      } else {
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(x - 50, yBottom - 76, 100, 54);
+        ctx.fillStyle = active ? '#fbbf24' : '#475569';
+        ctx.fillRect(x - 42, yBottom - 68, 52, 22);
+        ctx.fillStyle = active ? '#fef3c7' : '#64748b';
+        ctx.fillRect(x - 42, yBottom - 40, 84, 10);
         if (level >= 2) {
-          ctx.fillRect(x - 6, yBottom - 92, 12, 7);
+          ctx.fillStyle = active ? '#38bdf8' : '#475569';
+          ctx.fillRect(x + 16, yBottom - 68, 26, 20);
         }
         if (level >= 3) {
-          ctx.fillStyle = '#facc15';
-          ctx.fillRect(x - 46, yBottom - 118, 92, 4);
+          ctx.fillStyle = '#475569';
+          ctx.fillRect(x - 48, yBottom - 108, 96, 24);
+        }
+      }
+    } else if (slot.room === 'lounge') {
+      const cotImg = this.assets.getImage('sprite_rest_cot');
+      if (cotImg) {
+        ctx.save();
+        ctx.globalAlpha = active ? 0.94 : 0.45;
+        ctx.drawImage(cotImg, x - 52, yBottom - 114, 104, 92);
+        ctx.restore();
+        if (active) {
+          ctx.fillStyle = 'rgba(251, 146, 60, 0.2)';
+          ctx.fillRect(x - 52, yBottom - 106, 104, 82);
+        }
+      } else {
+        ctx.fillStyle = active ? '#9a3412' : '#334155';
+        ctx.fillRect(x - 48, yBottom - 54, 62, 32);
+        ctx.fillStyle = active ? '#fdba74' : '#475569';
+        ctx.fillRect(x + 20, yBottom - 84, 24, 62);
+        if (active) {
+          ctx.fillStyle = level >= 3 ? 'rgba(250, 204, 21, 0.28)' : 'rgba(251, 146, 60, 0.28)';
+          ctx.fillRect(x - 54, yBottom - 102, 108, 80);
+        }
+        if (level >= 2) {
+          ctx.fillStyle = active ? '#fde68a' : '#475569';
+          ctx.fillRect(x - 40, yBottom - 110, 80, 6);
+        }
+      }
+    } else if (slot.room === 'aquaculture') {
+      const aqImg = this.assets.getImage('sprite_hydroponics');
+      if (aqImg) {
+        ctx.save();
+        ctx.globalAlpha = active ? 0.94 : 0.42;
+        ctx.drawImage(aqImg, x - 54, yBottom - 122, 108, 100);
+        ctx.restore();
+        ctx.fillStyle = active ? 'rgba(6, 182, 212, 0.25)' : 'rgba(51, 65, 85, 0.35)';
+        ctx.fillRect(x - 50, yBottom - 116, 100, 92);
+      } else {
+        ctx.fillStyle = active ? 'rgba(6, 182, 212, 0.35)' : 'rgba(51, 65, 85, 0.45)';
+        ctx.fillRect(x - 48, yBottom - 104, 96, 82);
+        ctx.fillStyle = active ? '#22c55e' : '#334155';
+        ctx.fillRect(x - 40, yBottom - 114, 80, 12);
+        if (active) {
+          ctx.fillStyle = '#a5f3fc';
+          ctx.fillRect(x - 24, yBottom - 78, 8, 8);
+          ctx.fillRect(x + 12, yBottom - 64, 10, 6);
+          if (level >= 2) {
+            ctx.fillRect(x - 6, yBottom - 92, 12, 7);
+          }
+          if (level >= 3) {
+            ctx.fillStyle = '#facc15';
+            ctx.fillRect(x - 46, yBottom - 118, 92, 4);
+          }
         }
       }
     } else if (slot.room === 'geothermal_reactor') {
@@ -1450,70 +1694,80 @@ export class WorldRenderer {
           ctx.fillRect(x - 50, yBottom - 118, 100, 6);
         }
       }
-    } else if (slot.room === 'super_capacitor') {
-      ctx.fillStyle = '#1e293b';
-      ctx.fillRect(x - 50, yBottom - 108, 100, 16);
-      for (const ox of [-38, -14, 10, 34]) {
-        ctx.fillStyle = active ? (level >= 3 ? '#facc15' : '#06b6d4') : '#334155';
-        ctx.fillRect(x + ox - 8, yBottom - 92, 16, 70);
-      }
-      if (level >= 2 && active) {
-        ctx.fillStyle = '#38bdf8';
-        ctx.fillRect(x - 46, yBottom - 116, 92, 6);
+    } else if (slot.room === 'super_capacitor' || slot.room === 'brain_cluster') {
+      const srvImg = this.assets.getImage('sprite_server_cluster');
+      if (srvImg) {
+        ctx.save();
+        ctx.globalAlpha = active ? 0.96 : 0.45;
+        ctx.drawImage(srvImg, x - 56, yBottom - 124, 112, 102);
+        ctx.restore();
+        if (active && slot.room === 'super_capacitor') {
+          ctx.fillStyle = level >= 3 ? 'rgba(250, 204, 21, 0.16)' : 'rgba(6, 182, 212, 0.16)';
+          ctx.fillRect(x - 44, yBottom - 112, 88, 80);
+        }
+      } else {
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(x - 48, yBottom - 112, 34, 90);
+        ctx.fillRect(x + 14, yBottom - 112, 34, 90);
+        ctx.fillStyle = active ? (level >= 3 ? '#facc15' : '#38bdf8') : '#334155';
+        ctx.fillRect(x - 12, yBottom - 96, 24, 52);
       }
     } else if (slot.room === 'rad_scrubber') {
-      ctx.fillStyle = '#334155';
-      ctx.fillRect(x - 44, yBottom - 108, 88, 86);
-      ctx.fillStyle = active ? '#34d399' : '#475569';
-      ctx.beginPath();
-      ctx.arc(x - 18, yBottom - 65, 14 + level * 2, 0, Math.PI * 2);
-      ctx.arc(x + 18, yBottom - 65, 14 + level * 2, 0, Math.PI * 2);
-      ctx.fill();
-      if (level >= 3 && active) {
-        ctx.strokeStyle = '#facc15';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(x - 44, yBottom - 108, 88, 86);
+      const purImg = this.assets.getImage('sprite_water_purifier');
+      if (purImg) {
+        ctx.save();
+        ctx.globalAlpha = active ? 0.95 : 0.45;
+        ctx.drawImage(purImg, x - 52, yBottom - 122, 104, 100);
+        ctx.restore();
+        if (active) {
+          ctx.fillStyle = 'rgba(52, 211, 153, 0.2)';
+          ctx.fillRect(x - 44, yBottom - 106, 88, 76);
+        }
+      } else {
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(x - 44, yBottom - 108, 88, 86);
+        ctx.fillStyle = active ? '#34d399' : '#475569';
+        ctx.beginPath();
+        ctx.arc(x - 18, yBottom - 65, 14 + level * 2, 0, Math.PI * 2);
+        ctx.arc(x + 18, yBottom - 65, 14 + level * 2, 0, Math.PI * 2);
+        ctx.fill();
       }
     } else if (slot.room === 'med_bay') {
-      ctx.fillStyle = '#cbd5e1';
-      ctx.fillRect(x - 46, yBottom - 50, 92, 26);
-      ctx.fillStyle = active ? '#e2e8f0' : '#475569';
-      ctx.fillRect(x - 30, yBottom - 104, 60, 44);
-      ctx.fillStyle = active ? '#ef4444' : '#7f1d1d';
-      ctx.fillRect(x - 4, yBottom - 96, 8, 28);
-      ctx.fillRect(x - 14, yBottom - 86, 28, 8);
-      if (level >= 2 && active) {
-        ctx.fillStyle = '#38bdf8';
-        ctx.fillRect(x - 46, yBottom - 112, 16, 16);
-        if (level >= 3) ctx.fillRect(x + 30, yBottom - 112, 16, 16);
-      }
-    } else if (slot.room === 'brain_cluster') {
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(x - 48, yBottom - 112, 34, 90);
-      ctx.fillRect(x + 14, yBottom - 112, 34, 90);
-      ctx.fillStyle = active ? (level >= 3 ? '#facc15' : '#38bdf8') : '#334155';
-      ctx.fillRect(x - 12, yBottom - 96, 24, 52);
-      if (active) {
-        ctx.fillStyle = '#7dd3fc';
-        for (let r = 0; r < 4; r++) {
-          ctx.fillRect(x - 42, yBottom - 102 + r * 18, 22, 5);
-          ctx.fillRect(x + 20, yBottom - 102 + r * 18, 22, 5);
-        }
-        if (level >= 2) {
-          ctx.fillRect(x - 24, yBottom - 116, 48, 8);
-        }
+      const medImg = this.assets.getImage('sprite_med_bay');
+      if (medImg) {
+        ctx.save();
+        ctx.globalAlpha = active ? 0.96 : 0.45;
+        ctx.drawImage(medImg, x - 56, yBottom - 122, 112, 100);
+        ctx.restore();
+      } else {
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillRect(x - 46, yBottom - 50, 92, 26);
+        ctx.fillStyle = active ? '#e2e8f0' : '#475569';
+        ctx.fillRect(x - 30, yBottom - 104, 60, 44);
+        ctx.fillStyle = active ? '#ef4444' : '#7f1d1d';
+        ctx.fillRect(x - 4, yBottom - 96, 8, 28);
+        ctx.fillRect(x - 14, yBottom - 86, 28, 8);
       }
     } else if (slot.room === 'armory_vault') {
-      ctx.fillStyle = '#334155';
-      ctx.fillRect(x - 50, yBottom - 108, 100, 86);
-      ctx.fillStyle = active ? (level >= 3 ? '#38bdf8' : '#eab308') : '#475569';
-      ctx.fillRect(x - 40, yBottom - 54, 34, 30);
-      ctx.fillRect(x + 6, yBottom - 54, 34, 30);
-      ctx.fillStyle = '#94a3b8';
-      ctx.fillRect(x - 36, yBottom - 98, 72, 12);
-      if (level >= 2 && active) {
-        ctx.fillStyle = '#facc15';
-        ctx.fillRect(x - 44, yBottom - 116, 88, 6);
+      const whImg = this.assets.getImage('sprite_warehouse');
+      if (whImg) {
+        ctx.save();
+        ctx.globalAlpha = active ? 0.95 : 0.45;
+        ctx.drawImage(whImg, x - 56, yBottom - 122, 112, 100);
+        ctx.restore();
+        if (active) {
+          ctx.strokeStyle = level >= 3 ? '#38bdf8' : '#eab308';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(x - 50, yBottom - 114, 100, 88);
+        }
+      } else {
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(x - 50, yBottom - 108, 100, 86);
+        ctx.fillStyle = active ? (level >= 3 ? '#38bdf8' : '#eab308') : '#475569';
+        ctx.fillRect(x - 40, yBottom - 54, 34, 30);
+        ctx.fillRect(x + 6, yBottom - 54, 34, 30);
+        ctx.fillStyle = '#94a3b8';
+        ctx.fillRect(x - 36, yBottom - 98, 72, 12);
       }
     } else {
       ctx.fillStyle = active ? '#38bdf8' : '#334155';
@@ -1936,28 +2190,47 @@ export class WorldRenderer {
   }
 
   private drawGatesAndShaft(ctx: CanvasRenderingContext2D, state: GameState): void {
-    // Elevator Shaft x in [420, 500] drawn to lowest unlocked floor
+    // Elevator Shaft x in [420, 500] with metal structural guide rails
     const maxShaftBottom = this.getDeepestFloorY(state);
     const shaftHeight = maxShaftBottom + 180;
+    const metalPat = this.getPattern(ctx, 'tex_metal_bulkhead');
     ctx.fillStyle = '#090d14';
     ctx.fillRect(WORLD.ELEVATOR_MIN_X, -180, 80, shaftHeight);
+    if (metalPat) {
+      ctx.save();
+      ctx.globalAlpha = 0.28;
+      ctx.fillStyle = metalPat;
+      ctx.fillRect(WORLD.ELEVATOR_MIN_X, -180, 80, shaftHeight);
+      ctx.restore();
+    }
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(WORLD.ELEVATOR_MIN_X + 2, -180, 4, shaftHeight);
+    ctx.fillRect(WORLD.ELEVATOR_MAX_X - 6, -180, 4, shaftHeight);
     ctx.strokeStyle = '#334155';
     ctx.lineWidth = 2;
     ctx.strokeRect(WORLD.ELEVATOR_MIN_X, -180, 80, shaftHeight);
 
-    // Cable & Cab
-    ctx.strokeStyle = '#64748b';
+    // Dual Braided Cables & Physical Elevator Cab
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.moveTo(WORLD.ELEVATOR_CENTER_X, -180);
-    ctx.lineTo(WORLD.ELEVATOR_CENTER_X, state.player.y - 84);
+    ctx.moveTo(WORLD.ELEVATOR_CENTER_X - 8, -180);
+    ctx.lineTo(WORLD.ELEVATOR_CENTER_X - 8, state.player.y - 84);
+    ctx.moveTo(WORLD.ELEVATOR_CENTER_X + 8, -180);
+    ctx.lineTo(WORLD.ELEVATOR_CENTER_X + 8, state.player.y - 84);
     ctx.stroke();
 
-    ctx.fillStyle = '#475569';
-    ctx.fillRect(WORLD.ELEVATOR_MIN_X + 6, state.player.y - 90, 68, 90);
-    ctx.strokeStyle = '#38bdf8';
-    ctx.strokeRect(WORLD.ELEVATOR_MIN_X + 6, state.player.y - 90, 68, 90);
+    const cabImg = this.assets.getImage('sprite_elevator_cab');
+    if (cabImg) {
+      ctx.drawImage(cabImg, WORLD.ELEVATOR_MIN_X + 6, state.player.y - 92, 68, 92);
+    } else {
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(WORLD.ELEVATOR_MIN_X + 6, state.player.y - 90, 68, 90);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.strokeRect(WORLD.ELEVATOR_MIN_X + 6, state.player.y - 90, 68, 90);
+    }
 
-    // Outer Blast Gate at x = 0 (scales visually by outerGateLevel 1..4)
+    // Outer Blast Gate at x = 0 (real physical hydraulic blast door + Lv.1-4 reinforcement)
     const gateLvl = state.shelter.outerGateLevel ?? 1;
     const gateClosedPx = 152 * this.outerGateAnim;
     const impactFlash = !state.shelter.outerGateOpen && !state.shelter.outerGateBreached && (state.gateImpactTimer ?? 0) > 0;
@@ -1969,16 +2242,36 @@ export class WorldRenderer {
     const stripeColors = ['#f59e0b', '#f59e0b', '#fbbf24', '#38bdf8', '#facc15'];
     const gateW = 16 + gateLvl * 4;
     const halfGateW = gateW * 0.5;
-    ctx.fillStyle = state.shelter.outerGateBreached
-      ? '#7f1d1d'
-      : impactFlash
-        ? '#64748b'
-        : gateColors[Math.min(4, gateLvl)] ?? '#475569';
-    ctx.fillRect(-halfGateW + gateShudderX, -180, gateW, gateClosedPx);
+    const blastGateImg = this.assets.getImage('sprite_blast_gate');
+    if (blastGateImg && gateClosedPx > 6) {
+      const spriteW = 32 + gateLvl * 3;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(-spriteW * 0.5 + gateShudderX, -180, spriteW, gateClosedPx);
+      ctx.clip();
+      ctx.drawImage(blastGateImg, -spriteW * 0.5 + gateShudderX, -180, spriteW, 156);
+      if (state.shelter.outerGateBreached) {
+        ctx.fillStyle = 'rgba(127, 29, 29, 0.55)';
+        ctx.fillRect(-spriteW * 0.5 + gateShudderX, -180, spriteW, gateClosedPx);
+      } else if (impactFlash) {
+        ctx.fillStyle = 'rgba(254, 240, 138, 0.28)';
+        ctx.fillRect(-spriteW * 0.5 + gateShudderX, -180, spriteW, gateClosedPx);
+      }
+      ctx.restore();
+    } else {
+      ctx.fillStyle = state.shelter.outerGateBreached
+        ? '#7f1d1d'
+        : impactFlash
+          ? '#64748b'
+          : gateColors[Math.min(4, gateLvl)] ?? '#475569';
+      ctx.fillRect(-halfGateW + gateShudderX, -180, gateW, gateClosedPx);
+    }
     if (gateClosedPx > 20) {
-      ctx.fillStyle = stripeColors[Math.min(4, gateLvl)] ?? '#f59e0b';
-      for (let sy = -170; sy < -180 + gateClosedPx - 12; sy += 24) {
-        ctx.fillRect(-halfGateW + 2 + gateShudderX, sy, gateW - 4, 6);
+      if (!blastGateImg) {
+        ctx.fillStyle = stripeColors[Math.min(4, gateLvl)] ?? '#f59e0b';
+        for (let sy = -170; sy < -180 + gateClosedPx - 12; sy += 24) {
+          ctx.fillRect(-halfGateW + 2 + gateShudderX, sy, gateW - 4, 6);
+        }
       }
       if (gateLvl >= 2 && !state.shelter.outerGateBreached) {
         ctx.strokeStyle = gateLvl >= 4 ? '#facc15' : gateLvl === 3 ? '#38bdf8' : '#fbbf24';
@@ -2042,13 +2335,24 @@ export class WorldRenderer {
     ctx.textAlign = 'center';
     ctx.fillText(`外闸Lv.${gateLvl}`, 0, -203);
 
-    // Isolation Gate at x = 360 (scales visually Lv.1-3)
+    // Isolation Gate at x = 360 (physical airtight bulkhead gate + Lv.1-3 frame)
     if (state.tech.modules.turret_isolation) {
       const isoLvl = state.shelter.isolationGateLevel ?? 1;
       const isoW = 14 + isoLvl * 4;
       const isoPx = 160 * this.isoGateAnim;
-      ctx.fillStyle = isoLvl >= 3 ? '#0f172a' : isoLvl === 2 ? '#1e293b' : '#334155';
-      ctx.fillRect(WORLD.ISOLATION_GATE_X - isoW * 0.5, -180, isoW, isoPx);
+      const isoImg = this.assets.getImage('sprite_isolation_gate');
+      if (isoImg && isoPx > 6) {
+        const spriteW = 28 + isoLvl * 3;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(WORLD.ISOLATION_GATE_X - spriteW * 0.5, -180, spriteW, isoPx);
+        ctx.clip();
+        ctx.drawImage(isoImg, WORLD.ISOLATION_GATE_X - spriteW * 0.5, -180, spriteW, 162);
+        ctx.restore();
+      } else {
+        ctx.fillStyle = isoLvl >= 3 ? '#0f172a' : isoLvl === 2 ? '#1e293b' : '#334155';
+        ctx.fillRect(WORLD.ISOLATION_GATE_X - isoW * 0.5, -180, isoW, isoPx);
+      }
       if (isoPx > 60) {
         if (isoLvl >= 2) {
           ctx.strokeStyle = isoLvl >= 3 ? '#facc15' : '#38bdf8';
