@@ -310,3 +310,18 @@ export function hitTestWorldTarget(state: GameState, wx: number, wy: number): Wo
 
   return null;
 }
+
+/**
+ * Filters `hitTestWorldTarget` results for passive hover highlighting during normal play.
+ * Excludes background terrain hitboxes (`exterior_zone`, `rock_cell`) so aiming and sweeping
+ * across the wasteland or rock strata never flashes giant distracting blue boxes.
+ */
+export function isCombatHoverTarget(hit: WorldHitResult | null): boolean {
+  if (!hit) return false;
+  if (hit.kind === 'inspect') {
+    if (hit.target.kind === 'exterior_zone' || hit.target.kind === 'rock_cell') {
+      return false;
+    }
+  }
+  return true;
+}

@@ -12,7 +12,8 @@ import {
   stepPlayerMovementAndLooting,
   useAirlockDisinfect,
 } from '../src/systems/shelter';
-import { hitTestWorldTarget } from '../src/systems/worldInteract';
+import { hitTestWorldTarget, isCombatHoverTarget } from '../src/systems/worldInteract';
+import { computeGuidanceObjective } from '../src/render/hud';
 
 const noInput: InputState = {
   left: false,
@@ -292,5 +293,72 @@ describe('realistic ballistics floor isolation, proximity audio & world click-to
       stepSimulation(s, 0.06, noInput);
     }
     expect(s.audioQueue).toContain('thunder');
+  });
+
+  it('filters background terrain from passive combat hover while keeping devices and slots inspectable', () => {
+    const s = createInitialState(112);
+    s.shelter.unlockedFloors.B1 = true;
+    for (const c of s.shelter.rockGrid ?? []) {
+      if (c.floor === 'B1') c.state = 'dug';
+      if (c.floor === 'B2' && c.col === 8) c.state = 'solid';
+    }
+
+    const skyHit = hitTestWorldTarget(s, -450, -80);
+    expect(skyHit).toMatchObject({ kind: 'inspect', target: { kind: 'exterior_zone' } });
+    expect(isCombatHoverTarget(skyHit)).toBe(false);
+
+    const rockHit = hitTestWorldTarget(s, 8 * WORLD.ROCK_CELL_W + 30, WORLD.FLOOR_Y.B2 - 80);
+    expect(rockHit).toMatchObject({ kind: 'inspect', target: { kind: 'rock_cell' } });
+    expect(isCombatHoverTarget(rockHit)).toBe(false);
+
+    const brainHit = hitTestWorldTarget(s, WORLD.BRAIN_X, -60);
+    expect(isCombatHoverTarget(brainHit)).toBe(true);
+
+    const gateHit = hitTestWorldTarget(s, WORLD.OUTER_GATE_X, -80);
+    expect(isCombatHoverTarget(gateHit)).toBe(true);
+
+    const b1Slot = s.shelter.slots.find((sl) => sl.floor === 'B1')!;
+    const slotHit = hitTestWorldTarget(s, b1Slot.x, WORLD.FLOOR_Y.B1 - 60);
+    expect(isCombatHoverTarget(slotHit)).toBe(true);
+    expect(isCombatHoverTarget(null)).toBe(false);
+  });
+
+  it('computes accurate contextual next-step guidance across prep, window, urgency, closed, blackout and intruder states', () => {
+    const s = createInitialState(115);
+    expect(computeGuidanceObjective(s).urgency).toBe('normal');
+    expect(computeGuidanceObjective(s).text).toContain('立即开门探索');
+
+    s.phase = 'window';
+    s.player.x = 120;
+    expect(computeGuidanceObjective(s).urgency).toBe('warn');
+
+    s.player.x = -320;
+    s.phaseTimer = 15;
+    expect(computeGuidanceObjective(s).urgency).toBe('danger');
+    expect(computeGuidanceObjective(s).text).toContain('冲回');
+
+    s.phase = 'closed';
+    s.player.x = 240;
+    s.shelter.blackout = true;
+    expect(computeGuidanceObjective(s).urgency).toBe('danger');
+    expect(computeGuidanceObjective(s).text).toContain('断电');
+
+    s.shelter.blackout = false;
+    s.zombies.push({
+      id: 901,
+      tier: 'white',
+      x: 120,
+      y: 0,
+      vx: 0,
+      hp: 40,
+      maxHp: 40,
+      speed: 25,
+      damage: 8,
+      attackCd: 0,
+      corroding: false,
+      stunnedUntil: 0,
+    });
+    expect(computeGuidanceObjective(s).urgency).toBe('danger');
+    expect(computeGuidanceObjective(s).text).toContain('室内入侵');
   });
 });

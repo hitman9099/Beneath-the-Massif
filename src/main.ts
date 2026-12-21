@@ -23,7 +23,7 @@ import type { GameState, PlannerTool, UndergroundFloorId, WeaponId } from './cor
 import { InputController } from './input/inputController';
 import { HudManager } from './render/hud';
 import { type PlannerOverlayState, WorldRenderer } from './render/worldRenderer';
-import { hitTestWorldTarget, type WorldHitResult } from './systems/worldInteract';
+import { hitTestWorldTarget, isCombatHoverTarget, type WorldHitResult } from './systems/worldInteract';
 import {
   analyzeMonsterIntel,
   applyFloorTemplate,
@@ -501,6 +501,12 @@ const hud = new HudManager({
     hud.resetLogs();
     saveNow();
   },
+  onSelectWeapon: (w: WeaponId) => {
+    if (state.tech.craftedWeapons[w]) {
+      state.player.weapon = w;
+      state.player.reloadTimer = 0;
+    }
+  },
   getZoom: () => renderer.getZoom(),
 });
 
@@ -524,6 +530,24 @@ function handleQuickKey(code: string): void {
       state.activeBuildSlotId = null;
       state.activeInspectTarget = null;
       pendingZone = null;
+    }
+    return;
+  }
+
+  if (code === 'Tab') {
+    hud.toggleMonitor();
+    return;
+  }
+
+  if (code === 'KeyT') {
+    if (state.activeModal === null && state.player.floor === '0F') {
+      if (state.phase === 'window') {
+        const res = toggleOuterGate(state);
+        if (!res.ok && res.reason) pushLog(state, 'warn', res.reason);
+        saveNow();
+      } else {
+        pushLog(state, 'info', '仅限时探索窗口期可手动开关防爆外闸');
+      }
     }
     return;
   }
@@ -643,23 +667,20 @@ inputController.setWorldInteractHandlers({
   onWorldHover: (w) => {
     if (state.activeModal !== null || plannerTool !== 'none' || !w) {
       hoverTarget = null;
-      canvas.style.cursor = 'crosshair';
+      canvas.style.cursor = plannerTool !== 'none' ? 'crosshair' : 'default';
       return;
     }
-    hoverTarget = hitTestWorldTarget(state, w.x, w.y);
-    canvas.style.cursor = hoverTarget ? 'pointer' : 'crosshair';
+    const raw = hitTestWorldTarget(state, w.x, w.y);
+    hoverTarget = isCombatHoverTarget(raw) ? raw : null;
+    canvas.style.cursor = 'none';
   },
   onWorldClick: (w, button) => {
-    if (state.activeModal !== null || plannerTool !== 'none') return false;
+    // Left-click is exclusively for firing; only right-click (button === 2) inspects world objects.
+    if (button !== 2 || state.activeModal !== null || plannerTool !== 'none') return false;
     const hit = hitTestWorldTarget(state, w.x, w.y);
     if (!hit) return false;
-    // During exterior outings or active interior zombie defense on 0F, keep left-click for shooting;
-    // right-click always inspects any target anywhere without interrupting combat.
-    if (button === 0) {
-      const zombiesInside =
-        state.player.floor === '0F' && state.zombies.some((z) => z.hp > 0 && z.x >= 0);
-      if (state.player.x < 0 || zombiesInside) return false;
-    }
+    // Ignore giant empty exterior wasteland backdrop on right-click so mis-clicks never pop useless modals.
+    if (hit.kind === 'inspect' && hit.target.kind === 'exterior_zone') return false;
     if (hit.kind === 'modal') {
       state.activeModal = hit.modal;
       state.activeInspectTarget = null;
@@ -770,7 +791,15 @@ function tickFrame(rawDt: number): void {
           panY: plannerPanY,
         }
       : undefined;
-  renderer.render(state, dt || 0.016, plannerOverlay, hoverTarget);
+  const mouseScreen = inputController.getMouseScreenPos();
+  if (state.activeModal !== null) {
+    canvas.style.cursor = 'default';
+  } else if (plannerTool !== 'none') {
+    canvas.style.cursor = 'crosshair';
+  } else {
+    canvas.style.cursor = mouseScreen.inside ? 'none' : 'crosshair';
+  }
+  renderer.render(state, dt || 0.016, plannerOverlay, hoverTarget, mouseScreen);
   hud.render(state);
 
   if (state.phase !== lastPhase) {

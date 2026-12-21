@@ -13,7 +13,7 @@ import {
 } from '../../core/simulation';
 import type { GameState } from '../../core/types';
 import type { WorldHitResult } from '../../systems/worldInteract';
-import type { PlannerOverlayState } from '../worldRenderer';
+import type { MouseScreenState, PlannerOverlayState } from '../worldRenderer';
 import { BunkerScene3D } from './bunkerScene';
 import { CharacterScene3D } from './characterMeshes';
 import {
@@ -229,6 +229,7 @@ export class WorldRenderer3D {
     dt: number,
     plannerOverlay?: PlannerOverlayState,
     hoverTarget?: WorldHitResult | null,
+    mouseScreen?: MouseScreenState,
   ): void {
     // Hot-upgrade PBR textures once async PNG assets finish preloading
     this.mats.syncAssets(this.assets);
@@ -318,15 +319,17 @@ export class WorldRenderer3D {
     // Render HDR 3D scene + postprocessing Bloom/ACES
     this.composer.render();
 
-    // Render crisp projected 2D UI annotations & planner boxes above WebGL
+    // Render crisp projected 2D UI annotations, tactical crosshair & planner boxes above WebGL
     this.overlay.render(
       state,
+      dt,
       this.camera,
       this.viewW,
       this.viewH,
       this.zoom,
       plannerOverlay,
       hoverTarget,
+      mouseScreen,
     );
 
     if (typeof window !== 'undefined') {

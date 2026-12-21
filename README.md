@@ -6,7 +6,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Three.js](https://img.shields.io/badge/Three.js-0.187_WebGL2_PBR-000000?logo=threedotjs&logoColor=white)](https://threejs.org/)
 [![Vite](https://img.shields.io/badge/Vite-6.x-646CFF?logo=vite&logoColor=white)](https://vite.dev/)
-[![Tests](https://img.shields.io/badge/Vitest-19_files_%2F_83_passed-6E9F18?logo=vitest&logoColor=white)](#-本地运行与测试)
+[![Tests](https://img.shields.io/badge/Vitest-19_files_%2F_86_passed-6E9F18?logo=vitest&logoColor=white)](#-本地运行与测试)
 
 ---
 
@@ -53,11 +53,12 @@
 |---|---|---|
 | 左右移动 / 冲刺 | `A` / `D`，`Shift` | 横向移动与消耗体力冲刺 |
 | 地下升降梯 | `W` / `S`（电梯井内） | 在 `0F` 与已掘进 `B1–B7` 楼层间垂直切换 |
-| 瞄准与射击 | 鼠标瞄准 + `左键` | 分层隔离弹道（地下开枪不会隔层误伤地表） |
+| 瞄准与射击 | 鼠标动态准星 + `左键`（点击/连射） | 左键始终开火不误触弹窗；支持分层隔离弹道、换弹进度环与命中/暴击准星反馈 |
 | 战术动作 | `R` 换弹 · `Space` 近身推撞 · `Q` 烟雾弹 | 击退贴脸丧尸并争取换弹窗口 |
-| 武器切换 | `1` – `5` | 切换手枪 / 连发弩 / 霰弹枪 / 脉冲步枪 / 轨道炮 |
-| 基地交互 | `E` 交互 · 鼠标直接点击建筑/设备 | 搜刮、救援、开关门闸、休整或查看设备面板 |
-| 系统面板 | `B` 智脑台 · `G` 掘进规划 · `M` 山脉网络 | 也可点击顶部 HUD 快捷入口 |
+| 武器切换 | `1` – `5` 或点击左下武器条 | 切换手枪 / 连发弩 / 霰弹枪 / 脉冲步枪 / 轨道炮 |
+| 基地交互 | `E` 近身交互 · 鼠标 `右键` 检视设备 | 搜刮、救援、开关门闸、休整或右键直查任意设备与槽位面板 |
+| 快捷控制 | `T` 开关外闸 · `Tab` 展开/收起监控终端 | 窗口期一键开关防爆门，随时收放右侧监控详览 |
+| 系统面板 | `B` 智脑台（4标签） · `G` 掘进规划 · `M` 山脉网络 | 顶部单行精简 HUD 含实时单行目标引导与渐进式功能解锁 |
 | 超级武器 | `O` 轨道打击 · `P` EMP 脉冲 | 解锁对应权限后在基地外部或守夜时释放 |
 | 镜头缩放 | 鼠标 `滚轮`（规划模式下可用 `WASD`/方向键平移） | `0.55x` 全景地下剖面 ↔ `1.35x` 室内特写 |
 
@@ -75,7 +76,7 @@ git clone https://github.com/hitman9099/Beneath-the-Massif.git
 cd Beneath-the-Massif
 
 npm install
-npm test        # 运行全部 19 个 Vitest 测试文件（83 项单元测试）
+npm test        # 运行全部 19 个 Vitest 测试文件（86 项单元测试）
 npm run build   # TypeScript 严格检查 (tsc --noEmit) + Vite 生产构建
 npm run dev     # 启动本地开发服务器 (http://localhost:5173)
 ```

@@ -30,6 +30,8 @@ import {
   PbrMaterialLibrary,
   computeSobelNormalAndRoughnessBuffers,
 } from '../src/render/three/pbrMaterials';
+import { VfxSystem3D } from '../src/render/three/vfxSystem';
+import { createInitialState } from '../src/core/state';
 
 describe('Three.js 3D Cutaway Renderer Modules', () => {
   it('converts between 2D gameplay coordinates and Three.js world space accurately', () => {
@@ -311,5 +313,49 @@ describe('Three.js 3D Cutaway Renderer Modules', () => {
     expect(wScale.y).toBeCloseTo(1, 1);
     expect(wScale.z).toBeCloseTo(1, 1);
     expect(fwd.x).toBeGreaterThan(0.7);
+  });
+
+  it('updates VfxSystem3D cleanly across muzzle bursts, shell casings, zombie kills, and blast-gate slam steam', () => {
+    const mats = new PbrMaterialLibrary();
+    const vfx = new VfxSystem3D(mats);
+    const s = createInitialState(121);
+    const muzzle = new THREE.Vector3(2.0, 1.3, 0.12);
+
+    // Baseline frame (gate open)
+    s.shelter.outerGateOpen = true;
+    s.zombies.push({
+      id: 77,
+      tier: 'acid',
+      x: -140,
+      y: 0,
+      vx: 0,
+      hp: 40,
+      maxHp: 40,
+      speed: 25,
+      damage: 10,
+      attackCd: 0,
+      corroding: true,
+      stunnedUntil: 0,
+      hurtTimer: 0,
+    });
+    vfx.update(s, 0.016, muzzle);
+
+    // Fire shotgun + hurt zombie + slam gate closed
+    s.player.weapon = 'shotgun';
+    s.player.recoilTimer = 0.16;
+    s.zombies[0].hurtTimer = 0.16;
+    s.shelter.outerGateOpen = false;
+    vfx.update(s, 0.016, muzzle);
+
+    // Kill zombie + fire railgun
+    s.zombies.length = 0;
+    s.player.weapon = 'railgun';
+    s.player.recoilTimer = 0.0;
+    vfx.update(s, 0.016, muzzle);
+    s.player.recoilTimer = 0.16;
+    vfx.update(s, 0.016, muzzle);
+
+    expect(vfx.root.children.length).toBeGreaterThanOrEqual(8);
+    mats.dispose();
   });
 });

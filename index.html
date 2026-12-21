@@ -17,80 +17,94 @@
             <span id="hud-day" class="badge">第 1 天</span>
             <span id="hud-phase" class="badge phase-prep">初检准备</span>
             <span id="hud-timer" class="timer">01:00</span>
-            <span id="hud-weather" class="badge weather-pill w-day">☀ 破晓 · 晴朗</span>
+            <span id="hud-weather" class="badge weather-pill w-day">☀ 破晓 · 晴</span>
             <span id="hud-safe-pill" class="badge safe-pill safe-ok">🛡 安全域</span>
-            <span id="hud-horde-badge" class="badge badge-danger hidden">⚠ 大尸潮预警</span>
+            <span id="hud-horde-badge" class="badge badge-danger hidden">⚠ 尸潮</span>
           </div>
+
+          <div class="top-resources" title="核心库存（按 Tab 展开完整安全终端）">
+            <span class="res-pill">🔩 <b id="top-scrap">24</b></span>
+            <span class="res-pill">💧 <b id="top-water">4</b></span>
+            <span class="res-pill">🥫 <b id="top-food">4</b></span>
+            <span class="res-pill">⚡ <b id="top-power">0/30W</b></span>
+          </div>
+
           <div class="top-actions">
-            <button id="btn-skip-prep" class="btn btn-amber hidden" type="button">立即开门探索</button>
-            <button id="btn-commit-window" class="btn btn-cyan hidden" type="button">结束窗口进入守夜</button>
-            <button id="btn-orbital-strike" class="btn btn-cyan hidden" type="button">☄ 轨道打击 [O]</button>
-            <button id="btn-emp-pulse" class="btn btn-amber hidden" type="button">⚡ EMP波 [P]</button>
-            <button id="btn-ff" class="btn btn-ghost" type="button">8x 推演</button>
-            <button id="btn-open-brain" class="btn btn-cyan" type="button">智脑台 [B]</button>
-            <button id="btn-planner" class="btn btn-amber" type="button">⛏ 掘进规划 [G]</button>
-            <button id="btn-open-mountains" class="btn btn-ghost" type="button">🗺 山脉网络 [M]</button>
-            <button id="btn-open-workshop" class="btn btn-ghost" type="button">防线/工坊</button>
-            <button id="btn-bgm" class="btn btn-ghost" type="button">音乐: 开</button>
-            <button id="btn-mute" class="btn btn-ghost" type="button">音效: 开</button>
+            <button id="btn-skip-prep" class="btn btn-amber hidden" type="button">🚪 立即开门探索</button>
+            <button id="btn-commit-window" class="btn btn-cyan hidden" type="button">🔒 关闸守夜</button>
+            <button id="btn-orbital-strike" class="btn btn-cyan hidden" type="button">☄ 轨道 [O]</button>
+            <button id="btn-emp-pulse" class="btn btn-amber hidden" type="button">⚡ EMP [P]</button>
+            <button id="btn-ff" class="btn btn-ghost" type="button">8x</button>
+            <button id="btn-open-brain" class="btn btn-cyan" type="button">🧠 智脑 [B]</button>
+            <button id="btn-open-workshop" class="btn btn-ghost" type="button">⚙ 工坊/防线</button>
+            <button id="btn-planner" class="btn btn-amber" type="button">⛏ 掘进 [G]</button>
+            <button id="btn-open-mountains" class="btn btn-ghost hidden" type="button">🗺 山脉 [M]</button>
+            <button id="btn-bgm" class="btn btn-icon" type="button" title="背景音乐开关">🎵</button>
+            <button id="btn-mute" class="btn btn-icon" type="button" title="全部音效开关">🔊</button>
             <span id="hud-zoom" class="zoom-label">1.00x</span>
           </div>
         </header>
 
         <div id="planner-toolbar" class="hud-panel planner-toolbar hidden">
           <div class="planner-tools">
-            <strong class="planner-title">地下城掘进与区域规划</strong>
+            <strong class="planner-title">地下掘进与区域规划</strong>
             <button id="btn-tool-dig" class="btn btn-amber active" type="button">⛏ 框选掘进岩层</button>
             <button id="btn-tool-zone" class="btn btn-cyan" type="button">📐 划定房间面积</button>
             <span class="planner-hint">一键模板：</span>
-            <button class="btn btn-ghost btn-mini" data-tpl="B1" type="button">B1模板</button>
-            <button class="btn btn-ghost btn-mini" data-tpl="B2" type="button">B2模板</button>
-            <button class="btn btn-ghost btn-mini" data-tpl="B3" type="button">B3模板</button>
-            <button class="btn btn-ghost btn-mini" data-tpl="B4" type="button">B4模板</button>
-            <button class="btn btn-ghost btn-mini" data-tpl="B5" type="button">B5模板</button>
-            <button class="btn btn-ghost btn-mini hidden" data-tpl="B6" type="button">B6模板</button>
-            <button class="btn btn-ghost btn-mini hidden" data-tpl="B7" type="button">B7模板</button>
+            <button class="btn btn-ghost btn-mini" data-tpl="B1" type="button">B1</button>
+            <button class="btn btn-ghost btn-mini" data-tpl="B2" type="button">B2</button>
+            <button class="btn btn-ghost btn-mini" data-tpl="B3" type="button">B3</button>
+            <button class="btn btn-ghost btn-mini" data-tpl="B4" type="button">B4</button>
+            <button class="btn btn-ghost btn-mini" data-tpl="B5" type="button">B5</button>
+            <button class="btn btn-ghost btn-mini hidden" data-tpl="B6" type="button">B6</button>
+            <button class="btn btn-ghost btn-mini hidden" data-tpl="B7" type="button">B7</button>
             <span id="planner-bot-status" class="badge">🤖 MK-1 待命</span>
           </div>
           <div class="planner-tools">
-            <span class="planner-hint">左键拖拽框选 · WASD/方向键平移视角 · 右键取消标记</span>
+            <span class="planner-hint">左键拖拽框选 · WASD 平移 · 右键取消</span>
             <button id="btn-planner-exit" class="btn btn-danger btn-mini" type="button">退出规划 [G]</button>
           </div>
         </div>
 
-        <aside id="security-monitor" class="hud-panel">
-        <div class="panel-head">
-          <span>安全监控终端</span>
-          <button id="btn-toggle-monitor" class="btn-mini" type="button">折叠</button>
-        </div>
-        <div id="monitor-body" class="monitor-grid">
-          <div class="metric-row"><span>外闸耐久</span><strong id="m-outer-gate">1000 / 1000</strong></div>
-          <div class="metric-row"><span>隔离闸门</span><strong id="m-iso-gate">未安装</strong></div>
-          <div class="metric-row"><span>外围陷阱</span><strong id="m-traps">0 / 2</strong></div>
-          <div class="metric-row"><span>防御阵线</span><strong id="m-defenses">门Lv.1</strong></div>
-          <div class="metric-row"><span>设备疲劳</span><strong id="m-fatigue">全部良好</strong></div>
-          <div class="metric-row"><span>电力负载</span><strong id="m-power">0 / 30 W</strong></div>
-          <div class="metric-row"><span>电池储能</span><strong id="m-battery">0 Wh</strong></div>
-          <div class="metric-row"><span>空气质量</span><strong id="m-air">96%</strong></div>
-          <div class="metric-row"><span>净水存量</span><strong id="m-water">4 (2.0天)</strong></div>
-          <div class="metric-row"><span>食物存量</span><strong id="m-food">4 (2.0天)</strong></div>
-          <div class="metric-row"><span>室外气象</span><strong id="m-weather">☀ 破晓 · 晴朗</strong></div>
-          <div class="metric-row"><span>门外敌害</span><strong id="m-zombies">0</strong></div>
-          <div class="metric-divider"></div>
-          <div class="res-chips">
-            <span>废料 <b id="r-scrap">24</b></span>
-            <span>电子 <b id="r-elec">4</b></span>
-            <span>晶核 <b id="r-core">0</b></span>
-            <span>残骸 <b id="r-rare">0</b></span>
-            <span>金币 <b id="r-gold">20</b></span>
+        <div id="hud-sub-row">
+          <div id="objective-banner" class="hud-panel objective-banner">
+            <span id="objective-text">🎯 准备就绪：点击「立即开门探索」外出搜刮，或按 [B] 打开智脑台</span>
           </div>
-          <div id="m-goal-checklist" class="goal-list"></div>
-          <div class="radar-box">
-            <div class="radar-head"><span>外围监控雷达 (-2400m..0m)</span><strong id="radar-status">安全静默</strong></div>
-            <div id="recon-radar" class="recon-radar"></div>
-          </div>
+
+          <aside id="security-monitor" class="hud-panel monitor-collapsed">
+            <div class="panel-head">
+              <span id="monitor-summary">🛡 外闸 100% · 敌 0</span>
+              <button id="btn-toggle-monitor" class="btn-mini" type="button">详览 [Tab]</button>
+            </div>
+            <div id="monitor-body" class="monitor-grid hidden">
+              <div class="metric-row"><span>外闸耐久</span><strong id="m-outer-gate">1000 / 1000</strong></div>
+              <div class="metric-row"><span>隔离闸门</span><strong id="m-iso-gate">未安装</strong></div>
+              <div class="metric-row"><span>外围陷阱</span><strong id="m-traps">0 / 2</strong></div>
+              <div class="metric-row"><span>防御阵线</span><strong id="m-defenses">门Lv.1</strong></div>
+              <div class="metric-row"><span>设备疲劳</span><strong id="m-fatigue">全部良好</strong></div>
+              <div class="metric-row"><span>电力负载</span><strong id="m-power">0 / 30 W</strong></div>
+              <div class="metric-row"><span>电池储能</span><strong id="m-battery">0 Wh</strong></div>
+              <div class="metric-row"><span>空气质量</span><strong id="m-air">96%</strong></div>
+              <div class="metric-row"><span>净水存量</span><strong id="m-water">4 (2.0天)</strong></div>
+              <div class="metric-row"><span>食物存量</span><strong id="m-food">4 (2.0天)</strong></div>
+              <div class="metric-row"><span>室外气象</span><strong id="m-weather">☀ 破晓 · 晴朗</strong></div>
+              <div class="metric-row"><span>门外敌害</span><strong id="m-zombies">0</strong></div>
+              <div class="metric-divider"></div>
+              <div class="res-chips">
+                <span>废料 <b id="r-scrap">24</b></span>
+                <span>电子 <b id="r-elec">4</b></span>
+                <span>晶核 <b id="r-core">0</b></span>
+                <span>残骸 <b id="r-rare">0</b></span>
+                <span>金币 <b id="r-gold">20</b></span>
+              </div>
+              <div id="m-goal-checklist" class="goal-list"></div>
+              <div class="radar-box">
+                <div class="radar-head"><span>外围监控雷达 (-2400m..0m)</span><strong id="radar-status">安全静默</strong></div>
+                <div id="recon-radar" class="recon-radar"></div>
+              </div>
+            </div>
+          </aside>
         </div>
-        </aside>
       </div>
 
       <div id="safe-banner" class="safe-banner hidden">🛡 安全域已锁闭 · 外部威胁已隔绝</div>
@@ -105,39 +119,42 @@
         <div id="interaction-prompt" class="prompt-pill hidden"></div>
         <div id="hud-bottom-row">
           <section id="survivor-panel" class="hud-panel">
-        <div class="bars-row">
-          <div class="bar-box">
-            <span>生命 <b id="s-hp">100/100</b></span>
-            <div class="bar-track"><div id="bar-hp" class="bar-fill hp"></div></div>
-          </div>
-          <div class="bar-box">
-            <span>体力 <b id="s-stamina">100/100</b></span>
-            <div class="bar-track"><div id="bar-stamina" class="bar-fill stamina"></div></div>
-          </div>
-          <div class="bar-box">
-            <span>压力 <b id="s-stress">12%</b></span>
-            <div class="bar-track"><div id="bar-stress" class="bar-fill stress"></div></div>
-          </div>
-        </div>
-        <div class="combat-row">
-          <div class="weapons-strip" id="weapons-strip">
-            <span class="w-chip active" data-w="pistol">1 手枪</span>
-            <span class="w-chip locked" data-w="crossbow">2 连发弩</span>
-            <span class="w-chip locked" data-w="shotgun">3 霰弹枪</span>
-            <span class="w-chip locked" data-w="pulse">4 脉冲步枪</span>
-            <span class="w-chip locked" data-w="railgun">5 轨道炮</span>
-          </div>
-          <div class="ammo-box">
-            <span>弹匣 <b id="s-mag">12/12</b></span>
-            <span>总弹药 <b id="s-ammo">36</b></span>
-            <span>[Q]烟雾 <b id="s-smoke">0</b></span>
-          </div>
-        </div>
-        <div id="bag-strip" class="bag-strip hidden"></div>
-        <div id="shock-badge" class="shock-badge hidden">⚠ 神经震荡（压力恢复减半 · 持续 1 天）</div>
-      </section>
+            <div class="bars-row">
+              <div class="bar-box">
+                <span>生命 <b id="s-hp">100/100</b></span>
+                <div class="bar-track"><div id="bar-hp" class="bar-fill hp"></div></div>
+              </div>
+              <div class="bar-box">
+                <span>体力 <b id="s-stamina">100/100</b></span>
+                <div class="bar-track"><div id="bar-stamina" class="bar-fill stamina"></div></div>
+              </div>
+              <div class="bar-box">
+                <span>压力 <b id="s-stress">12%</b></span>
+                <div class="bar-track"><div id="bar-stress" class="bar-fill stress"></div></div>
+              </div>
+            </div>
+            <div class="combat-row">
+              <div class="weapons-strip" id="weapons-strip">
+                <span class="w-chip active" data-w="pistol">1 手枪</span>
+                <span class="w-chip locked" data-w="crossbow">2 连发弩</span>
+                <span class="w-chip locked" data-w="shotgun">3 霰弹枪</span>
+                <span class="w-chip locked" data-w="pulse">4 脉冲步枪</span>
+                <span class="w-chip locked" data-w="railgun">5 轨道炮</span>
+              </div>
+              <div class="ammo-box">
+                <span>弹匣 <b id="s-mag">12/12</b></span>
+                <span>弹药 <b id="s-ammo">36</b></span>
+                <span>[Q]烟雾 <b id="s-smoke">0</b></span>
+              </div>
+            </div>
+            <div id="bag-strip" class="bag-strip hidden"></div>
+            <div id="shock-badge" class="shock-badge hidden">⚠ 神经震荡（压力恢复减半 · 持续 1 天）</div>
+          </section>
 
-      <section id="event-log" class="hud-panel" aria-live="polite"></section>
+          <section id="event-log" class="hud-panel" aria-live="polite"></section>
+        </div>
+        <div id="controls-hint" class="controls-hint">
+          A/D 移动 · W/S 电梯 · 左键 射击 · R 换弹 · 空格 推开 · 右键 检视设备 · E 交互 · T 开关外闸 · Tab 监控 · 滚轮 缩放
         </div>
       </div>
 

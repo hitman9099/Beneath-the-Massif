@@ -4,8 +4,10 @@ import type { WorldRenderer } from '../render/worldRenderer';
 export class InputController {
   private keys = new Set<string>();
   private mouseDown = false;
+  private pendingFire = false;
   private mouseClientX = 0;
   private mouseClientY = 0;
+  private mouseInsideCanvas = false;
   private pendingReload = false;
   private pendingShove = false;
   private pendingSmoke = false;
@@ -33,6 +35,7 @@ export class InputController {
   private onMouseMoveBound = (e: MouseEvent) => {
     this.mouseClientX = e.clientX;
     this.mouseClientY = e.clientY;
+    this.mouseInsideCanvas = e.target === this.canvas;
     if (this.plannerActive) {
       this.plannerHandlers?.onDragMove(this.renderer.screenToWorld(e.clientX, e.clientY));
     } else if (e.target === this.canvas) {
@@ -41,21 +44,25 @@ export class InputController {
       this.worldInteractHandlers?.onWorldHover(null);
     }
   };
+  private onMouseLeaveBound = () => {
+    this.mouseInsideCanvas = false;
+    this.worldInteractHandlers?.onWorldHover(null);
+  };
   private onMouseDownBound = (e: MouseEvent) => {
     this.triggerGesture();
     if (e.button === 0 && e.target === this.canvas) {
       this.mouseClientX = e.clientX;
       this.mouseClientY = e.clientY;
+      this.mouseInsideCanvas = true;
       const worldPt = this.renderer.screenToWorld(e.clientX, e.clientY);
       if (this.plannerActive) {
         this.plannerDragging = true;
         this.plannerHandlers?.onDragStart(worldPt);
         return;
       }
-      if (this.worldInteractHandlers?.onWorldClick(worldPt, 0)) {
-        return;
-      }
+      // Left-click is strictly reserved for firing during normal gameplay (never swallowed by world hitboxes).
       this.mouseDown = true;
+      this.pendingFire = true;
     }
   };
   private onMouseUpBound = (e: MouseEvent) => {
@@ -69,12 +76,12 @@ export class InputController {
   };
   private onContextMenuBound = (e: MouseEvent) => {
     if (e.target === this.canvas) {
+      e.preventDefault();
       const worldPt = this.renderer.screenToWorld(e.clientX, e.clientY);
       if (this.plannerActive) {
-        e.preventDefault();
         this.plannerHandlers?.onRightClick(worldPt);
-      } else if (this.worldInteractHandlers?.onWorldClick(worldPt, 2)) {
-        e.preventDefault();
+      } else {
+        this.worldInteractHandlers?.onWorldClick(worldPt, 2);
       }
     }
   };
@@ -110,6 +117,7 @@ export class InputController {
     document.addEventListener('visibilitychange', this.onVisibilityChangeBound);
     canvas.addEventListener('wheel', this.onWheelBound, { passive: false });
     canvas.addEventListener('contextmenu', this.onContextMenuBound);
+    canvas.addEventListener('mouseleave', this.onMouseLeaveBound);
   }
 
   setPlannerMode(
@@ -125,6 +133,7 @@ export class InputController {
     if (handlers) this.plannerHandlers = handlers;
     if (active) {
       this.mouseDown = false;
+      this.pendingFire = false;
     } else {
       this.plannerDragging = false;
     }
@@ -140,9 +149,18 @@ export class InputController {
   private clearInputs(): void {
     this.keys.clear();
     this.mouseDown = false;
+    this.pendingFire = false;
     this.pendingReload = false;
     this.pendingShove = false;
     this.pendingSmoke = false;
+  }
+
+  getMouseScreenPos(): { x: number; y: number; inside: boolean } {
+    return {
+      x: this.mouseClientX,
+      y: this.mouseClientY,
+      inside: this.mouseInsideCanvas,
+    };
   }
 
   private triggerGesture(): void {
@@ -154,7 +172,15 @@ export class InputController {
 
   private handleKeyDown(e: KeyboardEvent): void {
     this.triggerGesture();
-    if (['Space', 'ArrowUp', 'ArrowDown'].includes(e.code)) {
+    const activeEl = document.activeElement;
+    const inTextField =
+      activeEl instanceof HTMLInputElement ||
+      activeEl instanceof HTMLTextAreaElement ||
+      activeEl instanceof HTMLSelectElement;
+    if (inTextField && e.code !== 'Escape') {
+      return;
+    }
+    if (['Space', 'ArrowUp', 'ArrowDown', 'Tab'].includes(e.code)) {
       e.preventDefault();
     }
     this.keys.add(e.code);
@@ -171,6 +197,8 @@ export class InputController {
       e.code === 'KeyM' ||
       e.code === 'KeyO' ||
       e.code === 'KeyP' ||
+      e.code === 'KeyT' ||
+      e.code === 'Tab' ||
       e.code === 'Escape' ||
       e.code === 'Digit1' ||
       e.code === 'Digit2' ||
@@ -187,14 +215,17 @@ export class InputController {
   }
 
   readInput(state: GameState): InputState {
+    const fireTap = this.pendingFire;
     const reload = this.pendingReload;
     const shove = this.pendingShove;
     const smoke = this.pendingSmoke;
+    this.pendingFire = false;
     this.pendingReload = false;
     this.pendingShove = false;
     this.pendingSmoke = false;
 
     if (state.activeModal !== null || this.plannerActive) {
+      this.mouseDown = false;
       return {
         left: false,
         right: false,
@@ -223,7 +254,7 @@ export class InputController {
       down: this.keys.has('KeyS') || this.keys.has('ArrowDown'),
       sprint: this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'),
       interact: this.keys.has('KeyE'),
-      fire: this.mouseDown,
+      fire: this.mouseDown || fireTap,
       reload,
       shove,
       smoke,
@@ -251,5 +282,6 @@ export class InputController {
     document.removeEventListener('visibilitychange', this.onVisibilityChangeBound);
     this.canvas.removeEventListener('wheel', this.onWheelBound);
     this.canvas.removeEventListener('contextmenu', this.onContextMenuBound);
+    this.canvas.removeEventListener('mouseleave', this.onMouseLeaveBound);
   }
 }

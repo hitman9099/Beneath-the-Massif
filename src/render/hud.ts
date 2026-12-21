@@ -143,7 +143,105 @@ export interface HudCallbacks {
   onContinueEndless: () => void;
   onContinueRebirth: () => void;
   onRestartNew: () => void;
+  onSelectWeapon: (w: WeaponId) => void;
   getZoom: () => number;
+}
+
+export interface GuidanceObjective {
+  text: string;
+  urgency: 'normal' | 'warn' | 'danger';
+}
+
+/**
+ * Pure contextual guidance helper giving the player one clear next action
+ * so they never feel lost among mechanics or modals.
+ */
+export function computeGuidanceObjective(state: GameState): GuidanceObjective {
+  const alert = computeIntruderAlert(state);
+  if (alert.level === 'intruder') {
+    return {
+      text: `🚨 室内入侵 (${alert.insideCount})！左键瞄准射击清除，或按 [E] 闭合隔离闸`,
+      urgency: 'danger',
+    };
+  }
+  if (state.shelter.blackout) {
+    return {
+      text: '⚡ 基地断电！按 [B]→地下基建 扩建发电机，或右键高耗电设施暂时断电',
+      urgency: 'danger',
+    };
+  }
+  if (state.phase === 'locked_out') {
+    return {
+      text: '☠ 闸门超时锁死！利用走位与射击坚持求生，阵亡后将保留科技重生',
+      urgency: 'danger',
+    };
+  }
+  if (state.shelter.outerGateBreached) {
+    return {
+      text: '🚨 防爆外闸已击穿！先清怪并打开「工坊/防线」立即抢修外闸',
+      urgency: 'danger',
+    };
+  }
+  if (state.phase === 'prep') {
+    return {
+      text: '🎯 醒来初检：点右上「立即开门探索」外出搜刮，或按 [B] 先在智脑解析科技',
+      urgency: 'normal',
+    };
+  }
+  if (state.phase === 'window') {
+    if (state.player.x >= 0) {
+      return {
+        text: '🚪 探索窗口开启：按 [A] 向左出门搜刮废料/救人，倒计时归零前务必返回！',
+        urgency: 'warn',
+      };
+    }
+    if (state.phaseTimer <= 25) {
+      return {
+        text: `⏱ 窗口仅剩 ${Math.ceil(state.phaseTimer)}s！立刻按 [D] 冲回右侧防爆门！`,
+        urgency: 'danger',
+      };
+    }
+    return {
+      text: '🔫 废土探索中：左键射击清怪，靠近物资点按住 [E] 搜刮（满载随时按 [D] 撤回）',
+      urgency: 'normal',
+    };
+  }
+
+  // Closed safe phase guidance
+  const hasFatigued =
+    state.shelter.slots.some((s) => s.room && (s.fatigue ?? 0) >= 85) ||
+    Object.values(state.shelter.defenseFatigue ?? {}).some((v) => v >= 85);
+  if (hasFatigued) {
+    return {
+      text: '🔧 有设施严重过劳：按 [B]→基建 一键维护，或派遣幸存者/工程机器人自动保养',
+      urgency: 'warn',
+    };
+  }
+  if (!state.shelter.unlockedFloors.B1) {
+    return {
+      text: '⛏ 安全封闭期：按 [B] 解锁并掘进 B1 地下层，或点击 [8x] 快进至下次探索窗口',
+      urgency: 'normal',
+    };
+  }
+  const hasSelfSustainedRoom = state.shelter.slots.some(
+    (s) => s.room === 'water_purifier' || s.room === 'hydroponics' || s.room === 'workshop',
+  );
+  if (!hasSelfSustainedRoom) {
+    return {
+      text: '🏗 已打通地下层：按 [W/S] 乘电梯下楼或按 [B]→基建 建造工坊/水培舱/净水室',
+      urgency: 'normal',
+    };
+  }
+  if (state.day >= 5 && !state.shelter.mountainFortressMigrated) {
+    return {
+      text: '👑 终局临近：加固外闸与炮塔，在智脑解锁「深山岩脉」完成主堡垒迁移',
+      urgency: 'warn',
+    };
+  }
+  return {
+    text: '🛡 安全封闭期：按 [B] 发展科技基建、右键任意设备管理，或点 [8x] 加速守夜',
+    urgency: 'normal',
+  };
 }
 
 function formatSec(sec: number): string {
@@ -177,12 +275,22 @@ export class HudManager {
   private lastModalKey = '';
   private lastRadarKey = '';
   private currentModal: GameState['activeModal'] = null;
+  private brainTab: 'tech' | 'build' | 'crew' | 'records' = 'tech';
+  private workshopTab: 'defenses' | 'weapons' | 'interior' = 'defenses';
 
   private elDay = document.getElementById('hud-day')!;
   private elPhase = document.getElementById('hud-phase')!;
   private elTimer = document.getElementById('hud-timer')!;
   private elWeatherPill = document.getElementById('hud-weather')!;
   private elSafePill = document.getElementById('hud-safe-pill')!;
+  private elTopScrap = document.getElementById('top-scrap')!;
+  private elTopWater = document.getElementById('top-water')!;
+  private elTopFood = document.getElementById('top-food')!;
+  private elTopPower = document.getElementById('top-power')!;
+  private elObjectiveBanner = document.getElementById('objective-banner')!;
+  private elObjectiveText = document.getElementById('objective-text')!;
+  private elSecurityMonitor = document.getElementById('security-monitor')!;
+  private elMonitorSummary = document.getElementById('monitor-summary')!;
   private elSafeBanner = document.getElementById('safe-banner')!;
   private elAchievementToast = document.getElementById('achievement-toast')!;
   private elIntruderBanner = document.getElementById('intruder-banner')!;
@@ -284,9 +392,12 @@ export class HudManager {
       this.modalMessage = '';
       this.cb.onOpenModal('workshop', null);
     });
-    this.btnToggleMonitor.addEventListener('click', () => {
-      const collapsed = this.elMonitorBody.classList.toggle('hidden');
-      this.btnToggleMonitor.textContent = collapsed ? '展开' : '折叠';
+    this.btnToggleMonitor.addEventListener('click', () => this.toggleMonitor());
+    this.elWeaponsStrip.querySelectorAll<HTMLElement>('[data-w]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const w = chip.dataset.w as WeaponId;
+        if (w) this.cb.onSelectWeapon(w);
+      });
     });
 
     this.elModalOverlay.addEventListener('click', (e) => {
@@ -304,6 +415,20 @@ export class HudManager {
 
       if (action === 'close-modal') {
         this.cb.onOpenModal(null, null);
+        return;
+      } else if (action === 'switch-brain-tab') {
+        if (arg === 'tech' || arg === 'build' || arg === 'crew' || arg === 'records') {
+          this.brainTab = arg;
+          this.modalMessage = '';
+          this.lastModalKey = '';
+        }
+        return;
+      } else if (action === 'switch-workshop-tab') {
+        if (arg === 'defenses' || arg === 'weapons' || arg === 'interior') {
+          this.workshopTab = arg;
+          this.modalMessage = '';
+          this.lastModalKey = '';
+        }
         return;
       } else if (action === 'unlock-skill') res = this.cb.onUnlockSkill(arg as SkillId);
       else if (action === 'unlock-bp') res = this.cb.onUnlockBlueprint(arg as BlueprintId);
@@ -452,6 +577,12 @@ export class HudManager {
     });
   }
 
+  toggleMonitor(): void {
+    const collapsed = this.elMonitorBody.classList.toggle('hidden');
+    this.elSecurityMonitor.classList.toggle('monitor-collapsed', collapsed);
+    this.btnToggleMonitor.textContent = collapsed ? '详览 [Tab]' : '收起 [Tab]';
+  }
+
   resetLogs(): void {
     this.renderedLogIds.clear();
     this.elLog.innerHTML = '';
@@ -568,11 +699,38 @@ export class HudManager {
     this.btnEmpPulse.textContent = empCd > 0 ? `⚡ EMP波 (${Math.ceil(empCd)}s)` : '⚡ EMP波 [P]';
     this.btnFf.classList.toggle('hidden', state.phase !== 'prep' && state.phase !== 'closed');
     this.btnFf.classList.toggle('active', state.fastForward);
-    this.btnFf.textContent = state.fastForward ? '推演中 8x' : '8x 推演';
+    this.btnFf.textContent = state.fastForward ? '8x 中' : '8x';
     this.btnOpenBrain.disabled = state.player.x < 0;
     this.btnPlanner.disabled = state.player.x < 0;
+    const showMountains =
+      Boolean(state.shelter.unlockedFloors.B1) ||
+      Boolean(state.tech.modules.mountain_vein) ||
+      (state.shelter.mountains ?? []).some((m) => m.id !== 'mt_main' && m.status !== 'undiscovered');
+    this.btnOpenMountains.classList.toggle('hidden', !showMountains);
     this.btnOpenMountains.disabled = state.player.x < 0;
     this.btnOpenWorkshop.disabled = state.player.x < 0;
+
+    // Inline top-bar resource pills
+    this.elTopScrap.textContent = String(Math.floor(state.resources.scrap));
+    this.elTopWater.textContent = state.resources.water.toFixed(1).replace(/\.0$/, '');
+    this.elTopFood.textContent = state.resources.food.toFixed(1).replace(/\.0$/, '');
+    this.elTopPower.textContent = state.shelter.blackout
+      ? '停电!'
+      : `${metrics.powerLoad}/${metrics.powerCapacity}W`;
+
+    // Live single-line objective banner
+    const obj = computeGuidanceObjective(state);
+    this.elObjectiveText.textContent = obj.text;
+    this.elObjectiveBanner.className = `hud-panel objective-banner obj-${obj.urgency}`;
+
+    // Compact collapsed monitor summary
+    const gatePct = state.shelter.outerGateBreached
+      ? 0
+      : Math.round((state.shelter.outerGateHp / Math.max(1, state.shelter.outerGateMaxHp)) * 100);
+    const totalThreat =
+      state.zombies.filter((z) => z.hp > 0).length +
+      (state.raiders ?? []).filter((r) => r.hp > 0).length;
+    this.elMonitorSummary.textContent = `🛡 外闸 ${gatePct}% · 敌 ${totalThreat}`;
 
     const pState = this.cb.getPlannerState();
     const planning = pState.tool !== 'none' && state.player.x >= 0;
@@ -590,8 +748,10 @@ export class HudManager {
       const busy = bots.filter((b) => b.activity === 'digging' || b.activity === 'maintaining').length;
       this.elPlannerBotStatus.textContent = `🤖 ${bots.length}台 (${busy}作业中) · ${bots[0]?.taskText ?? '待命'}`;
     }
-    this.btnBgm.textContent = state.bgmMuted ? '音乐: 关' : '音乐: 开';
-    this.btnMute.textContent = state.muted ? '音效: 关' : '音效: 开';
+    this.btnBgm.textContent = state.bgmMuted ? '🔇' : '🎵';
+    this.btnBgm.title = state.bgmMuted ? '背景音乐：已关闭（点击开启）' : '背景音乐：已开启（点击关闭）';
+    this.btnMute.textContent = state.muted ? '🔕' : '🔊';
+    this.btnMute.title = state.muted ? '音效：已静音（点击开启）' : '音效：已开启（点击静音）';
     this.elZoom.textContent = `${this.cb.getZoom().toFixed(2)}x`;
 
     // Security Monitor
@@ -838,7 +998,7 @@ export class HudManager {
     const pz = this.cb.getPlannerState().pendingZone;
     const pzKey = pz ? `${pz.floor}:${pz.colStart}:${pz.colEnd}` : '';
     const inspectKey = JSON.stringify(state.activeInspectTarget ?? null);
-    const modalKey = `${state.activeModal}:${inspectKey}:${state.gameOverReason ?? ''}:${state.activeBuildSlotId ?? ''}:${pzKey}:${this.modalMessage}:${this.saveDraft.length}:${achCount}:${mtEvKey}:${state.stats?.totalZombiesKilled ?? 0}:${state.stats?.trainsDispatched ?? 0}:${state.stats?.superweaponsFired ?? 0}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${Math.floor(state.resources.gold)}:${Math.floor(state.resources.ammo)}:${Math.floor(state.player.stamina)}:${floorsKey}:${excModsKey}:${slotsKey}:${defFatKey}:${intDefKey}:${decorKey}:${intelKey}:${survKey}:${botsKey}:${mtKey}:${state.shelter.mountainWidthTier ?? 1}:${state.shelter.deepStrataTier ?? 0}:${state.shelter.botHubLevel ?? 1}:${(state.shelter.plannedZones ?? []).length}:${Boolean(state.shelter.mountainFortressMigrated)}:${state.shelter.turretBuilt}:${state.shelter.turretLevel}:${state.shelter.outerGateLevel}:${state.shelter.isolationGateLevel}:${state.shelter.shockGridLevel}:${state.shelter.rooftopLaserLevel}:${state.shelter.droneLevel}:${state.tech.modules.aerial_defense}:${state.tech.modules.turret_isolation}:${state.tech.modules.mountain_vein}:${Boolean(state.tech.modules.quantum_shield)}:${Boolean(state.tech.modules.orbital_relay)}:${state.shelter.isolationGateOpen}:${state.shelter.outerGateOpen}:${state.shelter.outerGateBreached}:${Math.round(state.shelter.outerGateHp)}:${Math.round(state.shelter.isolationGateHp)}:${state.weather?.kind ?? 'clear'}:${state.zombies.length}:${(state.raiders ?? []).length}`;
+    const modalKey = `${state.activeModal}:${this.brainTab}:${this.workshopTab}:${inspectKey}:${state.gameOverReason ?? ''}:${state.activeBuildSlotId ?? ''}:${pzKey}:${this.modalMessage}:${this.saveDraft.length}:${achCount}:${mtEvKey}:${state.stats?.totalZombiesKilled ?? 0}:${state.stats?.trainsDispatched ?? 0}:${state.stats?.superweaponsFired ?? 0}:${Math.floor(state.resources.scrap)}:${Math.floor(state.resources.core)}:${Math.floor(state.resources.rarePart)}:${Math.floor(state.resources.electronics)}:${Math.floor(state.resources.gold)}:${Math.floor(state.resources.ammo)}:${Math.floor(state.player.stamina)}:${floorsKey}:${excModsKey}:${slotsKey}:${defFatKey}:${intDefKey}:${decorKey}:${intelKey}:${survKey}:${botsKey}:${mtKey}:${state.shelter.mountainWidthTier ?? 1}:${state.shelter.deepStrataTier ?? 0}:${state.shelter.botHubLevel ?? 1}:${(state.shelter.plannedZones ?? []).length}:${Boolean(state.shelter.mountainFortressMigrated)}:${state.shelter.turretBuilt}:${state.shelter.turretLevel}:${state.shelter.outerGateLevel}:${state.shelter.isolationGateLevel}:${state.shelter.shockGridLevel}:${state.shelter.rooftopLaserLevel}:${state.shelter.droneLevel}:${state.tech.modules.aerial_defense}:${state.tech.modules.turret_isolation}:${state.tech.modules.mountain_vein}:${Boolean(state.tech.modules.quantum_shield)}:${Boolean(state.tech.modules.orbital_relay)}:${state.shelter.isolationGateOpen}:${state.shelter.outerGateOpen}:${state.shelter.outerGateBreached}:${Math.round(state.shelter.outerGateHp)}:${Math.round(state.shelter.isolationGateHp)}:${state.weather?.kind ?? 'clear'}:${state.zombies.length}:${(state.raiders ?? []).length}`;
     if (modalKey === this.lastModalKey) return;
     this.lastModalKey = modalKey;
 
@@ -1079,90 +1239,129 @@ export class HudManager {
       })
       .join('');
 
-    return `
-      <div class="modal-head">
-        <h2>废料解析智脑台</h2>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn btn-danger" data-action="spawn-boss-test">⚔ 领主尸潮测试</button>
-          <button class="btn btn-danger" data-action="spawn-raider-test">🏴‍☠️ 掠夺者突袭测试</button>
-          <button class="btn btn-amber" data-action="grant-test">🧪 测试补给（补满全资源）</button>
-          <button class="btn" data-action="close-modal">关闭 [Esc]</button>
-        </div>
-      </div>
-      <div class="modal-msg">${this.modalMessage}</div>
-      <div class="modal-section">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
-          <h3 style="margin:0;">地下层掘进与全山系扩张（B1 – ${activeFloors[activeFloors.length - 1]} · 横向 ${activeCols} 格）</h3>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button class="btn btn-amber" data-action="open-mountains">🗺 打开跨山隧道网络</button>
-            <button class="btn btn-cyan" data-action="maintain-all">🔧 亲自维护全部疲劳设备</button>
-          </div>
-        </div>
-        ${expansionCardsHtml}
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">${excavateBtns}</div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">${templateBtns}</div>
-        <div>${slotsByFloorHtml}</div>
-      </div>
-      <div class="modal-section">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
-          <h3 style="margin:0;">🤖 工程机器人中枢 · ${BOT_HUB_TIERS.names[hubLvl]}（${bots.length}/${botCap} 台 · 作业速度 ${botSpd}x）</h3>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button class="btn ${botMaxed ? 'btn-ghost' : 'btn-cyan'}" data-action="upgrade-bot-hub" ${botMaxed ? 'disabled' : ''}>${botMaxed ? '中枢已满级' : `升级机器人中枢 (${hubUpgradeCost})`}</button>
-            <button class="btn ${bots.length >= botCap ? 'btn-ghost' : 'btn-amber'}" data-action="buy-bot" ${bots.length >= botCap ? 'disabled' : ''}>购买新机器人 (${buyCostText})</button>
-          </div>
-        </div>
-        <div class="cards-grid">${botsListHtml}</div>
-      </div>
-      <div class="modal-section"><h3>一、战斗技能线（废料 + 晶核）</h3><div class="cards-grid">${skillsHtml}</div></div>
-      <div class="modal-section"><h3>二、武器蓝图线（高阶残骸 + 金币）</h3><div class="cards-grid">${bpHtml}</div></div>
-      <div class="modal-section"><h3>三、避难所权限模块与深山迁移</h3><div class="cards-grid">${modHtml}</div>${migrateCard}</div>
-      <div class="modal-section"><h3>四、怪物情报数据库（全火力增伤 +18%）</h3><div class="cards-grid">${intelHtml}</div></div>
-      <div class="modal-section">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
-          <h3 style="margin:0;">五、遇难者救援与设施托管（无人值守时需亲自维护设备）</h3>
-          <button class="btn btn-amber" data-action="rescue-test">📡 搜救接引最近遇难者（测试）</button>
-        </div>
-        <div class="cards-grid">${survivorsHtml}</div>
-      </div>
-      <div class="modal-section">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
-          <h3 style="margin:0;">六、避难所温馨软装、氛围灯光与气象模拟</h3>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">${themeBtnsHtml}</div>
-        </div>
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
-          <span style="font-size:12px;color:#94a3b8;">气象模拟控制：</span>
-          ${weatherBtnsHtml}
-        </div>
-        <div class="cards-grid">${decorHtml}</div>
-      </div>
-      <div class="modal-section">
-        <h3>七、战略战报、成就勋章与存档备份</h3>
-        <p style="font-size:12px;color:#cbd5e1;margin:0 0 8px 0;">
-          累计击杀丧尸 <strong>${state.stats?.totalZombiesKilled ?? 0}</strong> · 击杀掠夺者 <strong>${state.stats?.totalRaidersKilled ?? 0}</strong> ·
-          累计掘进岩块 <strong>${state.stats?.totalRockDug ?? 0}</strong> · 磁浮专列 <strong>${state.stats?.trainsDispatched ?? 0}</strong> 班 ·
-          超武打击 <strong>${state.stats?.superweaponsFired ?? 0}</strong> 次（已解锁 <strong>${ACHIEVEMENT_IDS.filter((id) => state.achievements?.[id]).length}/${ACHIEVEMENT_IDS.length}</strong> 勋章）
-        </p>
-        <div class="ach-grid">
-          ${ACHIEVEMENT_IDS.map((id) => {
-            const def = ACHIEVEMENTS[id];
-            const got = Boolean(state.achievements?.[id]);
-            return `<div class="ach-badge ${got ? 'ach-unlocked' : ''}">
-              <strong>${def.icon} ${def.name} ${got ? '✓' : ''}</strong>
-              <span>${def.desc}</span>
-            </div>`;
-          }).join('')}
-        </div>
-        <div class="save-io-box">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
-            <strong style="font-size:12px;color:#bae6fd;">💾 存档导出与导入 (JSON)</strong>
-            <div style="display:flex;gap:6px;">
-              <button class="btn btn-cyan btn-mini" data-action="export-save">导出当前存档</button>
-              <button class="btn btn-amber btn-mini" data-action="import-save">导入文本框存档</button>
+    const resSummary = `<div class="modal-res-bar">
+      <span>废料 <b>${Math.floor(state.resources.scrap)}</b></span>
+      <span>电子 <b>${Math.floor(state.resources.electronics)}</b></span>
+      <span>晶核 <b>${Math.floor(state.resources.core)}</b></span>
+      <span>高阶残骸 <b>${Math.floor(state.resources.rarePart)}</b></span>
+      <span>金币 <b>${Math.floor(state.resources.gold)}</b></span>
+      <span>弹药 <b>${Math.floor(state.resources.ammo)}</b></span>
+    </div>`;
+
+    const tabsHtml = `
+      <div class="modal-tabs">
+        <button class="modal-tab ${this.brainTab === 'tech' ? 'active' : ''}" data-action="switch-brain-tab" data-arg="tech">🧠 科技与蓝图</button>
+        <button class="modal-tab ${this.brainTab === 'build' ? 'active' : ''}" data-action="switch-brain-tab" data-arg="build">⛏ 地下基建与机器人</button>
+        <button class="modal-tab ${this.brainTab === 'crew' ? 'active' : ''}" data-action="switch-brain-tab" data-arg="crew">👥 人员、情报与软装</button>
+        <button class="modal-tab ${this.brainTab === 'records' ? 'active' : ''}" data-action="switch-brain-tab" data-arg="records">🏆 战报、存档与调试</button>
+      </div>`;
+
+    let tabBodyHtml = '';
+    if (this.brainTab === 'tech') {
+      tabBodyHtml = `
+        <div class="modal-section"><h3>一、战斗技能线（废料 + 晶核）</h3><div class="cards-grid">${skillsHtml}</div></div>
+        <div class="modal-section"><h3>二、武器蓝图线（高阶残骸 + 金币）</h3><div class="cards-grid">${bpHtml}</div></div>
+        <div class="modal-section"><h3>三、避难所权限模块与深山迁移</h3><div class="cards-grid">${modHtml}</div>${migrateCard}</div>
+      `;
+    } else if (this.brainTab === 'build') {
+      tabBodyHtml = `
+        <div class="modal-section">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+            <h3 style="margin:0;">地下层掘进与房间槽位（B1 – ${activeFloors[activeFloors.length - 1]} · 横向 ${activeCols} 格）</h3>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn btn-amber" data-action="open-planner-dig">⛏ 打开框选掘进 [G]</button>
+              <button class="btn btn-cyan" data-action="open-mountains">🗺 跨山隧道网络</button>
+              <button class="btn btn-cyan" data-action="maintain-all">🔧 维护全部疲劳设备</button>
             </div>
           </div>
-          <textarea id="save-json-input" placeholder="点击「导出当前存档」获取备份字符串，或粘贴存档 JSON 后点击「导入文本框存档」">${this.saveDraft.replace(/</g, '&lt;')}</textarea>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">${excavateBtns}</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">${templateBtns}</div>
+          <div>${slotsByFloorHtml}</div>
         </div>
+        <div class="modal-section">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+            <h3 style="margin:0;">🤖 工程机器人中枢 · ${BOT_HUB_TIERS.names[hubLvl]}（${bots.length}/${botCap} 台 · 作业速度 ${botSpd}x）</h3>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn ${botMaxed ? 'btn-ghost' : 'btn-cyan'}" data-action="upgrade-bot-hub" ${botMaxed ? 'disabled' : ''}>${botMaxed ? '中枢已满级' : `升级机器人中枢 (${hubUpgradeCost})`}</button>
+              <button class="btn ${bots.length >= botCap ? 'btn-ghost' : 'btn-amber'}" data-action="buy-bot" ${bots.length >= botCap ? 'disabled' : ''}>购买新机器人 (${buyCostText})</button>
+            </div>
+          </div>
+          <div class="cards-grid">${botsListHtml}</div>
+        </div>
+        <div class="modal-section"><h3>⛰ 全山系与深层岩脉扩展</h3>${expansionCardsHtml}</div>
+      `;
+    } else if (this.brainTab === 'crew') {
+      tabBodyHtml = `
+        <div class="modal-section">
+          <h3>👥 遇难者救援与设施托管（无人值守时需亲自维护设备）</h3>
+          <div class="cards-grid">${survivorsHtml}</div>
+        </div>
+        <div class="modal-section"><h3>🧬 怪物情报数据库（全火力增伤 +18%）</h3><div class="cards-grid">${intelHtml}</div></div>
+        <div class="modal-section">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+            <h3 style="margin:0;">🏡 避难所温馨软装与氛围灯光</h3>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">${themeBtnsHtml}</div>
+          </div>
+          <div class="cards-grid">${decorHtml}</div>
+        </div>
+      `;
+    } else {
+      tabBodyHtml = `
+        <div class="modal-section">
+          <h3>🏆 战略战报与成就勋章</h3>
+          <p style="font-size:12px;color:#cbd5e1;margin:0 0 8px 0;">
+            累计击杀丧尸 <strong>${state.stats?.totalZombiesKilled ?? 0}</strong> · 击杀掠夺者 <strong>${state.stats?.totalRaidersKilled ?? 0}</strong> ·
+            累计掘进岩块 <strong>${state.stats?.totalRockDug ?? 0}</strong> · 磁浮专列 <strong>${state.stats?.trainsDispatched ?? 0}</strong> 班 ·
+            超武打击 <strong>${state.stats?.superweaponsFired ?? 0}</strong> 次（已解锁 <strong>${ACHIEVEMENT_IDS.filter((id) => state.achievements?.[id]).length}/${ACHIEVEMENT_IDS.length}</strong> 勋章）
+          </p>
+          <div class="ach-grid">
+            ${ACHIEVEMENT_IDS.map((id) => {
+              const def = ACHIEVEMENTS[id];
+              const got = Boolean(state.achievements?.[id]);
+              return `<div class="ach-badge ${got ? 'ach-unlocked' : ''}">
+                <strong>${def.icon} ${def.name} ${got ? '✓' : ''}</strong>
+                <span>${def.desc}</span>
+              </div>`;
+            }).join('')}
+          </div>
+          <div class="save-io-box">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+              <strong style="font-size:12px;color:#bae6fd;">💾 存档导出与导入 (JSON)</strong>
+              <div style="display:flex;gap:6px;">
+                <button class="btn btn-cyan btn-mini" data-action="export-save">导出当前存档</button>
+                <button class="btn btn-amber btn-mini" data-action="import-save">导入文本框存档</button>
+              </div>
+            </div>
+            <textarea id="save-json-input" placeholder="点击「导出当前存档」获取备份字符串，或粘贴存档 JSON 后点击「导入文本框存档」">${this.saveDraft.replace(/</g, '&lt;')}</textarea>
+          </div>
+          <details class="sandbox-drawer">
+            <summary>🧪 沙盒调试与测试工具（点击展开：补给 / 刷怪 / 气象模拟）</summary>
+            <div class="sandbox-drawer-body">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button class="btn btn-amber" data-action="grant-test">🧪 测试补给（补满全资源）</button>
+                <button class="btn btn-danger" data-action="spawn-boss-test">⚔ 领主尸潮测试</button>
+                <button class="btn btn-danger" data-action="spawn-raider-test">🏴‍☠️ 掠夺者突袭测试</button>
+                <button class="btn btn-cyan" data-action="rescue-test">📡 搜救接引最近遇难者</button>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span style="font-size:12px;color:#94a3b8;">气象模拟：</span>
+                ${weatherBtnsHtml}
+              </div>
+            </div>
+          </details>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="modal-head">
+        <h2>🧠 废料解析智脑台</h2>
+        <button class="btn" data-action="close-modal">关闭 [Esc]</button>
       </div>
+      ${resSummary}
+      ${tabsHtml}
+      <div class="modal-msg">${this.modalMessage}</div>
+      ${tabBodyHtml}
     `;
   }
 
@@ -1414,42 +1613,73 @@ export class HudManager {
       })
       .join('');
 
+    const wsResBar = `<div class="modal-res-bar">
+      <span>废料 <b>${Math.floor(state.resources.scrap)}</b></span>
+      <span>电子 <b>${Math.floor(state.resources.electronics)}</b></span>
+      <span>晶核 <b>${Math.floor(state.resources.core)}</b></span>
+      <span>高阶残骸 <b>${Math.floor(state.resources.rarePart)}</b></span>
+      <span>弹药 <b>${Math.floor(state.resources.ammo)}</b></span>
+    </div>`;
+
+    const wsTabs = `
+      <div class="modal-tabs">
+        <button class="modal-tab ${this.workshopTab === 'defenses' ? 'active' : ''}" data-action="switch-workshop-tab" data-arg="defenses">🛡 闸门与外围防线</button>
+        <button class="modal-tab ${this.workshopTab === 'weapons' ? 'active' : ''}" data-action="switch-workshop-tab" data-arg="weapons">🔫 武器与弹药制造</button>
+        <button class="modal-tab ${this.workshopTab === 'interior' ? 'active' : ''}" data-action="switch-workshop-tab" data-arg="interior">🎯 室内纵深防线</button>
+      </div>`;
+
+    let wsBody = '';
+    if (this.workshopTab === 'defenses') {
+      wsBody = `
+        <div class="modal-section">
+          <h3>避难所抢修与闸门控制</h3>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-amber" data-action="repair" data-arg="outer">🔧 抢修防爆外闸 (废料8 · 工坊7折)</button>
+            <button class="btn btn-cyan" data-action="toggle-iso">${state.shelter.isolationGateOpen ? '🔒 落下内部隔离闸' : '🚪 开启内部隔离闸'}</button>
+            <button class="btn btn-ghost" data-action="repair" data-arg="isolation">修缮隔离闸 (废料10)</button>
+            <button class="btn btn-cyan" data-action="maintain-all">🔧 一键维护全部疲劳防线</button>
+          </div>
+        </div>
+        <div class="modal-section">
+          <h3>基地防线升级（闸门 / 炮塔 / 高压电网 / 房顶激光炮 / 无人机）</h3>
+          <div class="cards-grid">${upgradeGridHtml}</div>
+        </div>
+      `;
+    } else if (this.workshopTab === 'weapons') {
+      wsBody = `
+        <div class="modal-section">
+          <h3>弹药与外围工事压制</h3>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-amber" data-action="craft-supply" data-arg="ammo">压制通用弹药 (废料6)</button>
+            <button class="btn btn-ghost" data-action="craft-supply" data-arg="smoke">合成应急烟雾弹 (废料2)</button>
+            <button class="btn btn-ghost" data-action="craft-supply" data-arg="barricade">门外加固拒马 (废料10)</button>
+            <button class="btn btn-ghost" data-action="craft-supply" data-arg="wire_trap">门外铁丝捕兽陷阱 (废料12 电子1)</button>
+            <button class="btn btn-cyan" data-action="craft-supply" data-arg="electronics">分拣提炼电子残骸 (废料12→电子2)</button>
+          </div>
+        </div>
+        <div class="modal-section">
+          <h3>蓝图武器实体制造</h3>
+          <div class="cards-grid">${bpWeapons}</div>
+        </div>
+      `;
+    } else {
+      wsBody = `
+        <div class="modal-section">
+          <h3>避难所室内纵深防线（0F 内部 4 处布置点位）</h3>
+          <div class="cards-grid">${interiorDefHtml}</div>
+        </div>
+      `;
+    }
+
     return `
       <div class="modal-head">
-        <h2>防御部署 · 工坊制造与防线升级</h2>
+        <h2>⚙ 工坊制造与防线总控</h2>
         <button class="btn" data-action="close-modal">关闭 [Esc]</button>
       </div>
+      ${wsResBar}
+      ${wsTabs}
       <div class="modal-msg">${this.modalMessage}</div>
-      <div class="modal-section">
-        <h3>避难所抢修与闸门控制</h3>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn btn-amber" data-action="repair" data-arg="outer">抢修防爆外闸 (废料8 · 工坊7折)</button>
-          <button class="btn btn-cyan" data-action="toggle-iso">${state.shelter.isolationGateOpen ? '落下内部隔离闸' : '开启内部隔离闸'}</button>
-          <button class="btn btn-ghost" data-action="repair" data-arg="isolation">修缮隔离闸 (废料10)</button>
-        </div>
-      </div>
-      <div class="modal-section">
-        <h3>基地防御武器与设施升级（闸门 / 电网 / 房顶激光炮 / 无人机）</h3>
-        <div class="cards-grid">${upgradeGridHtml}</div>
-      </div>
-      <div class="modal-section">
-        <h3>避难所室内纵深防线（0F 内部 4 处布置点位）</h3>
-        <div class="cards-grid">${interiorDefHtml}</div>
-      </div>
-      <div class="modal-section">
-        <h3>弹药与外围防御制造</h3>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn btn-amber" data-action="craft-supply" data-arg="ammo">压制通用弹药 (废料6)</button>
-          <button class="btn btn-ghost" data-action="craft-supply" data-arg="smoke">合成应急烟雾弹 (废料2)</button>
-          <button class="btn btn-ghost" data-action="craft-supply" data-arg="barricade">门外加固拒马 (废料10)</button>
-          <button class="btn btn-ghost" data-action="craft-supply" data-arg="wire_trap">门外铁丝捕兽陷阱 (废料12 电子1)</button>
-          <button class="btn btn-cyan" data-action="craft-supply" data-arg="electronics">分拣提炼电子残骸 (废料12→电子2)</button>
-        </div>
-      </div>
-      <div class="modal-section">
-        <h3>蓝图武器实体制造</h3>
-        <div class="cards-grid">${bpWeapons}</div>
-      </div>
+      ${wsBody}
     `;
   }
 

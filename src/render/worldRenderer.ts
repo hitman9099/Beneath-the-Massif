@@ -3,6 +3,12 @@ import type { GameState, PlannerTool } from '../core/types';
 import type { WorldHitResult } from '../systems/worldInteract';
 import { WorldRenderer3D } from './three/worldRenderer3d';
 
+export interface MouseScreenState {
+  x: number;
+  y: number;
+  inside: boolean;
+}
+
 export interface PlannerOverlayState {
   tool: PlannerTool;
   dragStart: { x: number; y: number } | null;
@@ -48,8 +54,9 @@ export class WorldRenderer {
     dt: number,
     plannerOverlay?: PlannerOverlayState,
     hoverTarget?: WorldHitResult | null,
+    mouseScreen?: MouseScreenState,
   ): void {
-    this.impl.render(state, dt, plannerOverlay, hoverTarget);
+    this.impl.render(state, dt, plannerOverlay, hoverTarget, mouseScreen);
   }
 
   dispose(): void {
