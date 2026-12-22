@@ -96,16 +96,18 @@ export class BunkerScene3D {
     this.root.add(this.tunnelsGroup);
     this.root.add(this.elevatorShaftGroup);
 
-    // Instanced rock grid pools (renders up to 175 cells in ~6 DrawCalls)
+    // Instanced rock grid pools (renders up to 175 cells in ~6 DrawCalls; disable frustumCulled because instances span 0..40m)
     const solidGeo = new THREE.BoxGeometry(1.56, 3.56, 4.15);
     this.solidGraniteInst = new THREE.InstancedMesh(solidGeo, mats.graniteRock, MAX_ROCK_CELLS);
     this.solidGraniteInst.castShadow = true;
     this.solidGraniteInst.receiveShadow = true;
+    this.solidGraniteInst.frustumCulled = false;
     this.rockGroup.add(this.solidGraniteInst);
 
     this.solidBasaltInst = new THREE.InstancedMesh(solidGeo, mats.deepBasalt, MAX_ROCK_CELLS);
     this.solidBasaltInst.castShadow = true;
     this.solidBasaltInst.receiveShadow = true;
+    this.solidBasaltInst.frustumCulled = false;
     this.rockGroup.add(this.solidBasaltInst);
 
     const oreGeo = new THREE.OctahedronGeometry(0.14, 0);
@@ -115,6 +117,7 @@ export class BunkerScene3D {
       metalness: 0.85,
     });
     this.oreVeinInst = new THREE.InstancedMesh(oreGeo, oreMat, MAX_ROCK_CELLS * 2);
+    this.oreVeinInst.frustumCulled = false;
     this.rockGroup.add(this.oreVeinInst);
 
     const markedGeo = new THREE.BoxGeometry(1.54, 3.52, 4.28);
@@ -125,16 +128,19 @@ export class BunkerScene3D {
       depthWrite: false,
     });
     this.markedInst = new THREE.InstancedMesh(markedGeo, markedMat, MAX_ROCK_CELLS);
+    this.markedInst.frustumCulled = false;
     this.rockGroup.add(this.markedInst);
 
     const dugArchGeo = new THREE.BoxGeometry(1.58, 0.26, 4.4);
     this.dugArchInst = new THREE.InstancedMesh(dugArchGeo, mats.rivetedSteel, MAX_ROCK_CELLS);
     this.dugArchInst.receiveShadow = true;
+    this.dugArchInst.frustumCulled = false;
     this.rockGroup.add(this.dugArchInst);
 
     const dugBackGeo = new THREE.BoxGeometry(1.6, 3.56, 0.28);
     this.dugBackInst = new THREE.InstancedMesh(dugBackGeo, mats.bunkerConcrete, MAX_ROCK_CELLS);
     this.dugBackInst.receiveShadow = true;
+    this.dugBackInst.frustumCulled = false;
     this.rockGroup.add(this.dugBackInst);
 
     // Build Outer Blast Gate

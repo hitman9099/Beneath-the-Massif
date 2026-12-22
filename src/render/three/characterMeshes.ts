@@ -8,6 +8,7 @@ import {
   prepareGlbMeshes,
 } from './glbLoader';
 import { SkinnedCharacterInstance } from './skinnedCharacter';
+import { WEAPONS } from '../../core/constants';
 import { getPlayerMuzzleWorldPos } from '../../systems/combat';
 import type {
   GameState,
@@ -354,11 +355,11 @@ const ZOMBIE_MODEL_SPEC: Record<
 };
 
 const WEAPON_GLB_SCALE: Record<WeaponId, number> = {
-  pistol: 0.56,
-  crossbow: 0.88,
-  shotgun: 0.92,
-  pulse: 1.0,
-  railgun: 1.16,
+  pistol: 0.44,
+  crossbow: 0.84,
+  shotgun: 0.88,
+  pulse: 0.94,
+  railgun: 1.08,
 };
 
 function hideProceduralMeshes(rootObj: THREE.Object3D): void {
@@ -373,6 +374,7 @@ function hideProceduralMeshes(rootObj: THREE.Object3D): void {
 function buildFittedRifleMesh(
   cache: GlbOverrideCache,
   scaleMult: number,
+  isPistol = false,
 ): THREE.Group | null {
   const asset = cache.getLoaded(PROP_MODEL_URLS.tactical_rifle);
   if (!asset) return null;
@@ -390,8 +392,9 @@ function buildFittedRifleMesh(
   if (rawSize.x >= rawSize.z && rawSize.x >= rawSize.y) {
     clone.rotation.y = -Math.PI * 0.5;
   }
-  const fitted = fitPropGlbToBox(clone, 0.16 * scaleMult, 0.24 * scaleMult, 0.72 * scaleMult, -0.05);
-  fitted.position.set(0, -0.03, 0.22 * scaleMult);
+  const fitted = fitPropGlbToBox(clone, 0.14 * scaleMult, 0.22 * scaleMult, 0.72 * scaleMult, -0.06);
+  // Seat trigger grip at hand origin so rifle buttstock tucks cleanly into the right shoulder pocket
+  fitted.position.set(0.01, -0.02, isPistol ? 0.13 * scaleMult : 0.08 * scaleMult);
   return fitted;
 }
 
@@ -552,6 +555,7 @@ export class CharacterScene3D {
       const nextGun = buildFittedRifleMesh(
         this.glbCache,
         WEAPON_GLB_SCALE[this.currentWeapon] ?? 0.9,
+        this.currentWeapon === 'pistol',
       );
       if (nextGun) {
         if (this.playerGlbWeapon) {
@@ -611,6 +615,10 @@ export class CharacterScene3D {
     this.flashlight.intensity = p.x < 0 || state.shelter.blackout ? 34 : 12;
 
     const playerHurt = (p.hurtTimer ?? 0) > 0;
+    const wDef = WEAPONS[p.weapon];
+    const reloadTotal = wDef.reloadTime * (state.tech.skills.fast_reload ? 0.65 : 1);
+    const reloadProgress =
+      p.reloadTimer > 0 ? Math.max(0, Math.min(1, 1 - p.reloadTimer / Math.max(0.1, reloadTotal))) : 0;
     if (this.playerSkinned) {
       this.playerSkinned.applyPose({
         mode: 'hero',
@@ -619,6 +627,8 @@ export class CharacterScene3D {
         localAim,
         recoilKick,
         shoveThrust,
+        reloadProgress,
+        weapon: p.weapon,
         hurt: playerHurt,
         elapsedTime: state.elapsedTime,
       });

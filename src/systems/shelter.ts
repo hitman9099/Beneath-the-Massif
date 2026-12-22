@@ -1737,18 +1737,72 @@ export function restAtCot(state: GameState, startFastForward = false): ActionRes
   return { ok: true };
 }
 
+function isUndergroundFloorReachable(state: GameState, floor: UndergroundFloorId): boolean {
+  if (state.shelter.unlockedFloors[floor]) return true;
+  return (state.shelter.rockGrid ?? []).some((c) => c.floor === floor && c.state === 'dug');
+}
+
 function getNextFloor(
+  state: GameState,
   current: FloorId,
   dir: 'up' | 'down',
-  unlocked: Record<UndergroundFloorId, boolean>,
 ): FloorId | null {
   const idx = FLOOR_ORDER.indexOf(current);
   if (idx < 0) return null;
   const nextIdx = dir === 'down' ? idx + 1 : idx - 1;
   if (nextIdx < 0 || nextIdx >= FLOOR_ORDER.length) return null;
   const target = FLOOR_ORDER[nextIdx];
-  if (target !== '0F' && !unlocked[target]) return null;
+  if (target !== '0F' && !isUndergroundFloorReachable(state, target)) return null;
   return target;
+}
+
+/**
+ * Checks whether an underground rock column is physically walkable (excavated or elevator shaft).
+ * Matches `bunkerScene.ts` rock rendering so the player can never clip through unexcavated granite/basalt.
+ */
+export function isRockColumnPassable(
+  state: GameState,
+  floor: UndergroundFloorId,
+  col: number,
+): boolean {
+  const activeCols = getActiveRockCols(state);
+  if (col < 0 || col >= activeCols) return false;
+  if (col === WORLD.ELEVATOR_COL) return true;
+  const rockGrid = state.shelter.rockGrid ?? [];
+  const cell = rockGrid.find((c) => c.floor === floor && c.col === col);
+  const cellState = cell?.state ?? (state.shelter.unlockedFloors[floor] ? 'dug' : 'solid');
+  return cellState === 'dug';
+}
+
+/**
+ * Computes the contiguous excavated horizontal walking range `[minX, maxX]` containing `curX`
+ * on an underground floor, stopping flush against solid unexcavated mountain rock walls.
+ */
+export function computeWalkableUndergroundRange(
+  state: GameState,
+  floor: UndergroundFloorId,
+  curX: number,
+): { minX: number; maxX: number } {
+  const activeCols = getActiveRockCols(state);
+  const rawCol = Math.max(0, Math.min(activeCols - 1, Math.floor(curX / WORLD.ROCK_CELL_W)));
+  const startCol = isRockColumnPassable(state, floor, rawCol) ? rawCol : WORLD.ELEVATOR_COL;
+
+  let leftCol = startCol;
+  while (leftCol > 0 && isRockColumnPassable(state, floor, leftCol - 1)) {
+    leftCol--;
+  }
+  let rightCol = startCol;
+  while (rightCol + 1 < activeCols && isRockColumnPassable(state, floor, rightCol + 1)) {
+    rightCol++;
+  }
+
+  const margin = 22;
+  const minX = Math.max(margin, leftCol * WORLD.ROCK_CELL_W + margin);
+  const maxX = Math.min(
+    activeCols * WORLD.ROCK_CELL_W - margin,
+    (rightCol + 1) * WORLD.ROCK_CELL_W - margin,
+  );
+  return { minX, maxX: Math.max(minX, maxX) };
 }
 
 export function stepPlayerMovementAndLooting(
@@ -1789,7 +1843,7 @@ export function stepPlayerMovementAndLooting(
     state.player.x <= WORLD.ELEVATOR_MAX_X &&
     (input.up || input.down)
   ) {
-    const target = getNextFloor(state.player.floor, input.down ? 'down' : 'up', state.shelter.unlockedFloors);
+    const target = getNextFloor(state, state.player.floor, input.down ? 'down' : 'up');
     if (target) {
       state.player.elevatorTarget = target;
       state.player.elevatorProgress = 0;
@@ -1821,9 +1875,10 @@ export function stepPlayerMovementAndLooting(
     if (Math.abs(state.player.vx) < 2) state.player.vx = 0;
   }
 
-  let nextX = state.player.x + state.player.vx * dt;
+  const rawNextX = state.player.x + state.player.vx * dt;
+  let nextX = rawNextX;
 
-  // Floor boundaries & physical door collisions
+  // Floor boundaries, physical door collisions & solid unexcavated mountain rock walls
   if (state.player.floor === '0F') {
     const gatePassable = state.shelter.outerGateOpen || state.shelter.outerGateBreached;
     if (!gatePassable) {
@@ -1842,14 +1897,22 @@ export function stepPlayerMovementAndLooting(
     }
     nextX = Math.max(WORLD.EXTERIOR_MIN_X + 24, Math.min(WORLD.SHELTER_MAX_X - 24, nextX));
   } else {
-    const activeWidth = getActiveRockCols(state) * WORLD.ROCK_CELL_W;
-    nextX = Math.max(60, Math.min(activeWidth - 60, nextX));
+    const { minX, maxX } = computeWalkableUndergroundRange(state, state.player.floor, state.player.x);
+    nextX = Math.max(minX, Math.min(maxX, nextX));
+  }
+
+  // Stop velocity cleanly if blocked by a closed gate, bulkhead, or unexcavated granite face
+  if (Math.abs(nextX - rawNextX) > 0.01) {
+    state.player.vx = 0;
   }
 
   state.player.x = nextX;
   state.player.y = WORLD.FLOOR_Y[state.player.floor];
-  const speedRatio = Math.abs(state.player.vx) > 10 ? (Math.abs(state.player.vx) / 230) * 11 : 2.2;
-  state.player.animPhase = (state.player.animPhase ?? 0) + speedRatio * dt;
+  if (Math.abs(state.player.vx) > 10) {
+    const strideDir = Math.sign(state.player.vx) === state.player.facing ? 1 : -1;
+    const strideRate = (Math.abs(state.player.vx) / 230) * 8.4;
+    state.player.animPhase = (state.player.animPhase ?? 0) + strideDir * strideRate * dt;
+  }
 
   // Disinfection airlock & auto loot banking on entry
   if (state.player.floor === '0F' && state.player.x > 16) {

@@ -7,6 +7,7 @@ import type { InputState } from '../src/core/types';
 import { computeAudioMixParams, computeProximityGain } from '../src/audio/soundEngine';
 import { createRaider, firePlayerWeapon, stepCombat } from '../src/systems/combat';
 import {
+  computeWalkableUndergroundRange,
   rideElevatorToFloor,
   setWeatherTest,
   stepPlayerMovementAndLooting,
@@ -360,5 +361,101 @@ describe('realistic ballistics floor isolation, proximity audio & world click-to
     });
     expect(computeGuidanceObjective(s).urgency).toBe('danger');
     expect(computeGuidanceObjective(s).text).toContain('室内入侵');
+  });
+
+  it('blocks player movement at solid unexcavated underground mountain rock walls while allowing dug corridors', () => {
+    const s = createInitialState(130);
+    s.shelter.unlockedFloors.B1 = true;
+    // Excavate only cols 4, 5 (elevator), and 6 on B1; leave cols 0..3 and 7..14 solid granite
+    for (const c of s.shelter.rockGrid ?? []) {
+      if (c.floor === 'B1') {
+        c.state = c.col >= 4 && c.col <= 6 ? 'dug' : 'solid';
+      }
+    }
+    s.player.floor = 'B1';
+    s.player.x = WORLD.ELEVATOR_CENTER_X; // col 5 (460)
+    s.player.y = WORLD.FLOOR_Y.B1;
+
+    const range = computeWalkableUndergroundRange(s, 'B1', s.player.x);
+    expect(range.minX).toBe(4 * WORLD.ROCK_CELL_W + 22);
+    expect(range.maxX).toBe(7 * WORLD.ROCK_CELL_W - 22);
+
+    // Try walking right continuously into solid col 7 rock
+    for (let i = 0; i < 40; i++) {
+      stepPlayerMovementAndLooting(s, 0.05, { ...noInput, right: true });
+    }
+    expect(s.player.x).toBeLessThanOrEqual(range.maxX);
+    expect(s.player.vx).toBe(0);
+
+    // Try walking left continuously into solid col 3 rock
+    for (let i = 0; i < 40; i++) {
+      stepPlayerMovementAndLooting(s, 0.05, { ...noInput, left: true });
+    }
+    expect(s.player.x).toBeGreaterThanOrEqual(range.minX);
+    expect(s.player.vx).toBe(0);
+  });
+
+  it('prevents 0F zombies from camping above an underground player and lets them prowl or retreat naturally', () => {
+    const s = createInitialState(131);
+    s.phase = 'window';
+    s.shelter.outerGateOpen = true;
+    s.shelter.unlockedFloors.B1 = true;
+    s.shelter.unlockedFloors.B2 = true;
+    s.player.floor = 'B2';
+    s.player.x = 800; // Standing on B2 at x = 800
+    s.player.y = WORLD.FLOOR_Y.B2;
+    s.spawnTimer = 99;
+
+    // 1. Distant outside zombie while player is underground stays roaming wasteland (never sprints to 0F x=800)
+    s.zombies.push({
+      id: 951,
+      tier: 'white',
+      x: -480,
+      y: 0,
+      vx: 0,
+      hp: 46,
+      maxHp: 46,
+      speed: 58,
+      damage: 8,
+      attackCd: 0,
+      corroding: false,
+      stunnedUntil: 0,
+    });
+
+    // 2. Interior 0F zombie when outer gate is CLOSED prowls 0F instead of sticking to x=800
+    for (let i = 0; i < 80; i++) {
+      s.elapsedTime += 0.05;
+      stepCombat(s, 0.05, noInput);
+    }
+    expect(s.zombies[0].x).toBeLessThan(-100);
+    expect(s.zombies[0].aiState).toBe('wander');
+
+    // Now lock outer gate with a zombie inside 0F while player is on B2: zombie prowls 0F (never vanishes, never freezes over x=800)
+    s.shelter.outerGateOpen = false;
+    s.zombies = [
+      {
+        id: 952,
+        tier: 'white',
+        x: 790,
+        y: 0,
+        vx: 0,
+        hp: 46,
+        maxHp: 46,
+        speed: 58,
+        damage: 8,
+        attackCd: 0,
+        corroding: false,
+        stunnedUntil: 0,
+      },
+    ];
+    let movedAwayFromPlayerX = false;
+    for (let i = 0; i < 120; i++) {
+      s.elapsedTime += 0.05;
+      stepCombat(s, 0.05, noInput);
+      if (Math.abs(s.zombies[0].x - s.player.x) > 80) movedAwayFromPlayerX = true;
+    }
+    expect(s.zombies).toHaveLength(1);
+    expect(s.zombies[0].x).toBeGreaterThanOrEqual(20);
+    expect(movedAwayFromPlayerX).toBe(true);
   });
 });

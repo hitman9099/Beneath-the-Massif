@@ -25,6 +25,7 @@ import type {
   DefenseFatigueKey,
   GameState,
   InputState,
+  InteriorDefenseSlot,
   Raider,
   RaiderKind,
   ResourceKey,
@@ -985,26 +986,150 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
       continue;
     }
 
-    // Re-aggro wandering zombies if outer gate opens, player ventures out, horde strikes, or zombie takes damage
+    const playerUnderground = state.player.floor !== '0F';
+
+    // Re-aggro wandering zombies ONLY when a real 0F trigger exists (never X-ray tracking underground player!)
     if (
       z.aiState === 'wander' &&
+      !playerUnderground &&
       (outerPassable || !wasOutside || state.player.x < 0 || state.hordeWarning || (z.hurtTimer ?? 0) > 0)
     ) {
       z.aiState = 'chase';
       z.gateHitsDone = 0;
     }
 
+    // Underground Player Logic: zombies on 0F lose scent/line-of-sight when player descends to B1-B7.
+    // - Outside non-horde zombies roam far in the wasteland instead of camping above the player or gluing to the door.
+    // - Interior 0F zombies actively attack live 0F interior defenses or prowl empty 0F corridors (drifting back outside if the outer gate is open, or prowling trapped indoors if sealed).
+    if (playerUnderground && !state.hordeWarning && z.tier !== 'boss' && (z.hurtTimer ?? 0) <= 0) {
+      if (wasOutside) {
+        // Distant/non-sieging wasteland zombies drift out and roam the ruins
+        const shouldRoamFar = !outerPassable ? z.aiState === 'wander' : z.x < -220 || z.aiState === 'wander';
+        if (shouldRoamFar) {
+          z.aiState = 'wander';
+          z.wanderTimer = (z.wanderTimer ?? 0) - dt;
+          if (
+            z.wanderTimer <= 0 ||
+            z.wanderTargetX === undefined ||
+            z.wanderTargetX > -180 ||
+            Math.abs(z.wanderTargetX - z.x) <= 20
+          ) {
+            z.wanderTargetX = -260 - randRange(state, 80, 940);
+            z.wanderTimer = 3.8 + nextRandom(state) * 4.2;
+          }
+          const wDir = z.wanderTargetX > z.x ? 1 : -1;
+          const wDist = Math.abs(z.wanderTargetX - z.x);
+          if (wDist > 18) {
+            z.vx = wDir * z.speed * 0.44 * speedMult * trapSlow;
+            z.x += z.vx * dt;
+          } else {
+            z.vx = 0;
+          }
+          z.x = Math.max(WORLD.EXTERIOR_MIN_X + 60, Math.min(WORLD.OUTER_GATE_X - 110, z.x));
+          continue;
+        }
+      } else {
+        // Zombie is already INSIDE 0F while player is underground -> NEVER camp over player.x!
+        // First look for live reachable 0F interior defenses (sentries/tesla/barricades) to sabotage
+        let defTarget: InteriorDefenseSlot | null = null;
+        let defDist = Infinity;
+        for (const idef of state.shelter.interiorDefenses ?? []) {
+          if (!idef.kind || idef.hp <= 0) continue;
+          if (!isSameReachableZone(state, z.x, idef.x)) continue;
+          const d = Math.abs(idef.x - z.x);
+          if (d < defDist) {
+            defDist = d;
+            defTarget = idef;
+          }
+        }
+        if (defTarget) {
+          if (defDist > 26) {
+            const dDir = defTarget.x > z.x ? 1 : -1;
+            z.vx = dDir * z.speed * 0.85 * speedMult * trapSlow;
+            z.x += z.vx * dt;
+          } else {
+            z.vx = 0;
+            if (z.attackCd <= 0) {
+              z.attackCd = 1.05 + (z.id % 3) * 0.14;
+              z.attackAnimTimer = 0.6;
+              z.attackKind = 'slam';
+              state.audioQueue.push('door_bang');
+              defTarget.hp = Math.max(0, defTarget.hp - z.damage * ZOMBIE_TYPES[z.tier].corrodeMult * 0.65);
+              if (defTarget.hp <= 0) {
+                defTarget.kind = null;
+                pushLog(state, 'alert', `⚠ 0F 室内防线 ${defTarget.id} 已被潜入丧尸摧毁！`);
+              }
+            }
+          }
+          continue;
+        }
+
+        // Otherwise actively prowl reachable 0F rooms (or drift back out into wasteland if outer gate was left open)
+        z.aiState = 'wander';
+        z.wanderTimer = (z.wanderTimer ?? 0) - dt;
+        const minProwlX = outerPassable
+          ? -640
+          : !state.shelter.isolationGateOpen && !wasLeftIso
+            ? WORLD.ISOLATION_GATE_X + 36
+            : WORLD.OUTER_GATE_X + 36;
+        const maxProwlX =
+          !state.shelter.isolationGateOpen && wasLeftIso
+            ? WORLD.ISOLATION_GATE_X - 36
+            : WORLD.SHELTER_MAX_X - 70;
+
+        if (
+          z.wanderTimer <= 0 ||
+          z.wanderTargetX === undefined ||
+          z.wanderTargetX < minProwlX ||
+          z.wanderTargetX > maxProwlX ||
+          Math.abs(z.wanderTargetX - z.x) <= 22
+        ) {
+          // If outer gate is open, prowling zombies without a 0F target tend to drift back out to the wasteland
+          if (outerPassable && nextRandom(state) < 0.65) {
+            z.wanderTargetX = -220 - randRange(state, 40, 420);
+          } else {
+            const span = Math.max(40, maxProwlX - minProwlX);
+            let candidate = minProwlX + nextRandom(state) * span;
+            if (Math.abs(candidate - z.x) < 120 && span > 260) {
+              candidate = z.x > (minProwlX + maxProwlX) * 0.5 ? minProwlX + 40 : maxProwlX - 40;
+            }
+            z.wanderTargetX = candidate;
+          }
+          z.wanderTimer = 3.0 + nextRandom(state) * 3.5;
+        }
+
+        const pDir = z.wanderTargetX > z.x ? 1 : -1;
+        const pDist = Math.abs(z.wanderTargetX - z.x);
+        if (pDist > 16) {
+          z.vx = pDir * z.speed * 0.52 * speedMult * trapSlow;
+          z.x += z.vx * dt;
+        } else {
+          z.vx = 0;
+        }
+        // Respect closed gates strictly (trapped zombies never clip or vanish through sealed blast doors)
+        if (!outerPassable && z.x < WORLD.OUTER_GATE_X + 20) {
+          z.x = WORLD.OUTER_GATE_X + 20;
+        }
+        if (!state.shelter.isolationGateOpen && wasLeftIso && z.x > WORLD.ISOLATION_GATE_X - 20) {
+          z.x = WORLD.ISOLATION_GATE_X - 20;
+        } else if (!state.shelter.isolationGateOpen && !wasLeftIso && z.x < WORLD.ISOLATION_GATE_X + 20) {
+          z.x = WORLD.ISOLATION_GATE_X + 20;
+        }
+        continue;
+      }
+    }
+
     // Wandering outside after losing interest in sealed safe gate
     if (z.aiState === 'wander' && wasOutside && !outerPassable && state.player.x >= 0) {
       z.wanderTimer = (z.wanderTimer ?? 0) - dt;
       if (z.wanderTimer <= 0 || z.wanderTargetX === undefined || Math.abs(z.wanderTargetX - z.x) <= 16) {
-        z.wanderTargetX = -150 - randRange(state, 40, 760);
+        z.wanderTargetX = -180 - randRange(state, 40, 780);
         z.wanderTimer = 3.5 + nextRandom(state) * 4.0;
       }
       const wDir = z.wanderTargetX > z.x ? 1 : -1;
       const wDist = Math.abs(z.wanderTargetX - z.x);
       if (wDist > 16) {
-        z.vx = wDir * z.speed * 0.38 * speedMult * trapSlow;
+        z.vx = wDir * z.speed * 0.4 * speedMult * trapSlow;
         z.x += z.vx * dt;
       } else {
         z.vx = 0;
@@ -1015,15 +1140,21 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
       continue;
     }
 
+    // Target selection (horde/boss when player is underground pushes toward 0F fortifications/patrol instead of player's B2 X)
+    const fallbackIndoorTarget = !state.shelter.isolationGateOpen
+      ? WORLD.ISOLATION_GATE_X - 20 - crowdSlot
+      : WORLD.ELEVATOR_CENTER_X + ((z.id % 5) - 2) * 55;
+    const effectiveTargetX = playerUnderground ? fallbackIndoorTarget : state.player.x;
+
     let targetX =
-      state.player.x < 0 && outerPassable
+      !playerUnderground && state.player.x < 0 && outerPassable
         ? state.player.x
         : !wasOutside
-          ? (!state.shelter.isolationGateOpen && state.player.x > WORLD.ISOLATION_GATE_X
+          ? (!state.shelter.isolationGateOpen && effectiveTargetX > WORLD.ISOLATION_GATE_X
               ? WORLD.ISOLATION_GATE_X - 20 - crowdSlot
-              : state.player.x)
+              : effectiveTargetX)
           : outerPassable
-            ? state.player.x
+            ? effectiveTargetX
             : WORLD.OUTER_GATE_X - 20 - crowdSlot;
 
     if (!state.shelter.isolationGateOpen && wasLeftIso) {
@@ -1105,10 +1236,14 @@ export function stepCombat(state: GameState, dt: number, input: InputState): Com
       state.audioQueue.push('zombie_attack');
       z.gateHitsDone = (z.gateHitsDone ?? 0) + 1;
       const maxSiegeHits =
-        state.hordeWarning || z.tier === 'acid' || z.tier === 'armored' ? 14 : 3 + (z.id % 3);
+        state.hordeWarning || z.tier === 'acid' || z.tier === 'armored'
+          ? 14
+          : playerUnderground
+            ? 1 + (z.id % 2)
+            : 3 + (z.id % 3);
       if (z.gateHitsDone >= maxSiegeHits && state.shelter.outerGateHp > 0 && state.player.x >= 0) {
         z.aiState = 'wander';
-        z.wanderTargetX = -180 - randRange(state, 80, 560);
+        z.wanderTargetX = -240 - randRange(state, 80, 620);
         z.wanderTimer = 5.0;
       }
       if (state.shelter.outerGateHp <= 0) {

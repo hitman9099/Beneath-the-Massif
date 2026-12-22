@@ -5,6 +5,7 @@ import {
   prepareGlbMeshes,
 } from './glbLoader';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import type { WeaponId } from '../../core/types';
 
 export type CharacterPoseMode =
   | 'hero'
@@ -20,6 +21,8 @@ export interface SkinnedPoseOptions {
   localAim?: number;
   recoilKick?: number;
   shoveThrust?: number;
+  reloadProgress?: number;
+  weapon?: WeaponId;
   attackAnimTimer?: number;
   reach?: number;
   lean?: number;
@@ -66,8 +69,8 @@ const TRACKED_BONE_KEYS = [
 /**
  * Runtime wrapper around a Mixamo-rigged character/zombie GLB cloned via `SkeletonUtils`.
  * Normalizes bind-pose height & grounding (`y = 0`, facing `+Z`), caches rest orientations
- * in model space so FK limb deltas apply cleanly regardless of bone roll, and exposes a
- * `weaponSocket` attached to `RightHand`.
+ * in model space so FK limb deltas apply cleanly regardless of bone roll, and dynamically
+ * aligns `weaponSocket` on `RightHand` so rifles/pistols stay shouldered & dead-on aim.
  */
 export class SkinnedCharacterInstance {
   readonly root = new THREE.Group();
@@ -76,11 +79,16 @@ export class SkinnedCharacterInstance {
 
   private meshes: THREE.Mesh[] = [];
   private bones = new Map<string, BoneRecord>();
+  private hasRightHand = false;
 
   private tmpAxis = new THREE.Vector3();
   private tmpQuatA = new THREE.Quaternion();
   private tmpQuatB = new THREE.Quaternion();
+  private tmpQuatC = new THREE.Quaternion();
   private tmpDelta = new THREE.Quaternion();
+  private tmpPivotQuat = new THREE.Quaternion();
+  private tmpHandQuat = new THREE.Quaternion();
+  private tmpTargetGunQuat = new THREE.Quaternion();
 
   constructor(
     asset: LoadedGlbAsset,
@@ -137,24 +145,17 @@ export class SkinnedCharacterInstance {
       });
     });
 
-    // Attach weaponSocket to righthand pointing down the T-pose right-arm axis (-X in model space),
-    // with +Y up, and compensate inherited Armature scale (0.01 * model normalize scale) so attached
-    // prop weapons keep exact 1:1 world meters.
+    // Attach weaponSocket to righthand and compensate inherited Armature scale so attached
+    // prop weapons keep exact 1:1 world meters. Orientation is aligned per-frame in applyPose.
     const rightHand = this.bones.get('righthand');
     if (rightHand) {
+      this.hasRightHand = true;
       const handWorldQuat = new THREE.Quaternion();
       const handWorldScale = new THREE.Vector3();
       rightHand.bone.getWorldQuaternion(handWorldQuat);
       rightHand.bone.getWorldScale(handWorldScale);
       rightHand.bone.add(this.weaponSocket);
-      const modelForwardToArmNegX = new THREE.Quaternion().setFromAxisAngle(
-        AXIS_Y,
-        -Math.PI * 0.5,
-      );
-      this.weaponSocket.quaternion
-        .copy(handWorldQuat)
-        .invert()
-        .multiply(modelForwardToArmNegX);
+      this.weaponSocket.quaternion.copy(handWorldQuat).invert();
       this.weaponSocket.scale.set(
         1 / Math.max(1e-4, handWorldScale.x),
         1 / Math.max(1e-4, handWorldScale.y),
@@ -209,7 +210,6 @@ export class SkinnedCharacterInstance {
     if (!rec) return;
     this.tmpQuatA.setFromAxisAngle(axis1, angle1);
     this.tmpQuatB.setFromAxisAngle(axis2, angle2);
-    // qTotal = q2 * q1 in model rest frame -> transform into parent local space
     this.tmpQuatB.multiply(this.tmpQuatA);
     this.tmpDelta
       .copy(rec.parentRestModelQuatInv)
@@ -218,53 +218,159 @@ export class SkinnedCharacterInstance {
     rec.bone.quaternion.copy(this.tmpDelta).multiply(rec.restLocalQuat);
   }
 
+  /**
+   * Composes three sequential model-space rotations `(axis1, a1)` -> `(axis2, a2)` -> `(axis3, a3)`.
+   */
+  private setBoneModelDeltaTriple(
+    key: string,
+    axis1: THREE.Vector3,
+    angle1: number,
+    axis2: THREE.Vector3,
+    angle2: number,
+    axis3: THREE.Vector3,
+    angle3: number,
+  ): void {
+    const rec = this.bones.get(key);
+    if (!rec) return;
+    this.tmpQuatA.setFromAxisAngle(axis1, angle1);
+    this.tmpQuatB.setFromAxisAngle(axis2, angle2);
+    this.tmpQuatC.setFromAxisAngle(axis3, angle3);
+    this.tmpQuatC.multiply(this.tmpQuatB).multiply(this.tmpQuatA);
+    this.tmpDelta
+      .copy(rec.parentRestModelQuatInv)
+      .multiply(this.tmpQuatC)
+      .multiply(rec.parentRestModelQuat);
+    rec.bone.quaternion.copy(this.tmpDelta).multiply(rec.restLocalQuat);
+  }
+
+  /**
+   * Aligns `weaponSocket` cleanly in `modelPivot` space so the rifle barrel stays upright and
+   * dead-on the aim ray regardless of bent-elbow / forearm bone roll.
+   */
+  private alignWeaponSocketInModelSpace(pitchX: number, yawY = 0, rollZ = 0): void {
+    if (!this.hasRightHand) return;
+    const rightHand = this.bones.get('righthand');
+    if (!rightHand) return;
+
+    this.modelPivot.updateMatrixWorld(true);
+    this.modelPivot.getWorldQuaternion(this.tmpPivotQuat);
+    rightHand.bone.getWorldQuaternion(this.tmpHandQuat);
+    // handInModelQuat = inverse(pivotWorldQuat) * handWorldQuat
+    this.tmpHandQuat.premultiply(this.tmpPivotQuat.invert());
+
+    // Desired gun orientation in modelPivot space (+Z barrel forward, +Y up)
+    this.tmpQuatA.setFromAxisAngle(AXIS_Z, rollZ);
+    this.tmpQuatB.setFromAxisAngle(AXIS_X, pitchX);
+    this.tmpQuatC.setFromAxisAngle(AXIS_Y, yawY);
+    this.tmpTargetGunQuat.copy(this.tmpQuatC).multiply(this.tmpQuatB).multiply(this.tmpQuatA);
+
+    this.weaponSocket.quaternion.copy(this.tmpHandQuat).invert().multiply(this.tmpTargetGunQuat);
+  }
+
   applyPose(opts: SkinnedPoseOptions): void {
     this.resetPose();
 
     const phase = opts.walkPhase;
     const move = THREE.MathUtils.clamp(opts.moveRatio, 0, 1);
+    const t = opts.elapsedTime ?? phase;
+    const isZombie = opts.mode === 'zombie';
 
-    // 1. Bipedal Locomotion (thighs pitch around +X, knees flex backward around +X > 0)
-    const swing = Math.sin(phase) * 0.56 * move;
-    const kneeL = Math.max(0, Math.sin(phase + 0.55)) * 0.72 * move + (opts.mode === 'zombie' ? 0.14 : 0.05);
-    const kneeR = Math.max(0, -Math.sin(phase + 0.55)) * 0.72 * move + (opts.mode === 'zombie' ? 0.14 : 0.05);
+    // 1. Anatomically Grounded Bipedal Locomotion
+    //    - Thigh: negative X swings forward (+Z), positive X trails backward (-Z)
+    //    - Knee: positive X bends backward cleanly during mid-swing (cos(p - 0.35) > 0) and softens at stance
+    //    - Foot: negative X dorsiflexes toes up on heel-strike, positive X pushes off toes at trail
+    const strideAmp = isZombie ? 0.48 : 0.54;
+    const sinL = Math.sin(phase);
+    const cosL = Math.cos(phase);
+    const sinR = -sinL;
+    const cosR = -cosL;
 
-    this.setBoneModelDelta('leftupleg', AXIS_X, -swing - (opts.mode === 'zombie' ? 0.08 : 0));
+    const swingKneeL = Math.max(0, Math.cos(phase - 0.35)) * (isZombie ? 0.65 : 0.8) * move;
+    const stanceKneeL = Math.max(0, -cosL) * 0.14 * move;
+    const baseFlex = isZombie ? 0.16 : 0.08;
+    const kneeL = swingKneeL + stanceKneeL + baseFlex;
+
+    const swingKneeR = Math.max(0, Math.cos(phase + Math.PI - 0.35)) * (isZombie ? 0.65 : 0.8) * move;
+    const stanceKneeR = Math.max(0, -cosR) * 0.14 * move;
+    const kneeR = swingKneeR + stanceKneeR + baseFlex;
+
+    const footL = -sinL * 0.22 * move + Math.max(0, Math.cos(phase - 0.35)) * 0.16 * move;
+    const footR = -sinR * 0.22 * move + Math.max(0, Math.cos(phase + Math.PI - 0.35)) * 0.16 * move;
+
+    // Slight combat-ready staggered stance when Hero/Raider stands idle
+    const idleStagger = !isZombie && (opts.mode === 'hero' || opts.mode === 'raider') ? (1 - move) * 0.12 : 0;
+
+    this.setBoneModelDelta('leftupleg', AXIS_X, -sinL * strideAmp * move - idleStagger - (isZombie ? 0.1 : 0.04));
     this.setBoneModelDelta('leftleg', AXIS_X, kneeL);
-    this.setBoneModelDelta('rightupleg', AXIS_X, swing - (opts.mode === 'zombie' ? 0.08 : 0));
-    this.setBoneModelDelta('rightleg', AXIS_X, kneeR);
+    this.setBoneModelDelta('leftfoot', AXIS_X, footL);
 
-    const bob = Math.abs(Math.sin(phase)) * 0.028 * move;
-    this.modelPivot.position.y = -bob;
+    this.setBoneModelDelta('rightupleg', AXIS_X, -sinR * strideAmp * move + idleStagger - (isZombie ? 0.1 : 0.04));
+    this.setBoneModelDelta('rightleg', AXIS_X, kneeR);
+    this.setBoneModelDelta('rightfoot', AXIS_X, footR);
+
+    // Subtle pelvic counter-yaw & natural vertical hip bob (lowest at wide stride, highest at mid-stance)
+    const hipYaw = -sinL * (isZombie ? 0.14 : 0.11) * move;
+    const hipRoll = sinL * 0.035 * move;
+    this.setBoneModelDeltaPair('hips', AXIS_Y, hipYaw, AXIS_Z, hipRoll);
+
+    const walkBob = (0.006 - Math.abs(sinL) * 0.046) * move;
+    const idleBreath = Math.sin(t * 2.2) * 0.004 * (1 - move);
+    this.modelPivot.position.y = walkBob + idleBreath;
 
     // 2. Spine, Head, and Upper-Body Action
     if (opts.mode === 'hero' || opts.mode === 'raider') {
-      const aim = opts.localAim ?? 0;
+      const aim = THREE.MathUtils.clamp(opts.localAim ?? 0, -0.85, 0.85);
       const recoil = opts.recoilKick ?? 0;
       const shove = opts.shoveThrust ?? 0;
+      const reload = THREE.MathUtils.clamp(opts.reloadProgress ?? 0, 0, 1);
+      const isPistol = opts.weapon === 'pistol';
+      const breath = Math.sin(t * 2.2) * 0.018 * (1 - move);
 
-      this.setBoneModelDelta('spine', AXIS_X, 0.06 * move + shove * 0.24);
-      this.setBoneModelDelta('head', AXIS_X, THREE.MathUtils.clamp(-aim * 0.35, -0.35, 0.35));
+      // Bladed CQB shooting torso: turn chest ~16 deg so right shoulder pockets the stock & left shoulder leads
+      const torsoYaw = -0.28 - hipYaw * 0.65;
+      const torsoLean = 0.08 + 0.06 * move + shove * 0.22 - recoil * 0.08 + breath;
+      this.setBoneModelDeltaPair('spine', AXIS_Y, torsoYaw, AXIS_X, torsoLean);
+      this.setBoneModelDelta('spine1', AXIS_X, -aim * 0.2);
+      this.setBoneModelDeltaPair('head', AXIS_Y, -torsoYaw * 0.9, AXIS_X, THREE.MathUtils.clamp(-aim * 0.42, -0.38, 0.38));
 
-      // Right arm: bring from -X T-pose forward (+Z) via +PI/2 around +Y, then aim up/down around +X
-      const aimPitchX = -aim - recoil * 0.22;
-      this.setBoneModelDeltaPair('rightarm', AXIS_Y, Math.PI * 0.48, AXIS_X, aimPitchX + 0.08);
-      this.setBoneModelDelta('rightforearm', AXIS_X, 0);
-
-      // Left arm: two-handed barrel support grip or melee shove thrust
-      if (shove > 0.05) {
-        this.setBoneModelDeltaPair('leftarm', AXIS_Y, -Math.PI * 0.48, AXIS_X, -0.25 - shove * 0.5);
-        this.setBoneModelDelta('leftforearm', AXIS_Y, -0.35);
+      // Right trigger arm: bent elbow tucked beside ribs with right hand raised to chest/shoulder sight line (y ~ 1.32m)
+      const aimPitchR = -aim * 0.62 - recoil * 0.18 + (reload > 0 ? 0.22 * Math.sin(reload * Math.PI) : 0);
+      this.setBoneModelDeltaPair('rightshoulder', AXIS_Y, 0.16, AXIS_Z, 0.05);
+      if (isPistol) {
+        // Two-handed Weaver pistol stance (slightly extended forward, elbows softly flexed at chest height)
+        this.setBoneModelDeltaTriple('rightarm', AXIS_Z, 0.42, AXIS_Y, 1.05, AXIS_X, aimPitchR - 0.12);
+        this.setBoneModelDeltaPair('rightforearm', AXIS_Y, 0.56, AXIS_Z, -0.45);
       } else {
-        this.setBoneModelDeltaPair(
-          'leftarm',
-          AXIS_Z,
-          -1.05,
-          AXIS_X,
-          -0.68 - aim * 0.5,
-        );
-        this.setBoneModelDelta('leftforearm', AXIS_Y, -0.58);
+        // Shouldered tactical rifle / shotgun / pulse / railgun CQB stance (hand at y~1.32m, z~0.35m, buttstock seated in shoulder)
+        this.setBoneModelDeltaTriple('rightarm', AXIS_Z, 0.52, AXIS_Y, 0.72, AXIS_X, aimPitchR - 0.04);
+        this.setBoneModelDeltaPair('rightforearm', AXIS_Y, 1.15, AXIS_Z, -0.92);
       }
+
+      // Left support arm: cradles rifle handguard at (x~0, y~1.30m, z~0.52m), dips on reload, or thrusts on melee shove
+      if (shove > 0.05) {
+        this.setBoneModelDeltaPair('leftshoulder', AXIS_Y, -0.25, AXIS_Z, -0.05);
+        this.setBoneModelDeltaTriple('leftarm', AXIS_Z, -0.34, AXIS_Y, -1.35, AXIS_X, -0.18 - shove * 0.45);
+        this.setBoneModelDeltaPair('leftforearm', AXIS_Y, -0.32, AXIS_Z, 0.18);
+      } else if (reload > 0.02) {
+        const dip = Math.sin(reload * Math.PI);
+        this.setBoneModelDeltaPair('leftshoulder', AXIS_Y, -0.18, AXIS_Z, -0.08);
+        this.setBoneModelDeltaTriple('leftarm', AXIS_Z, -0.78 - dip * 0.25, AXIS_Y, -0.92, AXIS_X, -0.22 + dip * 0.48);
+        this.setBoneModelDeltaPair('leftforearm', AXIS_Y, -0.95, AXIS_Z, 0.42 - dip * 0.4);
+      } else if (isPistol) {
+        this.setBoneModelDeltaPair('leftshoulder', AXIS_Y, -0.28, AXIS_Z, -0.05);
+        this.setBoneModelDeltaTriple('leftarm', AXIS_Z, -0.44, AXIS_Y, -1.16, AXIS_X, -aim * 0.62 - 0.12);
+        this.setBoneModelDeltaPair('leftforearm', AXIS_Y, -0.64, AXIS_Z, 0.48);
+      } else {
+        // Reaches cleanly across torso to cradle the rifle barrel handguard
+        this.setBoneModelDeltaPair('leftshoulder', AXIS_Y, -0.32, AXIS_Z, -0.05);
+        this.setBoneModelDeltaTriple('leftarm', AXIS_Z, -0.56, AXIS_Y, -1.22, AXIS_X, -aim * 0.68 - 0.12);
+        this.setBoneModelDeltaPair('leftforearm', AXIS_Y, -1.08, AXIS_Z, 0.72);
+      }
+
+      // Lock weaponSocket cleanly onto the exact aim ray in model space (no crooked forearm roll!)
+      const gunPitchX = -aim - recoil * 0.26 + (reload > 0 ? 0.32 * Math.sin(reload * Math.PI) : 0);
+      const gunRollZ = reload > 0 ? 0.36 * Math.sin(reload * Math.PI) : 0;
+      this.alignWeaponSocketInModelSpace(gunPitchX, 0, gunRollZ);
     } else if (opts.mode === 'zombie') {
       const atk = opts.attackAnimTimer ?? 0;
       const lean = opts.lean ?? 0.2;
@@ -272,16 +378,15 @@ export class SkinnedCharacterInstance {
         const swipe = Math.sin((1 - atk / 0.45) * Math.PI);
         this.setBoneModelDelta('spine', AXIS_X, lean + swipe * 0.26);
         this.setBoneModelDelta('head', AXIS_X, -0.15 + swipe * 0.25);
-        // Double-arm downward/forward claw slam
         this.setBoneModelDeltaPair('leftarm', AXIS_Z, -0.45, AXIS_X, -1.25 - swipe * 0.75);
         this.setBoneModelDeltaPair('rightarm', AXIS_Z, 0.45, AXIS_X, -1.25 - swipe * 0.75);
         this.setBoneModelDelta('leftforearm', AXIS_X, -0.38);
         this.setBoneModelDelta('rightforearm', AXIS_X, -0.38);
       } else {
-        const swayL = Math.sin(phase) * 0.14;
-        const swayR = -Math.sin(phase) * 0.14;
+        const swayL = Math.sin(phase) * 0.16 * move;
+        const swayR = -Math.sin(phase) * 0.16 * move;
         const reachBias = opts.reach ?? 0.5;
-        this.setBoneModelDelta('spine', AXIS_X, lean);
+        this.setBoneModelDeltaPair('spine', AXIS_X, lean, AXIS_Y, -hipYaw * 0.5);
         this.setBoneModelDelta('head', AXIS_X, -lean * 0.45);
         this.setBoneModelDeltaPair(
           'leftarm',
@@ -301,13 +406,13 @@ export class SkinnedCharacterInstance {
         this.setBoneModelDelta('rightforearm', AXIS_X, -0.32);
       }
     } else if (opts.mode === 'survivor_field') {
-      const wave = -2.35 + Math.sin((opts.elapsedTime ?? phase) * 5) * 0.28;
+      const wave = -2.35 + Math.sin(t * 5) * 0.28;
       this.setBoneModelDelta('leftarm', AXIS_Z, wave);
       this.setBoneModelDelta('rightarm', AXIS_Z, 1.24);
       this.setBoneModelDelta('rightforearm', AXIS_X, -0.18);
     } else {
       // survivor_indoor relaxed lowered arms with natural counter-swing
-      const armSwing = Math.sin(phase) * 0.24 * move;
+      const armSwing = Math.sin(phase) * 0.26 * move;
       this.setBoneModelDeltaPair('leftarm', AXIS_Z, -1.22, AXIS_X, armSwing);
       this.setBoneModelDeltaPair('rightarm', AXIS_Z, 1.22, AXIS_X, -armSwing);
       this.setBoneModelDelta('leftforearm', AXIS_X, -0.2);
