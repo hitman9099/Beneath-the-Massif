@@ -9,6 +9,7 @@ import {
   prepareGlbMeshes,
 } from './glbLoader';
 import type { PbrMaterialLibrary } from './pbrMaterials';
+import { createPlasmaBeamMaterial } from './vfxShaders';
 
 interface InteriorDefVisual {
   key: string;
@@ -157,8 +158,9 @@ export class DefenseScene3D {
   private interiorGroup = new THREE.Group();
   private interiorMap = new Map<string, InteriorDefVisual>();
 
-  private laserBeamPool: THREE.Mesh[] = [];
+  private laserBeamPool: Array<{ mesh: THREE.Mesh; mat: THREE.ShaderMaterial }> = [];
   private laserBeamGroup = new THREE.Group();
+  private laserBeamGeo = new THREE.CylinderGeometry(0.11, 0.11, 1, 12, 1, true);
 
   constructor(mats: PbrMaterialLibrary, glbCache?: GlbOverrideCache) {
     this.mats = mats;
@@ -441,41 +443,39 @@ export class DefenseScene3D {
     // Interior Depth Defenses
     this.syncInteriorDefenses(state.shelter.interiorDefenses ?? [], dt, blackout);
 
-    // Rooftop & Drone Laser Beams
+    // Rooftop, Drone & Railgun Volumetric GLSL Helical Plasma Beams
     const beams = state.laserBeams ?? [];
     while (this.laserBeamPool.length < beams.length) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0x38bdf8,
-        transparent: true,
-        opacity: 0.9,
+      const mat = createPlasmaBeamMaterial({
+        coreHex: 0xffffff,
+        outerHex: 0x38bdf8,
+        speed: 22.0,
+        intensity: 2.1,
       });
-      const cyl = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1, 6), mat);
-      this.laserBeamPool.push(cyl);
+      const cyl = new THREE.Mesh(this.laserBeamGeo, mat);
+      this.laserBeamPool.push({ mesh: cyl, mat });
       this.laserBeamGroup.add(cyl);
     }
-    this.laserBeamPool.forEach((cyl, idx) => {
+    this.laserBeamPool.forEach(({ mesh: cyl, mat }, idx) => {
       const b = beams[idx];
       if (!b || b.ttl <= 0) {
         cyl.visible = false;
         return;
       }
       cyl.visible = true;
-      const start = new THREE.Vector3(worldLen(b.x1), -worldLen(b.y1), 0.05);
-      const end = new THREE.Vector3(worldLen(b.x2), -worldLen(b.y2), 0.05);
+      const start = new THREE.Vector3(worldLen(b.x1), -worldLen(b.y1), 0.12);
+      const end = new THREE.Vector3(worldLen(b.x2), -worldLen(b.y2), 0.12);
       const dist = Math.max(0.05, start.distanceTo(end));
       cyl.position.copy(start).lerp(end, 0.5);
-      cyl.scale.set(
-        Math.max(0.5, b.width * 0.16),
-        dist,
-        Math.max(0.5, b.width * 0.16),
-      );
+      const radScale = Math.max(0.55, b.width * 0.24);
+      cyl.scale.set(radScale, dist, radScale);
       cyl.quaternion.setFromUnitVectors(
         new THREE.Vector3(0, 1, 0),
         end.clone().sub(start).normalize(),
       );
-      const mat = cyl.material as THREE.MeshBasicMaterial;
-      mat.color.set(b.color);
-      mat.opacity = Math.min(1, b.ttl * 5);
+      mat.uniforms.uTime.value = state.elapsedTime;
+      mat.uniforms.uColorOuter.value.set(b.color);
+      mat.uniforms.uOpacity.value = Math.min(1, b.ttl * 6.0);
     });
   }
 }

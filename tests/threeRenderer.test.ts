@@ -31,6 +31,13 @@ import {
   computeSobelNormalAndRoughnessBuffers,
 } from '../src/render/three/pbrMaterials';
 import { VfxSystem3D } from '../src/render/three/vfxSystem';
+import {
+  createElectricArcMaterial,
+  createGroundScorchMaterial,
+  createPlasmaBeamMaterial,
+  createShockwaveRingMaterial,
+  createVfxTexturePack,
+} from '../src/render/three/vfxShaders';
 import { createInitialState } from '../src/core/state';
 
 describe('Three.js 3D Cutaway Renderer Modules', () => {
@@ -315,9 +322,30 @@ describe('Three.js 3D Cutaway Renderer Modules', () => {
     expect(fwd.x).toBeGreaterThan(0.7);
   });
 
-  it('updates VfxSystem3D cleanly across muzzle bursts, shell casings, zombie kills, and blast-gate slam steam', () => {
+  it('runs three.quarks BatchedRenderer + custom GLSL shaders cleanly across gunfire, kills, lightning, orbital strike, and steam', () => {
+    const texPack = createVfxTexturePack();
+    expect(texPack.smokeCloud.image.width).toBe(128);
+    expect(texPack.muzzleStar.image.width).toBe(128);
+    expect(texPack.hotSpark.image.width).toBe(64);
+    texPack.dispose();
+
+    const arcMat = createElectricArcMaterial();
+    const beamMat = createPlasmaBeamMaterial();
+    const waveMat = createShockwaveRingMaterial();
+    const scorchMat = createGroundScorchMaterial();
+    expect(arcMat.uniforms.uTime).toBeDefined();
+    expect(beamMat.uniforms.uColorOuter).toBeDefined();
+    expect(waveMat.uniforms.uProgress).toBeDefined();
+    expect(scorchMat.uniforms.uLifeRatio).toBeDefined();
+    arcMat.dispose();
+    beamMat.dispose();
+    waveMat.dispose();
+    scorchMat.dispose();
+
+    const scene = new THREE.Scene();
     const mats = new PbrMaterialLibrary();
     const vfx = new VfxSystem3D(mats);
+    scene.add(vfx.root);
     const s = createInitialState(121);
     const muzzle = new THREE.Vector3(2.0, 1.3, 0.12);
 
@@ -340,22 +368,32 @@ describe('Three.js 3D Cutaway Renderer Modules', () => {
     });
     vfx.update(s, 0.016, muzzle);
 
-    // Fire shotgun + hurt zombie + slam gate closed
+    // Fire shotgun + hurt zombie + slam gate closed (hydraulic steam) + lightning strike (scorch crater)
     s.player.weapon = 'shotgun';
     s.player.recoilTimer = 0.16;
     s.zombies[0].hurtTimer = 0.16;
     s.shelter.outerGateOpen = false;
+    if (s.weather) {
+      s.weather.kind = 'storm';
+      s.weather.intensity = 1;
+      s.weather.lightningFlash = 0.9;
+      s.weather.lightningX = -260;
+    }
     vfx.update(s, 0.016, muzzle);
 
-    // Kill zombie + fire railgun
+    // Kill zombie + fire railgun + trigger orbital plasma strike
     s.zombies.length = 0;
     s.player.weapon = 'railgun';
     s.player.recoilTimer = 0.0;
     vfx.update(s, 0.016, muzzle);
     s.player.recoilTimer = 0.16;
+    if (s.shelter.superweapons) {
+      s.shelter.superweapons.orbitalFlashTimer = 1.4;
+    }
     vfx.update(s, 0.016, muzzle);
 
     expect(vfx.root.children.length).toBeGreaterThanOrEqual(8);
+    vfx.dispose();
     mats.dispose();
   });
 });

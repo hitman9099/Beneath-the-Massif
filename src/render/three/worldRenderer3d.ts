@@ -344,6 +344,7 @@ export class WorldRenderer3D {
   }
 
   dispose(): void {
+    this.vfx.dispose();
     this.envTarget.dispose();
     this.mats.dispose();
     this.composer.dispose();

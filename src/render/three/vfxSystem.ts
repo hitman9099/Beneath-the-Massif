@@ -1,23 +1,39 @@
 import * as THREE from 'three';
+import {
+  ApplyForce,
+  BatchedRenderer,
+  Bezier,
+  ColorOverLife,
+  ColorRange,
+  ConeEmitter,
+  ConstantColor,
+  ConstantValue,
+  Gradient,
+  IntervalValue,
+  Matrix4 as QMatrix4,
+  ParticleSystem,
+  PiecewiseBezier,
+  PointEmitter,
+  RenderMode,
+  RotationOverLife,
+  SizeOverLife,
+  SpeedOverLife,
+  SphereEmitter,
+  Vector3 as QVec3,
+  Vector4 as QVec4,
+  type EmissionState,
+} from 'three.quarks';
 import { WORLD } from '../../core/constants';
 import type { GameState, WeaponId, ZombieTier } from '../../core/types';
 import { worldLen } from './coords';
 import type { PbrMaterialLibrary } from './pbrMaterials';
-
-interface SparkParticle {
-  x: number;
-  y: number;
-  z: number;
-  vx: number;
-  vy: number;
-  vz: number;
-  life: number;
-  maxLife: number;
-  size: number;
-  colorHex: number;
-  floorY: number;
-  gravity: number;
-}
+import {
+  createGroundScorchMaterial,
+  createPlasmaBeamMaterial,
+  createShockwaveRingMaterial,
+  createVfxTexturePack,
+  type VfxTexturePack,
+} from './vfxShaders';
 
 interface ShellCasing {
   x: number;
@@ -37,63 +53,123 @@ interface ShellCasing {
   colorHex: number;
 }
 
-interface SteamPuff {
-  x: number;
-  y: number;
-  z: number;
-  vx: number;
-  vy: number;
-  vz: number;
+interface ShockwaveInstance {
+  mesh: THREE.Mesh;
+  mat: THREE.ShaderMaterial;
   life: number;
   maxLife: number;
-  startScale: number;
-  endScale: number;
-  colorHex: number;
+  maxScale: number;
 }
 
-interface LocalRing {
-  x: number;
-  y: number;
-  z: number;
-  radius: number;
-  maxRadius: number;
+interface ScorchDecalInstance {
+  mesh: THREE.Mesh;
+  mat: THREE.ShaderMaterial;
   life: number;
   maxLife: number;
-  colorHex: number;
-  quat: THREE.Quaternion;
-}
-
-interface DustMote {
-  x: number;
-  y: number;
-  z: number;
-  phase: number;
-  speed: number;
-  size: number;
 }
 
 const WEAPON_MUZZLE_STYLE: Record<
   WeaponId,
-  { color: number; lightIntensity: number; scale: number; sparks: number; shellColor: number | null }
+  {
+    color: number;
+    lightIntensity: number;
+    scale: number;
+    sparks: number;
+    smokeCount: number;
+    shellColor: number | null;
+    useElectric: boolean;
+  }
 > = {
-  pistol: { color: 0xfef08a, lightIntensity: 34, scale: 1.0, sparks: 8, shellColor: 0xeab308 },
-  crossbow: { color: 0x6ee7b7, lightIntensity: 14, scale: 0.65, sparks: 4, shellColor: null },
-  shotgun: { color: 0xfb923c, lightIntensity: 54, scale: 1.75, sparks: 15, shellColor: 0xdc2626 },
-  pulse: { color: 0x38bdf8, lightIntensity: 48, scale: 1.38, sparks: 10, shellColor: 0x38bdf8 },
-  railgun: { color: 0xf0abfc, lightIntensity: 74, scale: 2.15, sparks: 18, shellColor: null },
+  pistol: {
+    color: 0xfef08a,
+    lightIntensity: 36,
+    scale: 1.0,
+    sparks: 10,
+    smokeCount: 3,
+    shellColor: 0xeab308,
+    useElectric: false,
+  },
+  crossbow: {
+    color: 0x6ee7b7,
+    lightIntensity: 14,
+    scale: 0.62,
+    sparks: 5,
+    smokeCount: 1,
+    shellColor: null,
+    useElectric: true,
+  },
+  shotgun: {
+    color: 0xfb923c,
+    lightIntensity: 58,
+    scale: 1.85,
+    sparks: 20,
+    smokeCount: 7,
+    shellColor: 0xdc2626,
+    useElectric: false,
+  },
+  pulse: {
+    color: 0x38bdf8,
+    lightIntensity: 50,
+    scale: 1.4,
+    sparks: 14,
+    smokeCount: 2,
+    shellColor: 0x38bdf8,
+    useElectric: true,
+  },
+  railgun: {
+    color: 0xf0abfc,
+    lightIntensity: 78,
+    scale: 2.25,
+    sparks: 24,
+    smokeCount: 5,
+    shellColor: null,
+    useElectric: true,
+  },
 };
 
+function makeLinearSizeCurve(start: number, end: number): PiecewiseBezier {
+  return new PiecewiseBezier([
+    [new Bezier(start, start + (end - start) * 0.33, start + (end - start) * 0.66, end), 0],
+  ]);
+}
+
+function makeBurstEmissionState(count: number): EmissionState {
+  return {
+    isBursting: false,
+    burstParticleIndex: 0,
+    burstParticleCount: 0,
+    burstIndex: 0,
+    burstWaveIndex: 0,
+    time: 0,
+    waitEmiting: count,
+    travelDistance: 0,
+  };
+}
+
 /**
- * 3D Combat & Sanctuary VFX Engine:
- * - Weapon-specific volumetric cross-flare muzzle flashes + dynamic PointLight
- * - 3D gravity-bounced ejected brass/shell casings (InstancedMesh)
- * - Bold additive-blended weapon tracer ribbons & bright glowing projectiles
- * - Directional blood/acid/armor hit sparks & enemy kill shockwave bursts
- * - Blast-gate hydraulic steam clouds, airlock mist, smoke clouds, bot mining sparks,
- *   high-voltage shock-grid arcs, and warm indoor floating dust motes.
+ * Next-Gen 3D VFX Engine powered by `three.quarks` GPU BatchedRenderer + Custom GLSL Shaders:
+ * - GPU-batched soft smoke/steam/mist clouds, stretched ballistic sparks, blood/acid splatters,
+ *   electric plasma arcs, weapon muzzle bursts, and warm sanctuary dust motes (`three.quarks`)
+ * - Custom GLSL Helical Plasma Orbital Strike pillar, Turbulent Plasma Shockwave Rings,
+ *   and Glowing Ground Scorch / Blast Crater Decals
+ * - 3D gravity-bounced metallic shell casings (`InstancedMesh`)
  */
 export class VfxSystem3D {
   readonly root = new THREE.Group();
+
+  private textures: VfxTexturePack;
+  private batchRenderer: BatchedRenderer;
+  private managedSystems: ParticleSystem[] = [];
+
+  // Specialized `three.quarks` ParticleSystems (driven via world-space burst matrix)
+  private psHotSparks: ParticleSystem;
+  private psElectricSparks: ParticleSystem;
+  private psBloodSplatter: ParticleSystem;
+  private psAcidSplatter: ParticleSystem;
+  private psSoftSmoke: ParticleSystem;
+  private psHydraulicSteam: ParticleSystem;
+  private psMuzzleBurst: ParticleSystem;
+  private psSanctuaryDust: ParticleSystem;
 
   private muzzleFlashLight: THREE.PointLight;
   private muzzleGroup = new THREE.Group();
@@ -107,72 +183,91 @@ export class VfxSystem3D {
   private projectilePool: THREE.Mesh[] = [];
   private projectileGroup = new THREE.Group();
 
-  private pulsePool: THREE.Mesh[] = [];
+  // GLSL Shockwave Rings (both synced from state.sonicPulses & transient local bursts)
+  private pulsePool: Array<{ mesh: THREE.Mesh; mat: THREE.ShaderMaterial }> = [];
   private pulseGroup = new THREE.Group();
+  private shockwaves: ShockwaveInstance[] = [];
+  private shockwaveGroup = new THREE.Group();
+  private shockwaveGeo = new THREE.PlaneGeometry(2, 2);
 
-  private localRings: LocalRing[] = [];
-  private localRingPool: THREE.Mesh[] = [];
-  private localRingGroup = new THREE.Group();
+  // GLSL Ground Scorch / Blast Crater Decals
+  private scorches: ScorchDecalInstance[] = [];
+  private scorchGroup = new THREE.Group();
+  private scorchGeo = new THREE.PlaneGeometry(1, 1);
 
+  // GLSL Helical Plasma Orbital Strike Beam
   private orbitalBeam: THREE.Mesh;
+  private orbitalMat: THREE.ShaderMaterial;
+  private prevOrbitalFlash = 0;
 
-  private sparks: SparkParticle[] = [];
-  private sparkInstanced: THREE.InstancedMesh;
-
+  // 3D Floor-Bouncing Metallic Shell Casings
   private shells: ShellCasing[] = [];
   private shellInstanced: THREE.InstancedMesh;
 
-  private steamPuffs: SteamPuff[] = [];
-  private steamInstanced: THREE.InstancedMesh;
-
-  private dustMotes: DustMote[] = [];
-  private dustInstanced: THREE.InstancedMesh;
-
   private dummy = new THREE.Object3D();
   private tmpColor = new THREE.Color();
+  private tmpThreeMat4 = new THREE.Matrix4();
+  private tmpQuarksMat4 = new QMatrix4();
+  private tmpPos = new THREE.Vector3();
+  private tmpQuat = new THREE.Quaternion();
+  private tmpScale = new THREE.Vector3(1, 1, 1);
   private upAxis = new THREE.Vector3(0, 1, 0);
+  private zAxis = new THREE.Vector3(0, 0, 1);
 
   private prevZombieMap = new Map<number, { x: number; y: number; tier: ZombieTier; hurt: number }>();
   private prevRaiderHurt = new Map<number, number>();
   private prevGateImpact = 0;
   private prevOuterGateOpen: boolean | null = null;
+  private prevLightningFlash = 0;
   private envSparkAcc = 0;
 
   constructor(mats: PbrMaterialLibrary) {
     void mats;
 
-    this.muzzleFlashLight = new THREE.PointLight(0xfde047, 0, 15, 1.8);
+    this.textures = createVfxTexturePack();
+    this.batchRenderer = new BatchedRenderer();
+    this.batchRenderer.frustumCulled = false;
+    this.root.add(this.batchRenderer);
+
+    // Build all GPU-batched `three.quarks` ParticleSystems
+    this.psHotSparks = this.registerQuarksSystem(this.createHotSparksSystem());
+    this.psElectricSparks = this.registerQuarksSystem(this.createElectricSparksSystem());
+    this.psBloodSplatter = this.registerQuarksSystem(this.createBloodSplatterSystem());
+    this.psAcidSplatter = this.registerQuarksSystem(this.createAcidSplatterSystem());
+    this.psSoftSmoke = this.registerQuarksSystem(this.createSoftSmokeSystem());
+    this.psHydraulicSteam = this.registerQuarksSystem(this.createHydraulicSteamSystem());
+    this.psMuzzleBurst = this.registerQuarksSystem(this.createMuzzleBurstSystem());
+    this.psSanctuaryDust = this.registerQuarksSystem(this.createSanctuaryDustSystem());
+    this.psSanctuaryDust.emitter.position.set(worldLen(520), 1.85, -1.1);
+
+    // Dynamic muzzle PointLight + immediate single-frame flash star anchored to 3D barrel
+    this.muzzleFlashLight = new THREE.PointLight(0xfde047, 0, 16, 1.75);
     this.root.add(this.muzzleFlashLight);
 
     this.muzzleCoreMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.95,
+      opacity: 0.96,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
     this.muzzleFlareMat = new THREE.MeshBasicMaterial({
+      map: this.textures.muzzleStar,
       color: 0xfef08a,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.95,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
 
-    // Volumetric multi-plane star + cone muzzle flash pointing along +Y (rotated onto aim dir)
-    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.72, 7), this.muzzleFlareMat);
-    cone.position.y = 0.32;
-    this.muzzleGroup.add(cone);
-
-    const core = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 8), this.muzzleCoreMat);
+    const core = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 8), this.muzzleCoreMat);
     core.position.y = 0.08;
     this.muzzleGroup.add(core);
-
-    const finGeo = new THREE.PlaneGeometry(0.56, 0.24);
+    const finGeo = new THREE.PlaneGeometry(0.66, 0.54);
     for (let i = 0; i < 3; i++) {
       const fin = new THREE.Mesh(finGeo, this.muzzleFlareMat);
-      fin.position.y = 0.14;
+      fin.position.y = 0.22;
       fin.rotation.y = (i * Math.PI) / 3;
       this.muzzleGroup.add(fin);
     }
@@ -182,106 +277,425 @@ export class VfxSystem3D {
     this.root.add(this.tracerGroup);
     this.root.add(this.projectileGroup);
     this.root.add(this.pulseGroup);
-    this.root.add(this.localRingGroup);
+    this.root.add(this.shockwaveGroup);
+    this.root.add(this.scorchGroup);
 
+    // GLSL Volumetric Helical Plasma Orbital Strike Pillar
+    this.orbitalMat = createPlasmaBeamMaterial({
+      coreHex: 0xf0f9ff,
+      outerHex: 0x0ea5e9,
+      speed: 24.0,
+      intensity: 2.35,
+    });
     this.orbitalBeam = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.15, 1.5, 42, 16),
-      new THREE.MeshBasicMaterial({
-        color: 0x38bdf8,
-        transparent: true,
-        opacity: 0.78,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
+      new THREE.CylinderGeometry(1.35, 1.85, 44, 24, 1, true),
+      this.orbitalMat,
     );
-    this.orbitalBeam.position.set(worldLen(-580), 18, -0.4);
+    this.orbitalBeam.position.set(worldLen(-580), 21, -0.35);
     this.orbitalBeam.visible = false;
     this.root.add(this.orbitalBeam);
 
-    // Sparks InstancedMesh (up to 320 high-energy sparks & blood/acid droplets)
-    const sparkGeo = new THREE.BoxGeometry(0.085, 0.085, 0.085);
-    const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    this.sparkInstanced = new THREE.InstancedMesh(sparkGeo, sparkMat, 320);
-    this.sparkInstanced.frustumCulled = false;
-    this.root.add(this.sparkInstanced);
-
-    // 3D Shell Casings InstancedMesh (up to 80 brass casings / shotgun hulls)
-    const shellGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.075, 6);
+    // 3D Floor-Bouncing Metallic Shell Casings
+    const shellGeo = new THREE.CylinderGeometry(0.024, 0.024, 0.08, 6);
     const shellMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      metalness: 0.82,
-      roughness: 0.26,
+      metalness: 0.85,
+      roughness: 0.24,
       emissive: 0x3f2e08,
-      emissiveIntensity: 0.28,
+      emissiveIntensity: 0.3,
     });
     this.shellInstanced = new THREE.InstancedMesh(shellGeo, shellMat, 80);
     this.shellInstanced.frustumCulled = false;
     this.root.add(this.shellInstanced);
-
-    // Steam & Mist Puffs InstancedMesh (up to 80 volumetric puffs)
-    const steamGeo = new THREE.IcosahedronGeometry(0.26, 1);
-    const steamMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.26,
-      depthWrite: false,
-    });
-    this.steamInstanced = new THREE.InstancedMesh(steamGeo, steamMat, 80);
-    this.steamInstanced.frustumCulled = false;
-    this.root.add(this.steamInstanced);
-
-    // Warm Indoor Floating Dust Motes (55 sanctuary ambience motes)
-    const dustGeo = new THREE.SphereGeometry(0.028, 5, 5);
-    const dustMat = new THREE.MeshBasicMaterial({
-      color: 0xfef3c7,
-      transparent: true,
-      opacity: 0.42,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    this.dustInstanced = new THREE.InstancedMesh(dustGeo, dustMat, 55);
-    this.dustInstanced.frustumCulled = false;
-    this.root.add(this.dustInstanced);
-
-    for (let i = 0; i < 55; i++) {
-      this.dustMotes.push({
-        x: worldLen(40 + ((i * 97) % 1040)),
-        y: 0.35 + ((i * 37) % 280) * 0.01,
-        z: -2.2 + ((i * 23) % 30) * 0.1,
-        phase: i * 1.13,
-        speed: 0.22 + (i % 5) * 0.06,
-        size: 0.65 + (i % 4) * 0.25,
-      });
-    }
   }
 
-  private emitSparks(
+  private registerQuarksSystem(ps: ParticleSystem): ParticleSystem {
+    this.managedSystems.push(ps);
+    this.batchRenderer.addSystem(ps);
+    this.root.add(ps.emitter);
+    return ps;
+  }
+
+  private createHotSparksSystem(): ParticleSystem {
+    const mat = new THREE.MeshBasicMaterial({
+      map: this.textures.hotSpark,
+      blending: THREE.AdditiveBlending,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    return new ParticleSystem({
+      duration: 5,
+      looping: true,
+      autoDestroy: false,
+      onlyUsedByOther: true,
+      worldSpace: true,
+      shape: new ConeEmitter({ radius: 0.04, angle: 0.65, thickness: 1 }),
+      startLife: new IntervalValue(0.22, 0.56),
+      startSpeed: new IntervalValue(4.2, 9.8),
+      startSize: new IntervalValue(0.11, 0.24),
+      startColor: new ColorRange(new QVec4(1, 0.96, 0.72, 1), new QVec4(1, 0.62, 0.16, 1)),
+      emissionOverTime: new ConstantValue(0),
+      renderMode: RenderMode.StretchedBillBoard,
+      rendererEmitterSettings: { speedFactor: 0.22, lengthFactor: 1.5 },
+      material: mat,
+      behaviors: [
+        new ApplyForce(new QVec3(0, -1, 0), new ConstantValue(14.5)),
+        new ColorOverLife(
+          new Gradient(
+            [
+              [new QVec3(1, 0.96, 0.8), 0],
+              [new QVec3(1, 0.58, 0.12), 0.45],
+              [new QVec3(0.85, 0.18, 0.04), 1],
+            ],
+            [
+              [1, 0],
+              [0.9, 0.65],
+              [0, 1],
+            ],
+          ),
+        ),
+        new SizeOverLife(makeLinearSizeCurve(1.1, 0.25)),
+      ],
+    });
+  }
+
+  private createElectricSparksSystem(): ParticleSystem {
+    const mat = new THREE.MeshBasicMaterial({
+      map: this.textures.hotSpark,
+      blending: THREE.AdditiveBlending,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    return new ParticleSystem({
+      duration: 5,
+      looping: true,
+      autoDestroy: false,
+      onlyUsedByOther: true,
+      worldSpace: true,
+      shape: new ConeEmitter({ radius: 0.06, angle: 0.95, thickness: 1 }),
+      startLife: new IntervalValue(0.18, 0.44),
+      startSpeed: new IntervalValue(3.4, 8.6),
+      startSize: new IntervalValue(0.12, 0.26),
+      startColor: new ColorRange(new QVec4(0.82, 0.96, 1, 1), new QVec4(0.28, 0.72, 1, 1)),
+      emissionOverTime: new ConstantValue(0),
+      renderMode: RenderMode.StretchedBillBoard,
+      rendererEmitterSettings: { speedFactor: 0.2, lengthFactor: 1.65 },
+      material: mat,
+      behaviors: [
+        new ApplyForce(new QVec3(0, -1, 0), new ConstantValue(7.0)),
+        new ColorOverLife(
+          new Gradient(
+            [
+              [new QVec3(0.95, 0.98, 1), 0],
+              [new QVec3(0.25, 0.78, 1), 0.5],
+              [new QVec3(0.65, 0.35, 1), 1],
+            ],
+            [
+              [1, 0],
+              [0.85, 0.6],
+              [0, 1],
+            ],
+          ),
+        ),
+        new SizeOverLife(makeLinearSizeCurve(1.0, 0.2)),
+      ],
+    });
+  }
+
+  private createBloodSplatterSystem(): ParticleSystem {
+    const mat = new THREE.MeshBasicMaterial({
+      map: this.textures.bloodSplatter,
+      blending: THREE.NormalBlending,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    return new ParticleSystem({
+      duration: 5,
+      looping: true,
+      autoDestroy: false,
+      onlyUsedByOther: true,
+      worldSpace: true,
+      shape: new ConeEmitter({ radius: 0.1, angle: 0.75, thickness: 1 }),
+      startLife: new IntervalValue(0.28, 0.62),
+      startSpeed: new IntervalValue(2.4, 6.2),
+      startSize: new IntervalValue(0.24, 0.56),
+      startRotation: new IntervalValue(0, Math.PI * 2),
+      startColor: new ColorRange(new QVec4(0.88, 0.1, 0.12, 0.92), new QVec4(0.55, 0.04, 0.06, 0.85)),
+      emissionOverTime: new ConstantValue(0),
+      renderMode: RenderMode.BillBoard,
+      material: mat,
+      behaviors: [
+        new ApplyForce(new QVec3(0, -1, 0), new ConstantValue(11.5)),
+        new SizeOverLife(makeLinearSizeCurve(0.65, 1.55)),
+        new RotationOverLife(new IntervalValue(-2.5, 2.5)),
+        new ColorOverLife(
+          new Gradient(
+            [
+              [new QVec3(0.92, 0.12, 0.14), 0],
+              [new QVec3(0.42, 0.03, 0.05), 1],
+            ],
+            [
+              [0.92, 0],
+              [0.75, 0.55],
+              [0, 1],
+            ],
+          ),
+        ),
+      ],
+    });
+  }
+
+  private createAcidSplatterSystem(): ParticleSystem {
+    const mat = new THREE.MeshBasicMaterial({
+      map: this.textures.bloodSplatter,
+      blending: THREE.AdditiveBlending,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    return new ParticleSystem({
+      duration: 5,
+      looping: true,
+      autoDestroy: false,
+      onlyUsedByOther: true,
+      worldSpace: true,
+      shape: new SphereEmitter({ radius: 0.14, thickness: 1 }),
+      startLife: new IntervalValue(0.32, 0.68),
+      startSpeed: new IntervalValue(2.2, 5.8),
+      startSize: new IntervalValue(0.26, 0.62),
+      startRotation: new IntervalValue(0, Math.PI * 2),
+      startColor: new ColorRange(new QVec4(0.65, 1.0, 0.18, 0.95), new QVec4(0.35, 0.82, 0.1, 0.85)),
+      emissionOverTime: new ConstantValue(0),
+      renderMode: RenderMode.BillBoard,
+      material: mat,
+      behaviors: [
+        new ApplyForce(new QVec3(0, -1, 0), new ConstantValue(9.0)),
+        new SizeOverLife(makeLinearSizeCurve(0.6, 1.65)),
+        new RotationOverLife(new IntervalValue(-3.0, 3.0)),
+        new ColorOverLife(
+          new Gradient(
+            [
+              [new QVec3(0.75, 1.0, 0.22), 0],
+              [new QVec3(0.2, 0.65, 0.08), 1],
+            ],
+            [
+              [0.9, 0],
+              [0.7, 0.5],
+              [0, 1],
+            ],
+          ),
+        ),
+      ],
+    });
+  }
+
+  private createSoftSmokeSystem(): ParticleSystem {
+    const mat = new THREE.MeshBasicMaterial({
+      map: this.textures.smokeCloud,
+      blending: THREE.NormalBlending,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    return new ParticleSystem({
+      duration: 5,
+      looping: true,
+      autoDestroy: false,
+      onlyUsedByOther: true,
+      worldSpace: true,
+      shape: new SphereEmitter({ radius: 0.14, thickness: 1 }),
+      startLife: new IntervalValue(0.65, 1.45),
+      startSpeed: new IntervalValue(0.6, 2.2),
+      startSize: new IntervalValue(0.42, 0.92),
+      startRotation: new IntervalValue(0, Math.PI * 2),
+      startColor: new ColorRange(new QVec4(0.76, 0.8, 0.85, 0.42), new QVec4(0.45, 0.5, 0.56, 0.34)),
+      emissionOverTime: new ConstantValue(0),
+      renderMode: RenderMode.BillBoard,
+      material: mat,
+      behaviors: [
+        new ApplyForce(new QVec3(0, 1, 0), new ConstantValue(1.4)),
+        new SpeedOverLife(makeLinearSizeCurve(1.0, 0.18)),
+        new SizeOverLife(makeLinearSizeCurve(0.65, 2.35)),
+        new RotationOverLife(new IntervalValue(-1.1, 1.1)),
+        new ColorOverLife(
+          new Gradient(
+            [
+              [new QVec3(0.82, 0.86, 0.9), 0],
+              [new QVec3(0.32, 0.36, 0.42), 1],
+            ],
+            [
+              [0.0, 0],
+              [0.44, 0.16],
+              [0.24, 0.65],
+              [0, 1],
+            ],
+          ),
+        ),
+      ],
+    });
+  }
+
+  private createHydraulicSteamSystem(): ParticleSystem {
+    const mat = new THREE.MeshBasicMaterial({
+      map: this.textures.smokeCloud,
+      blending: THREE.NormalBlending,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    return new ParticleSystem({
+      duration: 5,
+      looping: true,
+      autoDestroy: false,
+      onlyUsedByOther: true,
+      worldSpace: true,
+      shape: new ConeEmitter({ radius: 0.15, angle: 0.58, thickness: 1 }),
+      startLife: new IntervalValue(0.85, 1.65),
+      startSpeed: new IntervalValue(1.6, 3.8),
+      startSize: new IntervalValue(0.55, 1.15),
+      startRotation: new IntervalValue(0, Math.PI * 2),
+      startColor: new ColorRange(new QVec4(0.86, 0.95, 1.0, 0.5), new QVec4(0.72, 0.86, 0.96, 0.38)),
+      emissionOverTime: new ConstantValue(0),
+      renderMode: RenderMode.BillBoard,
+      material: mat,
+      behaviors: [
+        new ApplyForce(new QVec3(0, 1, 0), new ConstantValue(1.2)),
+        new SpeedOverLife(makeLinearSizeCurve(1.0, 0.15)),
+        new SizeOverLife(makeLinearSizeCurve(0.6, 2.65)),
+        new RotationOverLife(new IntervalValue(-1.4, 1.4)),
+        new ColorOverLife(
+          new Gradient(
+            [
+              [new QVec3(0.92, 0.98, 1.0), 0],
+              [new QVec3(0.76, 0.88, 0.96), 1],
+            ],
+            [
+              [0.0, 0],
+              [0.52, 0.15],
+              [0.28, 0.65],
+              [0, 1],
+            ],
+          ),
+        ),
+      ],
+    });
+  }
+
+  private createMuzzleBurstSystem(): ParticleSystem {
+    const mat = new THREE.MeshBasicMaterial({
+      map: this.textures.muzzleStar,
+      blending: THREE.AdditiveBlending,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    return new ParticleSystem({
+      duration: 5,
+      looping: true,
+      autoDestroy: false,
+      onlyUsedByOther: true,
+      worldSpace: true,
+      shape: new PointEmitter(),
+      startLife: new IntervalValue(0.06, 0.11),
+      startSpeed: new IntervalValue(0.8, 2.2),
+      startSize: new IntervalValue(0.55, 1.05),
+      startRotation: new IntervalValue(0, Math.PI * 2),
+      startColor: new ColorRange(new QVec4(1, 0.96, 0.78, 1), new QVec4(1, 0.74, 0.25, 0.95)),
+      emissionOverTime: new ConstantValue(0),
+      renderMode: RenderMode.BillBoard,
+      material: mat,
+      behaviors: [
+        new SizeOverLife(makeLinearSizeCurve(1.25, 0.15)),
+        new ColorOverLife(
+          new Gradient(
+            [
+              [new QVec3(1, 0.98, 0.9), 0],
+              [new QVec3(1, 0.56, 0.12), 1],
+            ],
+            [
+              [1, 0],
+              [0, 1],
+            ],
+          ),
+        ),
+      ],
+    });
+  }
+
+  private createSanctuaryDustSystem(): ParticleSystem {
+    const mat = new THREE.MeshBasicMaterial({
+      map: this.textures.softGlow,
+      blending: THREE.AdditiveBlending,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    return new ParticleSystem({
+      duration: 8,
+      looping: true,
+      prewarm: true,
+      autoDestroy: false,
+      worldSpace: true,
+      shape: new SphereEmitter({ radius: 9.5, thickness: 1 }),
+      startLife: new IntervalValue(4.5, 8.0),
+      startSpeed: new IntervalValue(0.05, 0.18),
+      startSize: new IntervalValue(0.055, 0.12),
+      startColor: new ConstantColor(new QVec4(1.0, 0.94, 0.76, 0.36)),
+      emissionOverTime: new ConstantValue(7.5),
+      renderMode: RenderMode.BillBoard,
+      material: mat,
+      behaviors: [
+        new ApplyForce(new QVec3(0, 1, 0), new ConstantValue(0.04)),
+        new ColorOverLife(
+          new Gradient(
+            [
+              [new QVec3(1.0, 0.95, 0.78), 0],
+              [new QVec3(0.95, 0.85, 0.62), 1],
+            ],
+            [
+              [0, 0],
+              [0.42, 0.3],
+              [0.36, 0.72],
+              [0, 1],
+            ],
+          ),
+        ),
+      ],
+    });
+  }
+
+  /**
+   * Emits a world-space GPU particle burst via `three.quarks` oriented along `dir` (+Z local emitter axis).
+   */
+  private emitQuarksBurst(
+    ps: ParticleSystem,
+    count: number,
     tx: number,
     ty: number,
     tz: number,
-    count: number,
-    colorHex: number,
-    speed = 5.5,
     dirX = 0,
-    floorY = 0,
+    dirY = 1,
+    dirZ = 0,
+    scale = 1,
   ): void {
-    for (let i = 0; i < count; i++) {
-      if (this.sparks.length >= 320) this.sparks.shift();
-      this.sparks.push({
-        x: tx,
-        y: ty,
-        z: tz,
-        vx: dirX * speed * (0.4 + Math.random() * 0.7) + (Math.random() - 0.5) * speed * 1.4,
-        vy: Math.random() * speed * 0.95 + 1.0,
-        vz: (Math.random() - 0.5) * speed * 0.85,
-        life: 0.28 + Math.random() * 0.32,
-        maxLife: 0.6,
-        size: 0.75 + Math.random() * 0.85,
-        colorHex,
-        floorY,
-        gravity: 14.5,
-      });
+    if (count <= 0) return;
+    this.tmpPos.set(tx, ty, tz);
+    const dLen = Math.hypot(dirX, dirY, dirZ);
+    if (dLen > 0.001) {
+      const dir = new THREE.Vector3(dirX / dLen, dirY / dLen, dirZ / dLen);
+      this.tmpQuat.setFromUnitVectors(this.zAxis, dir);
+    } else {
+      this.tmpQuat.identity();
     }
+    this.tmpScale.setScalar(scale);
+    this.tmpThreeMat4.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+    const srcEl = this.tmpThreeMat4.elements;
+    const dstEl = this.tmpQuarksMat4.elements;
+    for (let i = 0; i < 16; i++) dstEl[i] = srcEl[i];
+    ps.emit(0, makeBurstEmissionState(count), this.tmpQuarksMat4);
   }
 
   private emitShellCasing(
@@ -312,60 +726,50 @@ export class VfxSystem3D {
     });
   }
 
-  private emitSteam(
+  private spawnShockwave(
     tx: number,
     ty: number,
     tz: number,
-    count: number,
-    vxBias: number,
-    vyBias: number,
+    maxScale: number,
     colorHex: number,
-    startScale = 0.6,
-    endScale = 2.4,
-  ): void {
-    for (let i = 0; i < count; i++) {
-      if (this.steamPuffs.length >= 80) this.steamPuffs.shift();
-      this.steamPuffs.push({
-        x: tx + (Math.random() - 0.5) * 0.35,
-        y: ty + (Math.random() - 0.5) * 0.4,
-        z: tz + (Math.random() - 0.5) * 0.35,
-        vx: vxBias + (Math.random() - 0.5) * 1.4,
-        vy: vyBias + Math.random() * 0.9,
-        vz: (Math.random() - 0.5) * 0.9,
-        life: 0.65 + Math.random() * 0.55,
-        maxLife: 1.2,
-        startScale,
-        endScale,
-        colorHex,
-      });
-    }
-  }
-
-  private spawnLocalRing(
-    tx: number,
-    ty: number,
-    tz: number,
-    maxRadius: number,
-    colorHex: number,
-    life = 0.28,
+    life = 0.34,
     normal?: THREE.Vector3,
   ): void {
-    if (this.localRings.length >= 24) this.localRings.shift();
-    const quat = new THREE.Quaternion();
-    if (normal) {
-      quat.setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal.clone().normalize());
+    if (this.shockwaves.length >= 20) {
+      const old = this.shockwaves.shift()!;
+      this.shockwaveGroup.remove(old.mesh);
+      old.mat.dispose();
     }
-    this.localRings.push({
-      x: tx,
-      y: ty,
-      z: tz,
-      radius: 0.08,
-      maxRadius,
-      life,
-      maxLife: life,
-      colorHex,
-      quat,
-    });
+    const mat = createShockwaveRingMaterial(colorHex);
+    const mesh = new THREE.Mesh(this.shockwaveGeo, mat);
+    mesh.position.set(tx, ty, tz);
+    if (normal) {
+      mesh.quaternion.setFromUnitVectors(this.zAxis, normal.clone().normalize());
+    }
+    mesh.scale.setScalar(maxScale);
+    this.shockwaveGroup.add(mesh);
+    this.shockwaves.push({ mesh, mat, life, maxLife: life, maxScale });
+  }
+
+  private spawnGroundScorch(wx: number, sizeMeters: number, emberHex: number, life = 4.6): void {
+    if (this.scorches.length >= 14) {
+      const old = this.scorches.shift()!;
+      this.scorchGroup.remove(old.mesh);
+      old.mat.dispose();
+    }
+    const mat = createGroundScorchMaterial(emberHex);
+    const mesh = new THREE.Mesh(this.scorchGeo, mat);
+    mesh.rotation.x = -Math.PI * 0.5;
+    mesh.position.set(worldLen(wx), 0.035, -0.1 + (Math.random() - 0.5) * 0.6);
+    mesh.scale.set(sizeMeters, sizeMeters * 0.72, 1);
+    this.scorchGroup.add(mesh);
+    this.scorches.push({ mesh, mat, life, maxLife: life });
+  }
+
+  private isMountedInScene(): boolean {
+    let p: THREE.Object3D | null = this.root;
+    while (p.parent) p = p.parent;
+    return p.type === 'Scene';
   }
 
   update(state: GameState, dt: number, muzzleThreePos: THREE.Vector3): void {
@@ -373,21 +777,48 @@ export class VfxSystem3D {
     const style = WEAPON_MUZZLE_STYLE[weapon] ?? WEAPON_MUZZLE_STYLE.pistol;
     const playerFloorThreeY = -worldLen(state.player.y);
 
-    // 1. Muzzle flash + shell casings + railgun shock rings
+    // 1. Weapon firing: `three.quarks` muzzle burst + directional stretched sparks + gunpowder smoke + shells
     const rec = state.player.recoilTimer ?? 0;
     if (rec > this.prevRecoilTimer + 0.03) {
-      const aimDirX = Math.cos(state.player.aimAngle);
-      const aimDirY = -Math.sin(state.player.aimAngle);
-      this.emitSparks(
+      const aimX = Math.cos(state.player.aimAngle);
+      const aimY = -Math.sin(state.player.aimAngle);
+      const sparkSys = style.useElectric ? this.psElectricSparks : this.psHotSparks;
+
+      this.emitQuarksBurst(
+        sparkSys,
+        style.sparks,
         muzzleThreePos.x,
         muzzleThreePos.y,
         muzzleThreePos.z,
-        style.sparks,
-        style.color,
-        weapon === 'shotgun' ? 7.2 : 5.0,
-        aimDirX,
-        playerFloorThreeY,
+        aimX,
+        aimY,
+        0,
+        style.scale * 0.85,
       );
+      this.emitQuarksBurst(
+        this.psMuzzleBurst,
+        weapon === 'shotgun' ? 4 : 2,
+        muzzleThreePos.x + aimX * 0.14,
+        muzzleThreePos.y + aimY * 0.14,
+        muzzleThreePos.z,
+        aimX,
+        aimY,
+        0,
+        style.scale,
+      );
+      if (style.smokeCount > 0) {
+        this.emitQuarksBurst(
+          this.psSoftSmoke,
+          style.smokeCount,
+          muzzleThreePos.x + aimX * 0.25,
+          muzzleThreePos.y + aimY * 0.25,
+          muzzleThreePos.z,
+          aimX,
+          aimY + 0.4,
+          0,
+          weapon === 'shotgun' ? 0.9 : 0.48,
+        );
+      }
       if (style.shellColor !== null) {
         this.emitShellCasing(
           muzzleThreePos.x,
@@ -399,30 +830,18 @@ export class VfxSystem3D {
         );
       }
       if (weapon === 'railgun') {
-        const dirVec = new THREE.Vector3(aimDirX, aimDirY, 0).normalize();
+        const dirVec = new THREE.Vector3(aimX, aimY, 0).normalize();
         for (let k = 1; k <= 3; k++) {
-          this.spawnLocalRing(
-            muzzleThreePos.x + dirVec.x * k * 1.15,
-            muzzleThreePos.y + dirVec.y * k * 1.15,
+          this.spawnShockwave(
+            muzzleThreePos.x + dirVec.x * k * 1.35,
+            muzzleThreePos.y + dirVec.y * k * 1.35,
             muzzleThreePos.z,
-            0.48 + k * 0.14,
-            0xf0abfc,
-            0.24 + k * 0.04,
+            0.65 + k * 0.22,
+            0xe879f9,
+            0.26 + k * 0.05,
             dirVec,
           );
         }
-      } else if (weapon === 'shotgun') {
-        this.emitSteam(
-          muzzleThreePos.x + aimDirX * 0.35,
-          muzzleThreePos.y + aimDirY * 0.35,
-          muzzleThreePos.z,
-          3,
-          aimDirX * 2.2,
-          0.4,
-          0xe2e8f0,
-          0.35,
-          1.25,
-        );
       }
     }
     this.prevRecoilTimer = rec;
@@ -441,13 +860,13 @@ export class VfxSystem3D {
       const dir = new THREE.Vector3(aimX, aimY, 0).normalize();
       this.muzzleGroup.quaternion.setFromUnitVectors(this.upAxis, dir);
       const s = style.scale * (0.65 + k * 0.65);
-      this.muzzleGroup.scale.set(s, s * 1.15, s);
+      this.muzzleGroup.scale.set(s, s * 1.12, s);
     } else {
       this.muzzleFlashLight.intensity = 0;
       this.muzzleGroup.visible = false;
     }
 
-    // 2. Detect zombie hits, zombie deaths, raider hits & outer gate slams
+    // 2. Zombie hits, kills, raider hits & blast-gate slams via `three.quarks`
     const aliveIds = new Set<number>();
     for (const z of state.zombies) {
       if (z.hp <= 0) continue;
@@ -459,12 +878,12 @@ export class VfxSystem3D {
         const zx = worldLen(z.x);
         const zy = -worldLen(z.y) + (z.tier === 'boss' ? 1.55 : 1.08);
         if (z.tier === 'acid') {
-          this.emitSparks(zx, zy, 0.14, 11, 0x84cc16, 5.4, hitDir, 0);
+          this.emitQuarksBurst(this.psAcidSplatter, 9, zx, zy, 0.14, hitDir, 0.45, 0, 0.9);
         } else if (z.tier === 'armored' || z.tier === 'boss') {
-          this.emitSparks(zx, zy, 0.14, 8, 0xfbbf24, 6.4, -hitDir, 0);
-          this.emitSparks(zx, zy, 0.14, 6, 0xdc2626, 4.4, hitDir, 0);
+          this.emitQuarksBurst(this.psHotSparks, 12, zx, zy, 0.14, -hitDir, 0.65, 0, 0.95);
+          this.emitQuarksBurst(this.psBloodSplatter, 6, zx, zy, 0.14, hitDir, 0.3, 0, 0.85);
         } else {
-          this.emitSparks(zx, zy, 0.14, 11, 0xef4444, 5.2, hitDir, 0);
+          this.emitQuarksBurst(this.psBloodSplatter, 10, zx, zy, 0.14, hitDir, 0.35, 0, 0.95);
         }
       }
       this.prevZombieMap.set(z.id, { x: z.x, y: z.y, tier: z.tier, hurt: curH });
@@ -473,18 +892,21 @@ export class VfxSystem3D {
       if (!aliveIds.has(id)) {
         const zx = worldLen(snap.x);
         const zy = -worldLen(snap.y) + (snap.tier === 'boss' ? 1.45 : 0.98);
-        const burstColor =
-          snap.tier === 'boss' ? 0xfde047 : snap.tier === 'acid' ? 0x84cc16 : 0xef4444;
-        const burstCount = snap.tier === 'boss' ? 32 : 16;
-        this.emitSparks(zx, zy, 0.16, burstCount, burstColor, snap.tier === 'boss' ? 8.5 : 6.0, 0, 0);
-        this.spawnLocalRing(
-          zx,
-          zy,
-          0.22,
-          snap.tier === 'boss' ? 2.8 : 0.95,
-          burstColor,
-          snap.tier === 'boss' ? 0.55 : 0.26,
-        );
+        const isBoss = snap.tier === 'boss';
+        const isAcid = snap.tier === 'acid';
+        if (isBoss) {
+          this.emitQuarksBurst(this.psHotSparks, 34, zx, zy, 0.18, 0, 1, 0, 1.5);
+          this.emitQuarksBurst(this.psSoftSmoke, 14, zx, zy, 0.18, 0, 1, 0, 1.6);
+          this.spawnShockwave(zx, zy, 0.26, 3.6, 0xfde047, 0.62);
+          this.spawnGroundScorch(snap.x, 4.4, 0xf97316, 6.0);
+        } else if (isAcid) {
+          this.emitQuarksBurst(this.psAcidSplatter, 16, zx, zy, 0.16, 0, 1, 0, 1.15);
+          this.spawnShockwave(zx, zy, 0.22, 1.35, 0x84cc16, 0.32);
+        } else {
+          this.emitQuarksBurst(this.psBloodSplatter, 14, zx, zy, 0.16, 0, 1, 0, 1.05);
+          this.emitQuarksBurst(this.psSoftSmoke, 5, zx, zy, 0.12, 0, 1, 0, 0.72);
+          this.spawnShockwave(zx, zy, 0.22, 1.15, 0xef4444, 0.28);
+        }
         this.prevZombieMap.delete(id);
       }
     }
@@ -494,84 +916,93 @@ export class VfxSystem3D {
       const curH = r.hurtTimer ?? 0;
       if (curH > prevH + 0.04) {
         const hitDir = Math.sign(r.x - state.player.x) || 1;
-        this.emitSparks(worldLen(r.x), -worldLen(r.y) + 1.05, 0.14, 9, 0xf97316, 5.4, hitDir, 0);
+        this.emitQuarksBurst(this.psHotSparks, 8, worldLen(r.x), -worldLen(r.y) + 1.05, 0.14, hitDir, 0.4, 0, 0.8);
+        this.emitQuarksBurst(this.psBloodSplatter, 6, worldLen(r.x), -worldLen(r.y) + 1.05, 0.14, hitDir, 0.3, 0, 0.75);
       }
       this.prevRaiderHurt.set(r.id, curH);
     }
 
     const gImp = state.gateImpactTimer ?? 0;
     if (gImp > this.prevGateImpact + 0.05) {
-      this.emitSparks(worldLen(0), 1.35, 0.14, 12, 0xfbbf24, 6.8, -0.8, 0);
+      this.emitQuarksBurst(this.psHotSparks, 14, worldLen(0), 1.35, 0.16, -0.9, 0.55, 0, 0.95);
+      this.emitQuarksBurst(this.psSoftSmoke, 4, worldLen(0) - 0.1, 1.25, 0.16, -0.7, 0.6, 0, 0.7);
     }
     this.prevGateImpact = gImp;
 
-    // 3. Blast-gate slam hydraulic steam clouds (iconic "回家封门" safety feedback!)
+    // 3. Blast-gate hydraulic seal steam clouds (iconic sanctuary lock moment!)
     const curOuterOpen = Boolean(state.shelter.outerGateOpen);
     if (this.prevOuterGateOpen === true && !curOuterOpen) {
-      for (let h = 0.4; h <= 3.2; h += 0.7) {
-        this.emitSteam(worldLen(WORLD.OUTER_GATE_X) - 0.12, h, 0.25, 3, -1.8, 0.45, 0xe0f2fe, 0.45, 1.9);
-        this.emitSteam(worldLen(WORLD.OUTER_GATE_X) + 0.16, h, 0.25, 3, 1.8, 0.45, 0xe0f2fe, 0.45, 1.9);
+      for (let h = 0.45; h <= 3.15; h += 0.9) {
+        this.emitQuarksBurst(this.psHydraulicSteam, 5, worldLen(WORLD.OUTER_GATE_X) - 0.14, h, 0.28, -1, 0.25, 0, 1.05);
+        this.emitQuarksBurst(this.psHydraulicSteam, 5, worldLen(WORLD.OUTER_GATE_X) + 0.18, h, 0.28, 1, 0.25, 0, 1.05);
       }
-      this.spawnLocalRing(worldLen(WORLD.OUTER_GATE_X), 1.8, 0.28, 1.8, 0x38bdf8, 0.42);
+      this.spawnShockwave(worldLen(WORLD.OUTER_GATE_X), 1.8, 0.32, 2.2, 0x38bdf8, 0.44);
     }
     this.prevOuterGateOpen = curOuterOpen;
 
-    // 4. Periodic environmental sparks & mist (airlock, smoke clouds, shock grid, bots)
+    // 4. Lightning Strike Ground Scorch + Electric Fountain
+    const lFlash = state.weather?.lightningFlash ?? 0;
+    if (lFlash > this.prevLightningFlash + 0.35 && state.weather?.lightningX !== undefined) {
+      const lx = state.weather.lightningX;
+      this.emitQuarksBurst(this.psElectricSparks, 24, worldLen(lx), 0.25, -0.6, 0, 1, 0, 1.35);
+      this.emitQuarksBurst(this.psSoftSmoke, 8, worldLen(lx), 0.35, -0.6, 0, 1, 0, 1.25);
+      this.spawnShockwave(worldLen(lx), 0.4, -0.5, 2.8, 0x7dd3fc, 0.45);
+      this.spawnGroundScorch(lx, 3.2, 0x38bdf8, 4.2);
+    }
+    this.prevLightningFlash = lFlash;
+
+    // 5. Periodic ambient sanctuary & industrial bursts (airlock mist, smoke grenades, shock grid, bots)
     this.envSparkAcc += dt;
-    if (this.envSparkAcc >= 0.14) {
+    if (this.envSparkAcc >= 0.16) {
       this.envSparkAcc = 0;
 
       if (state.player.airlockTimer > 0 && !state.shelter.blackout) {
-        this.emitSteam(worldLen(WORLD.AIRLOCK_X), 2.6, 0.1, 3, 0, -1.4, 0xbae6fd, 0.45, 1.5);
+        this.emitQuarksBurst(this.psHydraulicSteam, 4, worldLen(WORLD.AIRLOCK_X), 2.8, 0.12, 0, -1, 0, 0.72);
       }
 
       for (const sc of state.smokeClouds) {
         if (sc.remaining > 0) {
-          this.emitSteam(
-            worldLen(sc.x + (Math.random() - 0.5) * sc.radius * 1.1),
-            0.6 + Math.random() * 1.4,
-            0.25,
-            2,
+          this.emitQuarksBurst(
+            this.psSoftSmoke,
+            4,
+            worldLen(sc.x + (Math.random() - 0.5) * sc.radius * 0.9),
+            0.55 + Math.random() * 1.2,
+            0.28,
             0,
-            0.6,
-            0xcbd5e1,
-            0.9,
-            2.6,
+            1,
+            0,
+            1.45,
           );
         }
       }
 
       if ((state.shelter.shockGridLevel ?? 0) > 0 && !state.shelter.blackout) {
-        const sx = worldLen(-105 + Math.random() * 92);
-        this.emitSparks(sx, 0.4 + Math.random() * 1.1, 0.18, 3, 0x38bdf8, 3.6, 0, 0);
+        const sx = worldLen(-102 + Math.random() * 72);
+        this.emitQuarksBurst(this.psElectricSparks, 4, sx, 0.7 + Math.random() * 1.1, -0.75, 0, 1, 0, 0.65);
       }
 
       for (const bot of state.shelter.bots ?? []) {
         if (bot.activity === 'digging' || bot.activity === 'maintaining') {
           const bx = worldLen(bot.x);
-          const by = -worldLen(bot.y) + 0.72;
-          this.emitSparks(
-            bx,
-            by,
-            0.15,
-            bot.activity === 'digging' ? 5 : 3,
-            bot.activity === 'digging' ? 0xf59e0b : 0x38bdf8,
-            4.2,
-            0,
-            -worldLen(bot.y),
-          );
+          const by = -worldLen(bot.y) + 0.74;
+          const sys = bot.activity === 'digging' ? this.psHotSparks : this.psElectricSparks;
+          this.emitQuarksBurst(sys, bot.activity === 'digging' ? 6 : 4, bx, by, 0.16, 0, 0.8, 0.2, 0.72);
         }
       }
     }
 
-    // 5. Tracers (bold additive ribbons)
+    // Toggle sanctuary dust motes on blackout
+    this.psSanctuaryDust.paused = Boolean(state.shelter.blackout);
+    this.psSanctuaryDust.emitter.visible = !state.shelter.blackout;
+
+    // 6. Tracers (bold additive ribbons)
     while (this.tracerPool.length < state.tracers.length) {
       const m = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.042, 0.022, 1, 6),
+        new THREE.CylinderGeometry(0.044, 0.022, 1, 6),
         new THREE.MeshBasicMaterial({
           color: 0xfef08a,
           transparent: true,
-          opacity: 0.95,
+          opacity: 0.96,
           blending: THREE.AdditiveBlending,
           depthWrite: false,
         }),
@@ -597,10 +1028,10 @@ export class VfxSystem3D {
       mat.opacity = Math.min(1, t.ttl * 12);
     });
 
-    // 6. Projectiles (elongated luminous bolts)
+    // 7. Projectiles (elongated luminous bolts)
     while (this.projectilePool.length < state.projectiles.length) {
       const m = new THREE.Mesh(
-        new THREE.BoxGeometry(0.46, 0.085, 0.085),
+        new THREE.BoxGeometry(0.48, 0.088, 0.088),
         new THREE.MeshBasicMaterial({
           color: 0x38bdf8,
           blending: THREE.AdditiveBlending,
@@ -621,136 +1052,97 @@ export class VfxSystem3D {
       m.rotation.z = Math.atan2(-pr.vy, pr.vx);
       const mat = m.material as THREE.MeshBasicMaterial;
       if (pr.weapon === 'railgun') {
-        m.scale.set(2.0, 1.35, 1.35);
+        m.scale.set(2.1, 1.38, 1.38);
         mat.color.setHex(0xf0abfc);
       } else if (pr.weapon === 'pulse') {
-        m.scale.set(1.4, 1.15, 1.15);
+        m.scale.set(1.45, 1.15, 1.15);
         mat.color.setHex(0x38bdf8);
       } else if (pr.weapon === 'crossbow') {
-        m.scale.set(1.3, 0.8, 0.8);
+        m.scale.set(1.3, 0.82, 0.82);
         mat.color.setHex(0x6ee7b7);
       } else if (pr.owner === 'enemy') {
         m.scale.set(1.0, 1.0, 1.0);
         mat.color.setHex(0xef4444);
       } else {
-        m.scale.set(1.15, 0.95, 0.95);
+        m.scale.set(1.18, 0.95, 0.95);
         mat.color.setHex(0xfef08a);
       }
     });
 
-    // 7. Sonic / EMP / Lightning Shockwave Rings
+    // 8. GLSL Sonic / EMP Shockwave Rings synced from `state.sonicPulses`
     const pulses = state.sonicPulses ?? [];
     while (this.pulsePool.length < pulses.length) {
-      const ring = new THREE.Mesh(
-        new THREE.TorusGeometry(1, 0.055, 8, 32),
-        new THREE.MeshBasicMaterial({
-          color: 0x7dd3fc,
-          transparent: true,
-          opacity: 0.82,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        }),
-      );
-      this.pulsePool.push(ring);
-      this.pulseGroup.add(ring);
+      const mat = createShockwaveRingMaterial(0x38bdf8);
+      const mesh = new THREE.Mesh(this.shockwaveGeo, mat);
+      this.pulsePool.push({ mesh, mat });
+      this.pulseGroup.add(mesh);
     }
-    this.pulsePool.forEach((ring, idx) => {
+    this.pulsePool.forEach((entry, idx) => {
       const p = pulses[idx];
       if (!p || p.ttl <= 0) {
-        ring.visible = false;
+        entry.mesh.visible = false;
         return;
       }
-      ring.visible = true;
-      const r = Math.max(0.2, worldLen(p.radius));
-      ring.position.set(worldLen(p.x), -worldLen(p.y), 0.25);
-      ring.scale.setScalar(r);
-      (ring.material as THREE.MeshBasicMaterial).opacity = Math.min(0.88, p.ttl * 2.2);
+      entry.mesh.visible = true;
+      const maxR = Math.max(0.5, worldLen(p.maxRadius));
+      const prog = Math.max(0, Math.min(1, p.radius / Math.max(1, p.maxRadius)));
+      entry.mesh.position.set(worldLen(p.x), -worldLen(p.y), 0.28);
+      entry.mesh.scale.setScalar(maxR);
+      entry.mat.uniforms.uTime.value = state.elapsedTime;
+      entry.mat.uniforms.uProgress.value = prog;
+      entry.mat.uniforms.uOpacity.value = Math.min(1, p.ttl * 2.4);
+      entry.mat.uniforms.uColor.value.setHex(p.maxRadius > 320 ? 0x38bdf8 : 0xc084fc);
     });
 
-    // 8. Local transient rings (kill bursts, railgun shock rings, gate lock wave)
-    while (this.localRingPool.length < this.localRings.length) {
-      const rMesh = new THREE.Mesh(
-        new THREE.TorusGeometry(1, 0.06, 6, 24),
-        new THREE.MeshBasicMaterial({
-          color: 0xffffff,
-          transparent: true,
-          opacity: 0.85,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        }),
-      );
-      this.localRingPool.push(rMesh);
-      this.localRingGroup.add(rMesh);
-    }
-    for (let i = this.localRings.length - 1; i >= 0; i--) {
-      const lr = this.localRings[i];
-      lr.life -= dt;
-      if (lr.life <= 0) {
-        this.localRings.splice(i, 1);
+    // 9. Local Transient GLSL Shockwave Rings
+    for (let i = this.shockwaves.length - 1; i >= 0; i--) {
+      const sw = this.shockwaves[i];
+      sw.life -= dt;
+      if (sw.life <= 0) {
+        this.shockwaveGroup.remove(sw.mesh);
+        sw.mat.dispose();
+        this.shockwaves.splice(i, 1);
         continue;
       }
-      const prog = 1 - lr.life / lr.maxLife;
-      lr.radius = 0.08 + (lr.maxRadius - 0.08) * prog;
+      const prog = 1 - sw.life / sw.maxLife;
+      sw.mat.uniforms.uTime.value = state.elapsedTime;
+      sw.mat.uniforms.uProgress.value = prog;
+      sw.mat.uniforms.uOpacity.value = 1.0;
     }
-    this.localRingPool.forEach((mesh, idx) => {
-      const lr = this.localRings[idx];
-      if (!lr) {
-        mesh.visible = false;
-        return;
-      }
-      mesh.visible = true;
-      mesh.position.set(lr.x, lr.y, lr.z);
-      mesh.quaternion.copy(lr.quat);
-      mesh.scale.setScalar(lr.radius);
-      const mat = mesh.material as THREE.MeshBasicMaterial;
-      mat.color.setHex(lr.colorHex);
-      mat.opacity = Math.max(0, (lr.life / lr.maxLife) * 0.85);
-    });
 
-    // 9. Orbital Fusion Sky Beam
+    // 10. GLSL Ground Scorch / Blast Crater Decals
+    for (let i = this.scorches.length - 1; i >= 0; i--) {
+      const sc = this.scorches[i];
+      sc.life -= dt;
+      if (sc.life <= 0) {
+        this.scorchGroup.remove(sc.mesh);
+        sc.mat.dispose();
+        this.scorches.splice(i, 1);
+        continue;
+      }
+      sc.mat.uniforms.uTime.value = state.elapsedTime;
+      sc.mat.uniforms.uLifeRatio.value = Math.max(0, sc.life / sc.maxLife);
+    }
+
+    // 11. GLSL Helical Plasma Orbital Fusion Sky Pillar + Ground Crater
     const orbFlash = state.shelter.superweapons?.orbitalFlashTimer ?? 0;
+    if (orbFlash > this.prevOrbitalFlash + 0.35) {
+      this.spawnGroundScorch(-580, 7.2, 0x38bdf8, 6.5);
+      this.spawnShockwave(worldLen(-580), 0.45, 0.25, 6.8, 0x38bdf8, 0.85);
+      this.emitQuarksBurst(this.psElectricSparks, 40, worldLen(-580), 0.4, 0.1, 0, 1, 0, 1.8);
+      this.emitQuarksBurst(this.psSoftSmoke, 18, worldLen(-580), 0.6, 0.1, 0, 1, 0, 2.2);
+    }
+    this.prevOrbitalFlash = orbFlash;
+
     this.orbitalBeam.visible = orbFlash > 0.04;
     if (this.orbitalBeam.visible) {
-      const s = 0.55 + Math.sin(state.elapsedTime * 28) * 0.25;
+      const s = 0.68 + Math.sin(state.elapsedTime * 30) * 0.22;
       this.orbitalBeam.scale.set(s, 1, s);
-      (this.orbitalBeam.material as THREE.MeshBasicMaterial).opacity = Math.min(0.85, orbFlash * 0.95);
+      this.orbitalMat.uniforms.uTime.value = state.elapsedTime;
+      this.orbitalMat.uniforms.uOpacity.value = Math.min(1, orbFlash * 1.1);
     }
 
-    // 10. Spark & Debris Particles
-    let activeSparks = 0;
-    for (let i = this.sparks.length - 1; i >= 0; i--) {
-      const sp = this.sparks[i];
-      sp.life -= dt;
-      if (sp.life <= 0) {
-        this.sparks.splice(i, 1);
-        continue;
-      }
-      sp.vy -= sp.gravity * dt;
-      sp.x += sp.vx * dt;
-      sp.y += sp.vy * dt;
-      sp.z += sp.vz * dt;
-      if (sp.y < sp.floorY + 0.03) {
-        sp.y = sp.floorY + 0.03;
-        sp.vy *= -0.35;
-        sp.vx *= 0.72;
-      }
-
-      if (activeSparks < 320) {
-        this.dummy.position.set(sp.x, sp.y, sp.z);
-        this.dummy.rotation.set(sp.life * 8, sp.life * 5, 0);
-        const sc = sp.size * (sp.life / sp.maxLife);
-        this.dummy.scale.set(Math.max(0.1, sc * 1.4), Math.max(0.1, sc), Math.max(0.1, sc));
-        this.dummy.updateMatrix();
-        this.sparkInstanced.setMatrixAt(activeSparks, this.dummy.matrix);
-        this.sparkInstanced.setColorAt(activeSparks, this.tmpColor.setHex(sp.colorHex));
-        activeSparks++;
-      }
-    }
-    this.sparkInstanced.count = activeSparks;
-    this.sparkInstanced.instanceMatrix.needsUpdate = true;
-    if (this.sparkInstanced.instanceColor) this.sparkInstanced.instanceColor.needsUpdate = true;
-
-    // 11. 3D Brass Shell Casings
+    // 12. 3D Floor-Bouncing Metallic Shell Casings
     let activeShells = 0;
     for (let i = this.shells.length - 1; i >= 0; i--) {
       const sh = this.shells[i];
@@ -790,52 +1182,25 @@ export class VfxSystem3D {
     this.shellInstanced.instanceMatrix.needsUpdate = true;
     if (this.shellInstanced.instanceColor) this.shellInstanced.instanceColor.needsUpdate = true;
 
-    // 12. Steam & Mist Puffs
-    let activeSteam = 0;
-    for (let i = this.steamPuffs.length - 1; i >= 0; i--) {
-      const pf = this.steamPuffs[i];
-      pf.life -= dt;
-      if (pf.life <= 0) {
-        this.steamPuffs.splice(i, 1);
-        continue;
-      }
-      pf.vx *= 1 - Math.min(0.9, dt * 1.8);
-      pf.x += pf.vx * dt;
-      pf.y += pf.vy * dt;
-      pf.z += pf.vz * dt;
-      if (activeSteam < 80) {
-        const prog = 1 - pf.life / pf.maxLife;
-        const sc = (pf.startScale + (pf.endScale - pf.startScale) * prog) * Math.min(1, pf.life * 3);
-        this.dummy.position.set(pf.x, pf.y, pf.z);
-        this.dummy.rotation.set(prog * 2, prog * 3, 0);
-        this.dummy.scale.setScalar(Math.max(0.05, sc));
-        this.dummy.updateMatrix();
-        this.steamInstanced.setMatrixAt(activeSteam, this.dummy.matrix);
-        this.steamInstanced.setColorAt(activeSteam, this.tmpColor.setHex(pf.colorHex));
-        activeSteam++;
-      }
+    // 13. Advance `three.quarks` GPU BatchedRenderer simulation (only when mounted in a THREE.Scene)
+    if (this.isMountedInScene()) {
+      this.batchRenderer.update(Math.min(0.05, Math.max(0.001, dt)));
     }
-    this.steamInstanced.count = activeSteam;
-    this.steamInstanced.instanceMatrix.needsUpdate = true;
-    if (this.steamInstanced.instanceColor) this.steamInstanced.instanceColor.needsUpdate = true;
+  }
 
-    // 13. Warm Indoor Floating Dust Motes (sanctuary warmth contrast)
-    const showDust = !state.shelter.blackout;
-    this.dustInstanced.visible = showDust;
-    if (showDust) {
-      const t = state.elapsedTime;
-      for (let i = 0; i < this.dustMotes.length; i++) {
-        const dm = this.dustMotes[i];
-        const mx = dm.x + Math.sin(t * dm.speed + dm.phase) * 0.32;
-        const my = dm.y + Math.cos(t * dm.speed * 0.8 + dm.phase) * 0.22;
-        this.dummy.position.set(mx, my, dm.z);
-        this.dummy.rotation.set(0, 0, 0);
-        this.dummy.scale.setScalar(dm.size * (0.75 + 0.25 * Math.sin(t * 1.5 + dm.phase)));
-        this.dummy.updateMatrix();
-        this.dustInstanced.setMatrixAt(i, this.dummy.matrix);
-      }
-      this.dustInstanced.count = this.dustMotes.length;
-      this.dustInstanced.instanceMatrix.needsUpdate = true;
+  dispose(): void {
+    for (const ps of this.managedSystems) {
+      ps.dispose();
     }
+    this.managedSystems.length = 0;
+    for (const sw of this.shockwaves) sw.mat.dispose();
+    for (const sc of this.scorches) sc.mat.dispose();
+    for (const p of this.pulsePool) p.mat.dispose();
+    this.shockwaveGeo.dispose();
+    this.scorchGeo.dispose();
+    this.orbitalMat.dispose();
+    this.muzzleCoreMat.dispose();
+    this.muzzleFlareMat.dispose();
+    this.textures.dispose();
   }
 }

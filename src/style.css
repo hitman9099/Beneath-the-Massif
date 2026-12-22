@@ -79,17 +79,34 @@ html, body {
 
 #top-bar {
   width: 100%;
-  padding: 6px 12px;
+  padding: 5px 10px;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+}
+
+#top-bar .game-title,
+#top-bar .badge,
+#top-bar .btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+#top-bar .badge {
+  font-size: 11px;
+  padding: 3px 6px;
+}
+
+#top-bar .btn {
+  font-size: 11px;
+  padding: 4px 7px;
 }
 
 .top-left, .top-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: nowrap;
 }
 

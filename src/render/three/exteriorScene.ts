@@ -9,6 +9,7 @@ import {
   prepareGlbMeshes,
 } from './glbLoader';
 import type { PbrMaterialLibrary } from './pbrMaterials';
+import { createElectricArcMaterial } from './vfxShaders';
 
 function hash2d(x: number, y: number): number {
   const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
@@ -146,7 +147,7 @@ interface ShockGridVisual {
   group: THREE.Group;
   fallbackPylons: THREE.Group;
   pylonsGlbMounted?: boolean;
-  arcs: THREE.Line[];
+  arcs: Array<{ mesh: THREE.Mesh; mat: THREE.ShaderMaterial }>;
   light: THREE.PointLight;
   levelBuilt: number;
 }
@@ -207,7 +208,7 @@ export class ExteriorScene3D {
 
   private lightningGroup = new THREE.Group();
   private lightningLight: THREE.PointLight;
-  private lightningMat: THREE.MeshBasicMaterial;
+  private lightningMat: THREE.ShaderMaterial;
   private lastBoltSeed = -1;
   private streetLampLights: THREE.PointLight[] = [];
 
@@ -344,11 +345,12 @@ export class ExteriorScene3D {
     }
     this.root.add(this.snowInstanced);
 
-    // 9. Forked Lightning Bolt + Flash Light
-    this.lightningMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(1.8, 2.2, 2.8),
-      transparent: true,
-      opacity: 1,
+    // 9. Forked GLSL Fractal Electric Lightning Bolt + Flash Light
+    this.lightningMat = createElectricArcMaterial({
+      coreHex: 0xffffff,
+      glowHex: 0x60a5fa,
+      intensity: 2.85,
+      seed: 3.1,
     });
     this.lightningLight = new THREE.PointLight(0xcbe9ff, 0, 95, 1.4);
     this.lightningLight.position.set(-14, 18, 2);
@@ -552,7 +554,7 @@ export class ExteriorScene3D {
   private createShockGrid(): ShockGridVisual {
     const group = new THREE.Group();
     const fallbackPylons = new THREE.Group();
-    const arcs: THREE.Line[] = [];
+    const arcs: Array<{ mesh: THREE.Mesh; mat: THREE.ShaderMaterial }> = [];
 
     for (const wx of [-102, -30]) {
       const tx = worldLen(wx);
@@ -581,16 +583,19 @@ export class ExteriorScene3D {
     beam.position.set(worldLen(-66), 2.2, -0.85);
     group.add(beam);
 
-    // 3 jagged electric arcs between pylons
-    const arcMat = new THREE.LineBasicMaterial({ color: 0x7dd3fc });
+    // 3 crackling GLSL fractal multi-filament electric arc ribbons between pylons
+    const spanW = worldLen(72);
     for (let i = 0; i < 3; i++) {
-      const pts: THREE.Vector3[] = [];
-      for (let s = 0; s <= 10; s++) {
-        pts.push(new THREE.Vector3(worldLen(-102 + s * 7.2), 1.3 + i * 0.35, -0.85));
-      }
-      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), arcMat);
-      arcs.push(line);
-      group.add(line);
+      const mat = createElectricArcMaterial({
+        coreHex: 0xf0f9ff,
+        glowHex: i === 1 ? 0x60a5fa : 0x38bdf8,
+        intensity: 2.15,
+        seed: 1.7 + i * 3.1,
+      });
+      const ribbon = new THREE.Mesh(new THREE.PlaneGeometry(spanW, 0.62), mat);
+      ribbon.position.set(worldLen(-66), 1.24 + i * 0.42, -0.78 + (i - 1) * 0.04);
+      arcs.push({ mesh: ribbon, mat });
+      group.add(ribbon);
     }
 
     const light = new THREE.PointLight(0x38bdf8, 8, 9, 2);
@@ -730,46 +735,33 @@ export class ExteriorScene3D {
       this.lightningGroup.remove(ch);
     }
     const tx = worldLen(strikeX);
-    let curX = tx + (Math.random() - 0.5) * 2;
-    let curY = 22;
-    let curZ = -1.2;
+    const topX = tx + (Math.random() - 0.5) * 3.4;
 
-    const segments = 9;
-    for (let i = 0; i < segments; i++) {
-      const nextY = curY - 22 / segments;
-      const nextX = i === segments - 1 ? tx : curX + (Math.random() - 0.5) * 1.9;
-      const nextZ = curZ + (Math.random() - 0.5) * 0.6;
-
-      const start = new THREE.Vector3(curX, curY, curZ);
-      const end = new THREE.Vector3(nextX, nextY, nextZ);
-      const dist = start.distanceTo(end);
-      const geo = new THREE.CylinderGeometry(0.055, 0.085, dist, 5);
+    const addRibbon = (a: THREE.Vector3, b: THREE.Vector3, width: number) => {
+      const len = Math.max(0.2, a.distanceTo(b));
+      const geo = new THREE.PlaneGeometry(len, width);
       const mesh = new THREE.Mesh(geo, this.lightningMat);
-      mesh.position.copy(start).lerp(end, 0.5);
-      mesh.quaternion.setFromUnitVectors(
-        new THREE.Vector3(0, 1, 0),
-        end.clone().sub(start).normalize(),
-      );
+      mesh.position.copy(a).lerp(b, 0.5);
+      const dir = b.clone().sub(a).normalize();
+      mesh.rotation.z = Math.atan2(dir.y, dir.x);
       this.lightningGroup.add(mesh);
+    };
 
-      // Fork branch
-      if (i >= 2 && i <= 6 && i % 2 === 0) {
-        const bEnd = new THREE.Vector3(nextX + (i % 4 === 0 ? 1.8 : -2.1), nextY - 2.4, nextZ - 0.4);
-        const bDist = end.distanceTo(bEnd);
-        const bGeo = new THREE.CylinderGeometry(0.025, 0.05, bDist, 4);
-        const bMesh = new THREE.Mesh(bGeo, this.lightningMat);
-        bMesh.position.copy(end).lerp(bEnd, 0.5);
-        bMesh.quaternion.setFromUnitVectors(
-          new THREE.Vector3(0, 1, 0),
-          bEnd.clone().sub(end).normalize(),
-        );
-        this.lightningGroup.add(bMesh);
-      }
+    // Main sky-to-ground fractal GLSL lightning ribbon
+    const pTop = new THREE.Vector3(topX, 23, -1.0);
+    const pMid = new THREE.Vector3((topX + tx) * 0.5 + (Math.random() - 0.5) * 1.8, 11.2, -0.9);
+    const pBot = new THREE.Vector3(tx, 0.05, -0.85);
+    addRibbon(pTop, pMid, 2.35);
+    addRibbon(pMid, pBot, 2.2);
 
-      curX = nextX;
-      curY = nextY;
-      curZ = nextZ;
-    }
+    // Two forked lightning branches fanning outward
+    addRibbon(pMid, new THREE.Vector3(pMid.x - 3.6, pMid.y - 5.2, -1.1), 1.25);
+    addRibbon(
+      new THREE.Vector3(pMid.x + 0.2, pMid.y + 3.2, -1.05),
+      new THREE.Vector3(pMid.x + 4.1, pMid.y - 2.6, -1.2),
+      1.15,
+    );
+    this.lightningMat.uniforms.uSeed.value = Math.random() * 100;
     this.lightningLight.position.set(tx, 14, 1.5);
   }
 
@@ -870,29 +862,18 @@ export class ExteriorScene3D {
     // Traps
     this.syncTraps(state.shelter.traps);
 
-    // Shock Grid
+    // Shock Grid (animated GLSL fractal electric arcs)
     const shockLv = state.shelter.shockGridLevel ?? 0;
     const shockPowered = shockLv > 0 && !state.shelter.blackout;
     this.shockGrid.group.visible = shockLv > 0;
     if (this.shockGrid.group.visible) {
-      this.shockGrid.light.intensity = shockPowered ? 7 + Math.sin(state.elapsedTime * 28) * 3.5 : 0.4;
-      this.shockGrid.arcs.forEach((line, idx) => {
-        line.visible = shockPowered;
+      this.shockGrid.light.intensity = shockPowered ? 10 + Math.sin(state.elapsedTime * 28) * 4.5 : 0.4;
+      this.shockGrid.arcs.forEach((arc, idx) => {
+        arc.mesh.visible = shockPowered;
         if (!shockPowered) return;
-        const posAttr = line.geometry.attributes.position as THREE.BufferAttribute;
-        for (let s = 0; s < posAttr.count; s++) {
-          const jitter =
-            s === 0 || s === posAttr.count - 1
-              ? 0
-              : Math.sin(state.elapsedTime * 42 + s * 2.7 + idx * 4) * 0.24;
-          const zJit =
-            s === 0 || s === posAttr.count - 1
-              ? 0
-              : Math.cos(state.elapsedTime * 37 + s * 3.1 + idx) * 0.12;
-          posAttr.setY(s, 1.32 + idx * 0.34 + jitter);
-          posAttr.setZ(s, -0.85 + zJit);
-        }
-        posAttr.needsUpdate = true;
+        arc.mat.uniforms.uTime.value = state.elapsedTime + idx * 0.43;
+        arc.mat.uniforms.uIntensity.value = 1.8 + shockLv * 0.32;
+        arc.mat.uniforms.uOpacity.value = 0.95;
       });
     }
 
@@ -1000,7 +981,7 @@ export class ExteriorScene3D {
       this.snowInstanced.instanceMatrix.needsUpdate = true;
     }
 
-    // Forked Lightning Bolt & Flash
+    // Forked GLSL Fractal Lightning Bolt & Flash
     if (flash > 0.14) {
       const strikeId = Math.round(strikeWorldX * 10);
       if (strikeId !== this.lastBoltSeed) {
@@ -1008,8 +989,9 @@ export class ExteriorScene3D {
         this.rebuildLightningBolt(strikeWorldX);
       }
       this.lightningGroup.visible = true;
-      this.lightningMat.opacity = Math.min(1, flash * 1.15);
-      this.lightningLight.intensity = flash * 140;
+      this.lightningMat.uniforms.uTime.value = state.elapsedTime;
+      this.lightningMat.uniforms.uOpacity.value = Math.min(1, flash * 1.25);
+      this.lightningLight.intensity = flash * 155;
     } else {
       this.lightningGroup.visible = false;
       this.lightningLight.intensity = 0;

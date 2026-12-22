@@ -5,6 +5,7 @@
 
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Three.js](https://img.shields.io/badge/Three.js-0.187_WebGL2_PBR-000000?logo=threedotjs&logoColor=white)](https://threejs.org/)
+[![three.quarks](https://img.shields.io/badge/three.quarks-0.18_GPU_VFX-38bdf8)](https://github.com/Alchemist0823/three.quarks)
 [![Vite](https://img.shields.io/badge/Vite-6.x-646CFF?logo=vite&logoColor=white)](https://vite.dev/)
 [![Tests](https://img.shields.io/badge/Vitest-19_files_%2F_86_passed-6E9F18?logo=vitest&logoColor=white)](#-本地运行与测试)
 
@@ -41,7 +42,9 @@
 - **向深山扩展与跨山隧道**：扩展山体宽度/深度并完成深山主堡垒迁移，掘进**跨山脉隧道**建立外山前哨站与调度磁浮补给专列。
 
 ### 4. 多维立体防线与三方末世生态
-- **防线矩阵**：可升级防爆外闸 & 内部隔离闸、拒马/铁丝网外围陷阱、0F 自动机枪炮塔、门外高压电弧电网、房顶定向激光炮、空中侦察打击无人机、地下纵深内防（自动哨戒机枪、激光绊线、特斯拉线圈、防爆钢盾）、以及终极武器**天基轨道打击 `[O]`** 与 **EMP 电磁脉冲 `[P]`**。
+- **多维立体防线与 `three.quarks` + GLSL 高能特效**：
+  - 集成 **`three.quarks@0.18.0` GPU 合批粒子引擎**（拉伸金属火花、写实枪口爆焰与硝烟、血雾/酸液飞溅、防爆外闸落锁液压蒸汽云、消毒舱喷淋雾幕、室内柔和暖色浮尘粒子）与 3D 物理抛壳弹壳。
+  - 4 套定制 **GLSL 着色器**：多丝分形电弧（高压电网 & 云地劈雷）、双螺旋等离子光柱（房顶激光炮 / 电磁轨道炮 / 天基轨道打击 `[O]`）、湍流冲击波环（EMP `[P]` / Boss 陨落 / 轨道炮）以及冷却灼烧地面焦痕贴花。
 - **7 阶丧尸 + 人类掠夺者**：普通白阶、绿阶强化、疾跑者、喷酸腐蚀、重甲特警、召唤嘶吼者及周期性 Boss「深渊领主」；武装人类掠夺者会同时与丧尸交火形成真实三方生态。
 - **动态天气昼夜与双区空间音效**：破晓/白昼/黄昏/黑夜光影、暴雨乌云、暴雪积雪、会小概率劈中丧尸的多段云地闪电、多段滚雷；室内外低通滤波切换（`18000 / 320 / 150 Hz`）与两套 Web Audio 实时合成自适应背景音乐（「深山暖灯」与「末世倒计时」）。
 
